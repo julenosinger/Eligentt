@@ -93,14 +93,12 @@ function timingSafeEqual(a, b) {
 }
 
 // Cryptographically-random claim token for the atomic mint claim (GATE D).
+// No Math.random() fallback — if the CSPRNG is unavailable the claim throws and
+// fails closed rather than issuing a predictable token.
 function randomToken() {
-  try {
-    const b = new Uint8Array(16);
-    (globalThis.crypto || crypto).getRandomValues(b);
-    return Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join('');
-  } catch (_) {
-    return 'tk-' + Date.now().toString(16) + '-' + Math.random().toString(16).slice(2);
-  }
+  const b = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(b);
+  return Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join('');
 }
 
 export class GatewayOpLock {
@@ -245,7 +243,8 @@ export class GatewayOpLock {
       if (!record) return json({ error: 'not_found' }, 404);
 
       if (record.status === 'minting') {
-        return json({ error: 'already_claimed', claimToken: record.mintClaimToken, claimedAt: record.mintClaimedAt }, 409);
+        // Never expose the winning claim token to a competing claimant (GATE B).
+        return json({ error: 'already_claimed', claimedAt: record.mintClaimedAt }, 409);
       }
       if (record.status !== 'accepted') {
         return json({ error: 'not_claimable', current: record.status }, 409);

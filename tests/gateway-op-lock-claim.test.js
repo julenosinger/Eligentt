@@ -53,7 +53,10 @@ describe('GatewayOpLock — atomic mint claim (GATE D)', () => {
     await doFetch(lock, 'claim', 'POST', {});
     const second = await doFetch(lock, 'claim', 'POST', {});
     expect(second.status).toBe(409);
-    expect((await second.json()).error).toBe('already_claimed');
+    const body = await second.json();
+    expect(body.error).toBe('already_claimed');
+    // GATE B: the winning claim token must NEVER be exposed to a competing claimant.
+    expect(body.claimToken).toBeUndefined();
   });
 
   it('50 concurrent claims → exactly ONE authorized (serialized single-flight)', async () => {

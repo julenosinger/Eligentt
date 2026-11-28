@@ -216,6 +216,14 @@
     return Promise.resolve();
   };
 
+  // ── Settlement verification (GATE G) ────────────────────────────────────────
+  // A Processing transfer with a txHash is settled via the server-verified /confirm —
+  // never by re-signing or re-minting. The heavy lifting lives in CapitalHub.verifySettlement.
+  UI.verifySettlement = function (opId) {
+    if (typeof CH.verifySettlement === 'function') return CH.verifySettlement(opId);
+    return Promise.resolve();
+  };
+
   // ── Form ──────────────────────────────────────────────────────────────────
   function sel(id, opts, cur, lead) {
     return '<div class="ch-selw">' + (lead || '') + '<select class="ch-sel' + (lead ? ' ch-sel-lead' : '') + '" id="' + id + '">' + opts.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(o[0]) === String(cur) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select></div>';

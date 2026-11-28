@@ -178,3 +178,37 @@ describe('Capital Hub — atomic mint + settlement (Phase 1.0.1D.3.1)', () => {
     expect(hub).toContain('rec.requiresReview');
   });
 });
+
+describe('Capital Hub — settlement hardening (Phase 1.0.1D.3.2)', () => {
+  it('a missing salt blocks the mint (no atomic claim possible, GATE C)', () => {
+    expect(hub).toContain('missing_salt_mint_blocked');
+    expect(hub).not.toContain("Promise.resolve({ ok: true, claimToken: null })"); // no no-salt claim bypass
+  });
+
+  it('finishMint never marks Confirmed/Failed from local evidence alone (GATE D)', () => {
+    // The only Confirmed/Failed transitions are gated on cr.status from /confirm.
+    expect(hub).toContain("cr && cr.ok === true && cr.status === 'confirmed'");
+    expect(hub).toContain("cr && cr.ok === true && cr.status === 'failed'");
+  });
+
+  it('releases the claim only on EIP-1193 code 4001 (no generic message matching, GATE H)', () => {
+    expect(hub).toContain('e && e.code === 4001');
+    expect(hub).not.toMatch(/reject\|denied\|declined/i);
+    expect(hub).toContain('released: !!(rel && rel.ok === true)');
+  });
+
+  it('settles a Processing transfer with a txHash via server /confirm (GATE G)', () => {
+    expect(hub).toContain('function verifySettlement(');
+    expect(hub).toContain('apiConfirm(op.salt, w, op.txHash, chainId)');
+    expect(hub).toContain('verifySettlement: verifySettlement');
+    expect(ui).toContain('data-ch-verify');
+    expect(ui).toContain('function verifiable(o)');
+  });
+
+  it('recovery requires a wallet-control signature challenge (GATE E)', () => {
+    expect(hub).toContain('function buildRecoveryAuth(');
+    expect(hub).toContain("method: 'personal_sign'");
+    expect(hub).toContain('Elligentt Gateway Recovery');
+    expect(hub).toContain('Recovery requires a wallet signature');
+  });
+});
