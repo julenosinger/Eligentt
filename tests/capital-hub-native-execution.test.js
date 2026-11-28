@@ -93,7 +93,7 @@ describe('Capital Hub — mint completion + recovery (Phase 1.0.1D.2.6)', () => 
 
   it('recovers a pending mint without re-signing or re-submitting (salt + recover=1)', () => {
     expect(hub).toContain('&recover=1');
-    expect(hub).toContain("'salt=' + encodeURIComponent(op.salt || '')");
+    expect(hub).toContain("'salt=' + encodeURIComponent(op.salt)");
     expect(hub).toContain('No valid attestation is available yet');
   });
 
@@ -110,5 +110,45 @@ describe('Capital Hub — mint completion + recovery (Phase 1.0.1D.2.6)', () => 
 
   it('delegated listener dispatches data-ch-recover to UI.recoverMint', () => {
     expect(ui).toContain("else if (t.hasAttribute('data-ch-recover') && UI.recoverMint) UI.recoverMint(t.getAttribute('data-ch-recover'))");
+  });
+});
+
+describe('Capital Hub — operation classification + reconcile-first (Phase 1.0.1D.3)', () => {
+  const tabs = fs.readFileSync(path.join(root, 'shared/capitalHubTabs.js'), 'utf8');
+
+  it('classifies operations by kind (Send / Cross-chain / Withdraw) instead of generic Transfer', () => {
+    expect(hub).toContain("if (o.kind === 'send') return 'Send'");
+    expect(hub).toContain("if (o.kind === 'crosschain') return 'Cross-chain'");
+    expect(hub).toContain("if (o.kind === 'withdraw') return 'Withdraw'");
+    expect(hub).toContain("return (o && o.type) || 'Transfer'"); // legacy fallback, never invented
+  });
+
+  it('qaExec records the specific kind and display type for send/crosschain/withdraw', () => {
+    expect(manage).toContain("{ send: 'Send', crosschain: 'Cross-chain', withdraw: 'Withdraw' }[k]");
+    expect(manage).toContain('kind: k, type: _kindType');
+  });
+
+  it('Transactions tab differentiates operation types and shows execution time', () => {
+    expect(tabs).toContain("['Send', 'Send']");
+    expect(tabs).toContain("['Cross-chain', 'Cross-chain']");
+    expect(tabs).toContain("['Charge', 'Charge']");
+    expect(tabs).toContain("row('Execution time'");
+  });
+
+  it('recoverMint reconciles before minting (never re-mints an already-finalized transfer)', () => {
+    expect(hub).toContain('reconcileRec');
+    expect(hub).toContain('rec.minted === true');
+    expect(hub).toContain("rec.status === 'failed' || rec.status === 'expired'");
+    expect(hub).toContain('No duplicate mint');
+  });
+
+  it('guards against concurrent duplicate mints with an in-memory + localStorage claim', () => {
+    expect(hub).toContain('function mintClaimed(');
+    expect(hub).toContain('mintClaim(');
+    expect(hub).toContain('mintRelease(');
+  });
+
+  it('invalidates the Gateway cache after a confirmed mint (GATE E)', () => {
+    expect(hub).toContain('ubInvalidateGatewayCache');
   });
 });

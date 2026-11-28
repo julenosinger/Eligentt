@@ -156,6 +156,7 @@ export class GatewayOpLock {
         transferId:  null,
         attestation: null,
         signature:   null,
+        expirationBlock: null,
       };
 
       await this.storage.put('record', record);
@@ -206,6 +207,7 @@ export class GatewayOpLock {
         transferId:  body.transferId  !== undefined ? body.transferId  : (record.transferId  || null),
         attestation: body.attestation !== undefined ? body.attestation : (record.attestation || null),
         signature:   body.signature   !== undefined ? body.signature   : (record.signature   || null),
+        expirationBlock: body.expirationBlock !== undefined ? body.expirationBlock : (record.expirationBlock || null),
       };
 
       await this.storage.put('record', updated);

@@ -959,4 +959,78 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
     });
     expect(get.status).toBe(404);
   });
+
+  // ── Recovery integrity (Phase 1.0.1D.3 — GATE C) ──────────────────────────
+  it('rejects a client-supplied transferId that contradicts the persisted one (409, never used)', async () => {
+    const env = makeEnv(null, false);
+    const salt = '0x' + '77'.repeat(32);
+    const REAL_TID = '11111111-1111-1111-1111-111111111111';
+    globalThis.fetch = async () => new Response(JSON.stringify([
+      { burnIntent: { spec: { salt } }, attestation: { payload: '0xab', signature: '0xcd' }, transferId: REAL_TID },
+    ]), { status: 200 });
+    await onRequestPost({ request: makePostRequest([makeTransferItem(makeBurnIntent({ spec: { salt } }), null)]), env });
+
+    const get = await onRequestGet({
+      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=' + DEPOSITOR + '&recover=1&transferId=22222222-2222-2222-2222-222222222222', {
+        headers: { 'Origin': 'https://elligentttest.pages.dev' },
+      }),
+      env,
+    });
+    expect(get.status).toBe(409);
+    expect((await get.json()).error).toBe('transfer_id_mismatch');
+  });
+
+  it('reconcile-first: an already-confirmed transfer reports minted:true (no mint offered)', async () => {
+    const env = makeEnv(null, false);
+    const salt = '0x' + '88'.repeat(32);
+    const TID = '33333333-3333-3333-3333-333333333333';
+    globalThis.fetch = async () => new Response(JSON.stringify([
+      { burnIntent: { spec: { salt } }, attestation: { payload: '0xab', signature: '0xcd' }, transferId: TID },
+    ]), { status: 200 });
+    await onRequestPost({ request: makePostRequest([makeTransferItem(makeBurnIntent({ spec: { salt } }), null)]), env });
+
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/transfer/' + TID)) {
+        return new Response(JSON.stringify({ status: 'confirmed', transactionHash: '0x' + '99'.repeat(32) }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+    const get = await onRequestGet({
+      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=' + DEPOSITOR + '&recover=1', {
+        headers: { 'Origin': 'https://elligentttest.pages.dev' },
+      }),
+      env,
+    });
+    expect(get.status).toBe(200);
+    const body = await get.json();
+    expect(body.minted).toBe(true);
+    expect(body.status).toBe('confirmed');
+    expect(body.transactionHash).toBe('0x' + '99'.repeat(32));
+    expect(body.attestation).toBeUndefined(); // no attestation offered when already minted
+  });
+
+  it('reconcile-first: an expired transfer reports terminal status (no mint possible)', async () => {
+    const env = makeEnv(null, false);
+    const salt = '0x' + 'aa'.repeat(32);
+    const TID = '44444444-4444-4444-4444-444444444444';
+    globalThis.fetch = async () => new Response(JSON.stringify([
+      { burnIntent: { spec: { salt } }, attestation: { payload: '0xab', signature: '0xcd' }, transferId: TID },
+    ]), { status: 200 });
+    await onRequestPost({ request: makePostRequest([makeTransferItem(makeBurnIntent({ spec: { salt } }), null)]), env });
+
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/transfer/' + TID)) return new Response(JSON.stringify({ status: 'expired' }), { status: 200 });
+      return new Response('{}', { status: 404 });
+    };
+    const get = await onRequestGet({
+      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=' + DEPOSITOR + '&recover=1', {
+        headers: { 'Origin': 'https://elligentttest.pages.dev' },
+      }),
+      env,
+    });
+    expect(get.status).toBe(200);
+    const body = await get.json();
+    expect(body.status).toBe('expired');
+    expect(body.minted).toBe(false);
+  });
 });

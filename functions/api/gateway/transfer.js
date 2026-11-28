@@ -631,6 +631,8 @@ function extractEvidenceBySalt(parsed) {
       transferId: entry.transferId || (bi && bi.transferId) || null,
       attestationPayload:   attestation ? (attestation.payload || attestation.attestationPayload || null) : null,
       attestationSignature: attestation ? (attestation.signature || attestation.attestationSignature || null) : null,
+      expirationBlock:      entry.expirationBlock != null ? String(entry.expirationBlock)
+                           : (attestation && attestation.expirationBlock != null ? String(attestation.expirationBlock) : null),
     };
   }
   return map;
@@ -1081,11 +1083,12 @@ export async function onRequestPost(ctx) {
     // without re-signing or re-submitting the BurnIntent.
     const ev = evidenceBySalt[String(salt).toLowerCase()] || {};
     const update = {
-      status:      newStatus,
-      httpStatus:  upRes.status,
-      transferId:  ev.transferId || null,
-      attestation: ev.attestationPayload   != null ? String(ev.attestationPayload)   : null,
-      signature:   ev.attestationSignature != null ? String(ev.attestationSignature) : null,
+      status:          newStatus,
+      httpStatus:      upRes.status,
+      transferId:      ev.transferId || null,
+      attestation:     ev.attestationPayload   != null ? String(ev.attestationPayload)   : null,
+      signature:       ev.attestationSignature != null ? String(ev.attestationSignature) : null,
+      expirationBlock: ev.expirationBlock || null,
     };
     const up = await tryUpdate(salt, update, env);
     if (!up.ok) persistFailures.push({ salt, error: up.error });
@@ -1162,46 +1165,90 @@ export async function onRequestGet(ctx) {
   if (!record)                                             return jsonResp({ error: 'not_found', salt }, 404);
   if (normAddr(record.depositor) !== normAddr(depositor))  return jsonResp({ error: 'not_found', salt }, 404);
 
-  // ── Recovery (Phase 1.0.1D.2.6) ─────────────────────────────────────────────
+  // ── Recovery (Phase 1.0.1D.2.6 / 1.0.1D.3) ─────────────────────────────────
   // Return the attestation + operator signature needed to complete a pending mint,
-  // WITHOUT re-signing or re-submitting the BurnIntent. Sources, in order:
-  //   1. the per-salt record (persisted at accept time — no Circle round-trip);
-  //   2. Circle GET /v1/transfer/{id} (for operations recorded before this fix,
-  //      or forwarded transfers that omit top-level attestation on POST).
+  // WITHOUT re-signing or re-submitting the BurnIntent.
+  //
+  // Integrity rules (GATE C):
+  //   • transferId is NOT trusted from the client. The per-salt record's transferId
+  //     (persisted at accept time) is authoritative; a client-supplied transferId
+  //     that contradicts it is rejected (409, never used to look up another transfer).
+  //   • Reconcile-first: the on-chain truth is fetched from Circle
+  //     GET /v1/transfer/{id}. If already confirmed/finalized the endpoint reports
+  //     `minted:true` (reconcile, do NOT mint again); if failed/expired it reports
+  //     the terminal state (no mint is possible).
+  //   • Depositor isolation is enforced against the per-salt record.
   if (recover) {
     let att = record.attestation || null;
     let sig = record.signature   || null;
-    const tid = (transferId && /^[0-9a-fA-F-]{8,64}$/.test(transferId)) ? transferId : (record.transferId || null);
+    let exp = record.expirationBlock || null;
 
-    if ((!att || !sig) && tid) {
+    // transferId binding (the record wins; a contradicting client value is rejected).
+    const clientTid = (transferId && /^[0-9a-fA-F-]{8,64}$/.test(transferId)) ? transferId : null;
+    let tid = record.transferId || null;
+    if (tid && clientTid && String(tid).toLowerCase() !== String(clientTid).toLowerCase()) {
+      return jsonResp({ error: 'transfer_id_mismatch', salt, transferId: tid }, 409);
+    }
+    if (!tid && clientTid) { tid = clientTid; }   // pre-fix record: best-effort (unbound)
+
+    // Reconcile-first: fetch Circle on-chain truth whenever the transferId is known.
+    let circle = null;
+    if (tid) {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 15000);
-      let rec = null;
       try {
         const r = await fetch(GATEWAY_API + '/v1/transfer/' + encodeURIComponent(tid), {
           headers: { 'Content-Type': 'application/json' },
           signal: ctrl.signal,
         });
-        if (r.ok) rec = await r.json();
+        if (r.ok) circle = await r.json();
       } catch(_) {}
       clearTimeout(timer);
-      if (rec) {
-        const a = rec.attestation || null;
-        att = a ? (a.payload || a.attestationPayload || null) : null;
-        sig = a ? (a.signature || a.attestationSignature || null) : null;
+    }
+
+    const cStatus = circle ? (circle.status || null) : null;
+    const cTxHash = circle ? (circle.transactionHash || null) : null;
+
+    // Already minted on-chain → reconcile, never re-mint.
+    if (cStatus === 'confirmed' || cStatus === 'finalized') {
+      return jsonResp({ salt, transferId: tid, status: 'confirmed', circleStatus: cStatus, transactionHash: cTxHash || null, minted: true });
+    }
+    // Terminal failure/expiry → no mint is possible.
+    if (cStatus === 'failed' || cStatus === 'expired') {
+      return jsonResp({ salt, transferId: tid, status: cStatus, circleStatus: cStatus, transactionHash: cTxHash || null, minted: false });
+    }
+
+    // Prefer the freshest attestation (Circle's nested one over the persisted record).
+    if (circle && circle.attestation) {
+      const a = circle.attestation;
+      if (a.payload || a.attestationPayload) {
+        att = a.payload || a.attestationPayload || null;
+        sig = a.signature || a.attestationSignature || null;
       }
+      if (a.expirationBlock != null) exp = String(a.expirationBlock);
     }
 
     if (!att || !sig) {
-      return jsonResp({ error: 'attestation_not_available', salt, detail: 'No recoverable attestation yet (it may still be finalizing, or it has expired). Nothing was re-signed or re-submitted.' }, 404);
+      return jsonResp({
+        error: 'attestation_not_available',
+        salt,
+        transferId: tid,
+        circleStatus: cStatus,
+        detail: 'No recoverable attestation (it may still be finalizing, or it has expired). Nothing was re-signed or re-submitted.',
+      }, 404);
     }
+
     return jsonResp({
       salt,
       transferId: tid,
       attestation: att,
       signature: sig,
-      dstDomain: record.dstDomain || null,
+      dstDomain: record.dstDomain || (circle ? (circle.destinationDomain != null ? circle.destinationDomain : null) : null) || null,
       status: record.status,
+      circleStatus: cStatus,
+      expirationBlock: exp,
+      transactionHash: cTxHash || null,
+      bound: !!record.transferId,
     });
   }
 

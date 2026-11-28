@@ -60,7 +60,7 @@
   // has a recoverable attestation (stored or re-fetchable by transferId) and no mint
   // has been submitted yet. This never re-signs nor re-submits the BurnIntent.
   function recoverable(o) {
-    return (o.type === 'Transfer' || o.type === 'Withdraw') &&
+    return (CH.isTransferLike ? CH.isTransferLike(o) : (o.type === 'Transfer' || o.type === 'Withdraw')) &&
       (o.status === 'Processing' || o.status === 'Requires Review') &&
       !o.txHash &&
       ((o.attestation && o.operatorSig) || o.transferId);
@@ -73,7 +73,8 @@
 
   function opRow(o) {
     var amt = CH.toAtomic(o.amount, CH.DEC[o.asset]);
-    return '<tr><td>' + esc(dt(o.ts)) + '</td><td><b>' + esc(o.type) + '</b></td><td>' + esc(short(o.srcName)) + '</td><td>' + esc(String(o.dstName || '').length > 18 ? short(o.dstName) : (o.dstName || '—')) + '</td><td>' + esc(o.asset) + '</td><td class="ch-num">' + esc(amt == null ? '—' : CH.fmt(amt, CH.DEC[o.asset], CH.DEC[o.asset])) + '</td><td>' + statusPill(o.status) + recoverBtn(o) + '</td><td>' + hashCell(o) + '</td></tr>';
+    var type = (typeof CH.opType === 'function') ? CH.opType(o) : o.type;
+    return '<tr><td>' + esc(dt(o.ts)) + '</td><td><b>' + esc(type) + '</b></td><td>' + esc(short(o.srcName)) + '</td><td>' + esc(String(o.dstName || '').length > 18 ? short(o.dstName) : (o.dstName || '—')) + '</td><td>' + esc(o.asset) + '</td><td class="ch-num">' + esc(amt == null ? '—' : CH.fmt(amt, CH.DEC[o.asset], CH.DEC[o.asset])) + '</td><td>' + statusPill(o.status) + recoverBtn(o) + '</td><td>' + hashCell(o) + '</td></tr>';
   }
   UI.opRow = opRow;
   var OPS_HEAD = '<thead><tr><th>Date &amp; Time</th><th>Operation</th><th>Source</th><th>Destination</th><th>Asset</th><th class="ch-num">Amount</th><th>Status</th><th>Tx Hash</th></tr></thead>';

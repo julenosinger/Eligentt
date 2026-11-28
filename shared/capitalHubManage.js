@@ -168,10 +168,11 @@
       if (res && res.status === 'pending' && res.attestation && res.operatorSig) {
         // Second wallet interaction (the mint on the destination chain).
         var opId = gwOpId(res);
-        // Persist the recovery material (type/source/dest + attestation/signature) so a
-        // failed/interrupted mint can be completed without re-signing or re-submitting.
+        // Persist the recovery material (kind/type/source/dest + attestation/signature)
+        // so a failed/interrupted mint can be completed without re-signing/re-submitting.
+        var _kindType = { send: 'Send', crosschain: 'Cross-chain', withdraw: 'Withdraw' }[k] || 'Transfer';
         try {
-          CH.record({ id: opId, type: k === 'withdraw' ? 'Withdraw' : 'Transfer', asset: asset, amount: String(f.amount).trim(),
+          CH.record({ id: opId, kind: k, type: _kindType, asset: asset, amount: String(f.amount).trim(),
             srcChainId: srcChainId, dstChainId: destChainId, recipient: recipient,
             salt: res.salt || null, transferId: res.transferId || null,
             attestation: res.attestation, operatorSig: res.operatorSig, txHash: null, status: 'Processing', ts: Date.now() });

@@ -36,11 +36,12 @@
   function filtered() {
     var f = S.tx, q = f.q.trim().toLowerCase(), now = Date.now();
     var days = f.period ? Number(f.period) : 0;
+    var opType = (typeof CH.opType === 'function') ? CH.opType : function (o) { return o && o.type; };
     return CH.ops().filter(function (o) {
-      if (q && !((o.txHash || '').toLowerCase().indexOf(q) !== -1 || (o.salt || '').toLowerCase().indexOf(q) !== -1 || (o.recipient || '').toLowerCase().indexOf(q) !== -1 || (o.wallet || '').indexOf(q) !== -1)) return false;
+      if (q && !((o.txHash || '').toLowerCase().indexOf(q) !== -1 || (o.salt || '').toLowerCase().indexOf(q) !== -1 || (o.recipient || '').toLowerCase().indexOf(q) !== -1 || (o.wallet || '').indexOf(q) !== -1 || (o.transferId || '').toLowerCase().indexOf(q) !== -1)) return false;
       if (f.net && String(o.srcName) !== f.net && String(o.dstName) !== f.net) return false;
       if (f.asset && o.asset !== f.asset) return false;
-      if (f.op && o.type !== f.op) return false;
+      if (f.op && opType(o) !== f.op) return false;
       if (f.status && o.status !== f.status) return false;
       if (days && (now - o.ts) > days * 86400000) return false;
       return true;
@@ -61,10 +62,12 @@
   }
   function detail(o) {
     var row = function (k, v) { return '<div class="ch-kv"><span>' + k + '</span><span>' + v + '</span></div>'; };
-    return '<div class="ch-detail">' + row('Operation id', esc(short(o.id))) + row('Wallet', esc(o.wallet)) + row('Recipient', o.recipient ? esc(o.recipient) : '—') +
+    var type = (typeof CH.opType === 'function') ? CH.opType(o) : o.type;
+    var dur = (o.confirmedAt && o.ts && o.confirmedAt >= o.ts) ? Math.round((o.confirmedAt - o.ts) / 1000) + ' s' : null;
+    return '<div class="ch-detail">' + row('Operation', esc(type)) + row('Operation id', esc(short(o.id))) + row('Wallet', esc(o.wallet)) + row('Recipient', o.recipient ? esc(o.recipient) : '—') +
       row('Source network', esc(o.srcName || '—')) + row('Destination', esc(o.dstName || '—')) + row('Salt', o.salt ? esc(short(o.salt)) : '—') + row('Transfer id', o.transferId ? esc(short(o.transferId)) : '—') +
-      row('Started', esc(new Date(o.ts).toLocaleString())) + row('Confirmed', o.confirmedAt ? esc(new Date(o.confirmedAt).toLocaleString()) : '—') +
-      '<div class="ch-card-f">' + (o.type === 'Deposit' ? 'A deposit is Confirmed only after a later Gateway read shows the credit; the source transaction alone is Processing.' : 'A transfer is Confirmed only when the Gateway transfer record reports it.') + '</div></div>';
+      row('Started', esc(new Date(o.ts).toLocaleString())) + row('Confirmed', o.confirmedAt ? esc(new Date(o.confirmedAt).toLocaleString()) : '—') + (dur ? row('Execution time', esc(dur)) : '') +
+      '<div class="ch-card-f">' + (type === 'Deposit' ? 'A deposit is Confirmed only after a later Gateway read shows the credit; the source transaction alone is Processing.' : 'A transfer is Confirmed only when the Gateway transfer record reports it.') + '</div></div>';
   }
   UI.tabs.transactions = function () {
     var f = S.tx, all = CH.ops();
@@ -73,7 +76,7 @@
       '<div class="ch-filters"><input id="ch-q" class="ch-in" type="search" placeholder="Search hash, salt or address" value="' + esc(f.q) + '" aria-label="Search">' +
       '<select id="ch-f-net" class="ch-sel" aria-label="Network">' + opt(Object.keys(nets).map(function (k) { return [k, k]; }), f.net, 'All networks') + '</select>' +
       '<select id="ch-f-asset" class="ch-sel" aria-label="Asset">' + opt(CH.ASSETS.map(function (a) { return [a, a]; }), f.asset, 'All assets') + '</select>' +
-      '<select id="ch-f-op" class="ch-sel" aria-label="Operation">' + opt([['Deposit', 'Deposit'], ['Transfer', 'Transfer'], ['Withdraw', 'Withdraw']], f.op, 'All operations') + '</select>' +
+      '<select id="ch-f-op" class="ch-sel" aria-label="Operation">' + opt([['Deposit', 'Deposit'], ['Send', 'Send'], ['Cross-chain', 'Cross-chain'], ['Withdraw', 'Withdraw'], ['Charge', 'Charge'], ['Transfer', 'Transfer']], f.op, 'All operations') + '</select>' +
       '<select id="ch-f-status" class="ch-sel" aria-label="Status">' + opt(CH.STATUS.map(function (s) { return [s, s]; }), f.status, 'All statuses') + '</select>' +
       '<select id="ch-f-period" class="ch-sel" aria-label="Period">' + opt([['1', '24 hours'], ['7', '7 days'], ['30', '30 days'], ['90', '90 days']], f.period, 'All time') + '</select>' +
       '<button class="ch-link" data-ch-clear>Clear</button></div><div id="ch-tx-body">' + txBody() + '</div></div>';
@@ -87,8 +90,9 @@
     var list = filtered();
     if (!list.length) { try { toast('Nothing to export for the current filters', 'warning'); } catch (_) {} return; }
     function cell(v) { var s = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; }
-    var head = ['date_utc', 'operation', 'source', 'destination', 'asset', 'amount', 'status', 'tx_hash', 'salt', 'wallet', 'environment'];
-    var lines = [head.join(',')].concat(list.map(function (o) { return [new Date(o.ts).toISOString(), o.type, o.srcName, o.dstName, o.asset, o.amount, o.status, o.txHash, o.salt, o.wallet, o.env].map(cell).join(','); }));
+    var opType = (typeof CH.opType === 'function') ? CH.opType : function (o) { return o && o.type; };
+    var head = ['date_utc', 'operation', 'source', 'destination', 'asset', 'amount', 'status', 'tx_hash', 'salt', 'transfer_id', 'wallet', 'environment'];
+    var lines = [head.join(',')].concat(list.map(function (o) { return [new Date(o.ts).toISOString(), opType(o), o.srcName, o.dstName, o.asset, o.amount, o.status, o.txHash, o.salt, o.transferId, o.wallet, o.env].map(cell).join(','); }));
     var blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
     var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'capital-hub-operations-' + CH.wallet().slice(0, 8) + '.csv';
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
@@ -98,12 +102,15 @@
   UI.tabs.analytics = function (g) {
     var all = CH.ops(), sym = S.asset, dec = CH.DEC[sym];
     var conf = all.filter(function (o) { return o.status === 'Confirmed'; });
-    function sumBy(list, type) { var t = 0n; list.forEach(function (o) { if (o.asset === sym && (!type || o.type === type)) { var a = CH.toAtomic(o.amount, dec); if (a != null) t += a; } }); return t; }
-    var count = function (t) { return all.filter(function (o) { return o.type === t; }).length; };
+    var opType = (typeof CH.opType === 'function') ? CH.opType : function (o) { return o && o.type; };
+    function sumBy(list, type) { var t = 0n; list.forEach(function (o) { if (o.asset === sym && (!type || opType(o) === type)) { var a = CH.toAtomic(o.amount, dec); if (a != null) t += a; } }); return t; }
+    var count = function (t) { return all.filter(function (o) { return opType(o) === t; }).length; };
     var durs = conf.filter(function (o) { return o.confirmedAt && o.ts && o.confirmedAt >= o.ts; }).map(function (o) { return o.confirmedAt - o.ts; });
     var avg = durs.length ? Math.round(durs.reduce(function (a, b) { return a + b; }, 0) / durs.length / 60000) : null;
     var moved = sumBy(conf, null);
     var open = all.filter(function (o) { return o.status !== 'Confirmed' && o.status !== 'Failed'; }).length;
+    var outCount = count('Send') + count('Cross-chain') + count('Transfer') + count('Withdraw');
+    var outAmt = sumBy(conf, 'Send') + sumBy(conf, 'Cross-chain') + sumBy(conf, 'Transfer') + sumBy(conf, 'Withdraw');
     function k(t, v, s) { return '<div class="ch-card"><div class="ch-card-h">' + t + '</div><div class="ch-big">' + v + '</div><div class="ch-card-f">' + s + '</div></div>'; }
     var dist = '';
     if (UI.usable(g) && !(g.assets[sym] && g.assets[sym].error)) {
@@ -116,9 +123,9 @@
     } else dist = '<div class="ch-empty"><i class="ti ti-chart-pie-off"></i><span>Distribution needs Gateway data.</span></div>';
     return UI.stateBanner(g) + '<div class="ch-panel-h" style="margin-bottom:8px"><div class="ch-panel-s">Metrics from confirmed operations recorded by this browser, shown per asset.</div>' + UI.assetTabs() + '</div>' +
       '<div class="ch-cards">' +
-      k('<i class="ti ti-arrows-exchange"></i>Capital moved', '<b>' + esc(CH.fmt(moved, dec, dec)) + '</b> <small>' + sym + '</small>', 'Confirmed deposits, transfers and withdrawals') +
+      k('<i class="ti ti-arrows-exchange"></i>Capital moved', '<b>' + esc(CH.fmt(moved, dec, dec)) + '</b> <small>' + sym + '</small>', 'Confirmed deposits, sends, cross-chain and withdrawals') +
       k('<i class="ti ti-download"></i>Deposits', String(count('Deposit')), esc(CH.fmt(sumBy(conf, 'Deposit'), dec, 6)) + ' ' + sym + ' confirmed') +
-      k('<i class="ti ti-send"></i>Transfers · Withdrawals', count('Transfer') + ' · ' + count('Withdraw'), esc(CH.fmt(sumBy(conf, 'Transfer') + sumBy(conf, 'Withdraw'), dec, 6)) + ' ' + sym + ' confirmed') +
+      k('<i class="ti ti-send"></i>Transfers · Withdrawals', String(outCount), esc(CH.fmt(outAmt, dec, 6)) + ' ' + sym + ' confirmed') +
       k('<i class="ti ti-receipt-2"></i>Fees paid', '<span class="ch-dim">—</span>', 'Not recorded by the existing flows') + '</div>' +
       '<div class="ch-cards" style="margin-top:10px">' +
       k('<i class="ti ti-circle-check"></i>Completed', String(conf.length), 'Confirmed operations') + k('<i class="ti ti-clock-hour-4"></i>Pending', String(open), 'Not yet confirmed') +
