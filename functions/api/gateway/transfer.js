@@ -1189,7 +1189,8 @@ export async function onRequestGet(ctx) {
     if (tid && clientTid && String(tid).toLowerCase() !== String(clientTid).toLowerCase()) {
       return jsonResp({ error: 'transfer_id_mismatch', salt, transferId: tid }, 409);
     }
-    if (!tid && clientTid) { tid = clientTid; }   // pre-fix record: best-effort (unbound)
+    let tidBound = !!record.transferId;                       // bound at accept time (authoritative)
+    if (!tid && clientTid) { tid = clientTid; }               // pre-fix: pending salt proof below
 
     // Reconcile-first: fetch Circle on-chain truth whenever the transferId is known.
     let circle = null;
@@ -1208,24 +1209,42 @@ export async function onRequestGet(ctx) {
 
     const cStatus = circle ? (circle.status || null) : null;
     const cTxHash = circle ? (circle.transactionHash || null) : null;
+    const cAttestation = circle ? (circle.attestation || null) : null;
+
+    // GATE B: a client-supplied transferId is never sufficient evidence on its own.
+    // For a pre-fix record (no persisted transferId), prove the Circle attestation's
+    // salt matches this operation's salt before trusting ANY Circle-derived state.
+    if (!tidBound && tid) {
+      const cPayload = cAttestation ? (cAttestation.payload || cAttestation.attestationPayload || null) : null;
+      const cSalt = cPayload ? extractSaltFromAttestation(cPayload) : null;
+      if (!cSalt || cSalt.toLowerCase() !== String(record.salt || '').toLowerCase()) {
+        return jsonResp({
+          error: 'transfer_id_unverifiable',
+          salt,
+          transferId: tid,
+          requiresReview: true,
+          detail: 'The provided transfer id could not be proven to belong to this operation. The operation stays Requires Review — nothing was re-signed or re-submitted.',
+        }, 409);
+      }
+      tidBound = true;
+    }
 
     // Already minted on-chain → reconcile, never re-mint.
     if (cStatus === 'confirmed' || cStatus === 'finalized') {
-      return jsonResp({ salt, transferId: tid, status: 'confirmed', circleStatus: cStatus, transactionHash: cTxHash || null, minted: true });
+      return jsonResp({ salt, transferId: tid, status: 'confirmed', circleStatus: cStatus, transactionHash: cTxHash || null, minted: true, bound: tidBound });
     }
     // Terminal failure/expiry → no mint is possible.
     if (cStatus === 'failed' || cStatus === 'expired') {
-      return jsonResp({ salt, transferId: tid, status: cStatus, circleStatus: cStatus, transactionHash: cTxHash || null, minted: false });
+      return jsonResp({ salt, transferId: tid, status: cStatus, circleStatus: cStatus, transactionHash: cTxHash || null, minted: false, bound: tidBound });
     }
 
     // Prefer the freshest attestation (Circle's nested one over the persisted record).
-    if (circle && circle.attestation) {
-      const a = circle.attestation;
-      if (a.payload || a.attestationPayload) {
-        att = a.payload || a.attestationPayload || null;
-        sig = a.signature || a.attestationSignature || null;
+    if (cAttestation) {
+      if (cAttestation.payload || cAttestation.attestationPayload) {
+        att = cAttestation.payload || cAttestation.attestationPayload || null;
+        sig = cAttestation.signature || cAttestation.attestationSignature || null;
       }
-      if (a.expirationBlock != null) exp = String(a.expirationBlock);
+      if (cAttestation.expirationBlock != null) exp = String(cAttestation.expirationBlock);
     }
 
     if (!att || !sig) {
@@ -1248,7 +1267,7 @@ export async function onRequestGet(ctx) {
       circleStatus: cStatus,
       expirationBlock: exp,
       transactionHash: cTxHash || null,
-      bound: !!record.transferId,
+      bound: tidBound,
     });
   }
 
@@ -1482,6 +1501,27 @@ const MIN_PAYLOAD_BYTES_SET         = 388;
 const ABI_MAX_PARAM_OFFSET          = 4096;   // bytes; param0Offset upper bound
 const ABI_MAX_PAYLOAD_LEN           = 262144; // bytes; 256 KB upper bound on attestationPayload
 
+// Extract the salt from a RAW Circle attestation payload (single Attestation or
+// AttestationSet) at the documented fixed offset — the same binding proof /confirm
+// uses (GATE B). Returns '0x…' (64 hex) on success, null if the payload is not a
+// recognised Circle attestation or is too short to contain the salt field.
+function extractSaltFromAttestation(payloadHex) {
+  const p = String(payloadHex || '').toLowerCase().replace(/^0x/, '');
+  if (!p || p.length < 8) return null;
+  const magic = p.slice(0, 8);
+  let saltOffsetInPayload = -1;
+  if (magic === ATTESTATION_MAGIC) {
+    saltOffsetInPayload = ATTESTATION_SPEC_OFFSET + TRANSFER_SPEC_SALT_IN_SPEC; // 344
+  } else if (magic === ATTESTATION_SET_MAGIC) {
+    saltOffsetInPayload = ATTESTATION_SET_FIRST_OFFSET + ATTESTATION_SPEC_OFFSET + TRANSFER_SPEC_SALT_IN_SPEC; // 352
+  } else {
+    return null;
+  }
+  const saltHexOffset = saltOffsetInPayload * 2;
+  if (p.length < saltHexOffset + 64) return null;
+  return '0x' + p.slice(saltHexOffset, saltHexOffset + 64);
+}
+
 export async function onRequestPostConfirm(ctx) {
   const { request, env } = ctx;
 
@@ -1531,12 +1571,14 @@ export async function onRequestPostConfirm(ctx) {
   if (!record)                                             return jsonResp({ error: 'not_found', salt }, 404);
   if (normAddr(record.depositor) !== normAddr(depositor))  return jsonResp({ error: 'not_found', salt }, 404);
 
-  // Only 'accepted' or 'ambiguous' records can be reconciled.
-  if (record.status !== 'accepted' && record.status !== 'ambiguous') {
+  // Only 'accepted', 'minting' or 'ambiguous' records can be reconciled.
+  // 'minting' is the atomic-claim state (GATE D): a claimed operation may still
+  // transition to 'confirmed'/'failed' once the on-chain evidence is verified.
+  if (record.status !== 'accepted' && record.status !== 'ambiguous' && record.status !== 'minting') {
     return jsonResp({
       error:   'not_reconcilable_state',
       current: record.status,
-      detail:  "Only 'accepted' or 'ambiguous' operations can be reconciled. " +
+      detail:  "Only 'accepted', 'minting' or 'ambiguous' operations can be reconciled. " +
                "Current state: '" + record.status + "'.",
     }, 409);
   }
@@ -2075,4 +2117,80 @@ export async function onRequestPostConfirm(ctx) {
     txSuccess:   txSuccess,
     blockNumber: receipt.blockNumber || null,
   });
+}
+
+// ── POST /api/gateway/transfer/claim ─────────────────────────────────────────
+// Atomic mint claim (GATE D). Transitions the per-salt record accepted → minting
+// inside the GatewayOpLock DO (serialised, single winner). Returns a claim token
+// that must be presented to /release. Depositor isolation is enforced first.
+export async function onRequestPostClaim(ctx) {
+  const { request, env } = ctx;
+  const origin = request.headers.get('Origin') || '';
+  if (!isAllowedOrigin(origin, env, request.url)) return jsonResp({ error: 'forbidden' }, 403);
+
+  const rawBody = await request.text().catch(() => '{}');
+  let body;
+  try { body = JSON.parse(rawBody); } catch(_) { return jsonResp({ error: 'invalid_json' }, 400); }
+
+  const { salt, depositor } = body;
+  if (!salt || !/^0x[0-9a-fA-F]{64}$/.test(salt))       return jsonResp({ error: 'salt_required' }, 400);
+  if (!depositor || !/^0x[0-9a-fA-F]{40}$/.test(depositor)) return jsonResp({ error: 'depositor_required' }, 400);
+
+  const record = await tryRead(salt, env);
+  if (!record)                                            return jsonResp({ error: 'not_found', salt }, 404);
+  if (normAddr(record.depositor) !== normAddr(depositor)) return jsonResp({ error: 'not_found', salt }, 404);
+
+  const doBinding = env && env.GATEWAY_OP_LOCK;
+  if (!doBinding) return jsonResp({ error: 'persistence_unavailable', detail: 'No GATEWAY_OP_LOCK binding — atomic mint claim unavailable.' }, 503);
+
+  try {
+    const res = await doBinding.get(doBinding.idFromName(salt)).fetch('https://internal/claim', {
+      method: 'POST', headers: doHeaders(env), body: JSON.stringify({}),
+    });
+    const resBody = await res.json().catch(() => ({}));
+    if (res.status === 401) return jsonResp({ error: 'do_auth_failed' }, 503);
+    if (res.status === 409) return jsonResp({ error: resBody.error || 'already_claimed', ...resBody }, 409);
+    if (!res.ok) return jsonResp({ error: resBody.error || 'claim_failed' }, 502);
+    return jsonResp({ ok: true, salt, claimToken: resBody.claimToken });
+  } catch(_) {
+    return jsonResp({ error: 'claim_unavailable' }, 503);
+  }
+}
+
+// ── POST /api/gateway/transfer/release ───────────────────────────────────────
+// Release an atomic mint claim (GATE D): minting → accepted, ONLY with the matching
+// claim token. Used on an explicit wallet rejection where no broadcast occurred.
+export async function onRequestPostRelease(ctx) {
+  const { request, env } = ctx;
+  const origin = request.headers.get('Origin') || '';
+  if (!isAllowedOrigin(origin, env, request.url)) return jsonResp({ error: 'forbidden' }, 403);
+
+  const rawBody = await request.text().catch(() => '{}');
+  let body;
+  try { body = JSON.parse(rawBody); } catch(_) { return jsonResp({ error: 'invalid_json' }, 400); }
+
+  const { salt, depositor, claimToken } = body;
+  if (!salt || !/^0x[0-9a-fA-F]{64}$/.test(salt))       return jsonResp({ error: 'salt_required' }, 400);
+  if (!depositor || !/^0x[0-9a-fA-F]{40}$/.test(depositor)) return jsonResp({ error: 'depositor_required' }, 400);
+  if (!claimToken || typeof claimToken !== 'string')     return jsonResp({ error: 'claim_token_required' }, 400);
+
+  const record = await tryRead(salt, env);
+  if (!record)                                            return jsonResp({ error: 'not_found', salt }, 404);
+  if (normAddr(record.depositor) !== normAddr(depositor)) return jsonResp({ error: 'not_found', salt }, 404);
+
+  const doBinding = env && env.GATEWAY_OP_LOCK;
+  if (!doBinding) return jsonResp({ error: 'persistence_unavailable', detail: 'No GATEWAY_OP_LOCK binding — release unavailable.' }, 503);
+
+  try {
+    const res = await doBinding.get(doBinding.idFromName(salt)).fetch('https://internal/unclaim', {
+      method: 'POST', headers: doHeaders(env), body: JSON.stringify({ claimToken }),
+    });
+    const resBody = await res.json().catch(() => ({}));
+    if (res.status === 401) return jsonResp({ error: 'do_auth_failed' }, 503);
+    if (res.status === 409) return jsonResp({ error: resBody.error || 'claim_token_mismatch', ...resBody }, 409);
+    if (!res.ok) return jsonResp({ error: resBody.error || 'release_failed' }, 502);
+    return jsonResp({ ok: true, salt });
+  } catch(_) {
+    return jsonResp({ error: 'release_unavailable' }, 503);
+  }
 }

@@ -301,24 +301,91 @@
     return (typeof _execGatewayMint === 'function') ? _execGatewayMint : null;
   }
 
-  // Complete the mint for an accepted transfer. Persists recovery material first,
-  // then mints. Never reports success without a positive on-chain receipt, and never
-  // resubmits the BurnIntent. Idempotent by op id (merges with the installHooks record).
+  function opById(opId) {
+    var o = null;
+    ops().forEach(function (x) { if (x.id === opId) o = x; });
+    return o;
+  }
+
+  // Server-side Gateway settlement endpoints (GATE D/F). These never run a mint on
+  // their own — they only claim/release/verify, and never trust frontend evidence.
+  function apiClaim(salt, w) {
+    return fetch('/api/gateway/transfer/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ salt: salt, depositor: w }) })
+      .then(function (r) { return r.json().catch(function () { return null; }); });
+  }
+  function apiRelease(salt, w, claimToken) {
+    return fetch('/api/gateway/transfer/release', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ salt: salt, depositor: w, claimToken: claimToken }) })
+      .then(function (r) { return r.json().catch(function () { return null; }); });
+  }
+  function apiConfirm(salt, w, txHash, chainId) {
+    return fetch('/api/gateway/transfer/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ salt: salt, depositor: w, txHash: txHash, dstChainId: chainId }) })
+      .then(function (r) { return r.json().catch(function () { return null; }); });
+  }
+
+  // Complete the mint for an accepted transfer (GATE D/F):
+  //   1. atomic server-side claim (accepted → minting, single winner);
+  //   2. invoke the wallet (gatewayMint);
+  //   3. settle via the server-verified /confirm (never frontend-only evidence);
+  //   4. release the claim on an explicit wallet rejection (no broadcast).
   function finishMint(opId, att, sig, destChainId) {
     var fn = mintExecutor();
     if (!fn) return Promise.resolve({ status: 'error', error: 'mint_engine_unavailable' });
+    var w = wallet();
+    var op = opById(opId);
+    var salt = op && op.salt ? op.salt : null;
+    var chainId = destChainId != null ? destChainId : ((op && op.dstChainId) != null ? op.dstChainId : null);
+
     try { record({ id: opId, attestation: att, operatorSig: sig, dstChainId: destChainId, txHash: null, status: 'Processing', ts: Date.now() }); } catch (_) {}
-    return fn({ attestation: att, signature: sig, destChainId: destChainId })
-      .then(function (mr) {
+
+    var claimP = (salt && typeof fetch === 'function')
+      ? apiClaim(salt, w).catch(function () { return null; })
+      : Promise.resolve({ ok: true, claimToken: null });
+
+    return claimP.then(function (claim) {
+      if (!claim || claim.ok !== true) {
+        // Already claimed elsewhere, or claim unavailable → do NOT mint (fail closed).
+        return { status: 'error', error: (claim && claim.error) || 'mint_already_claimed' };
+      }
+      var claimToken = claim.claimToken || null;
+
+      return fn({ attestation: att, signature: sig, destChainId: chainId }).then(function (mr) {
+        // GATE F: settle via the server-verified /confirm whenever a txHash exists.
+        if (mr && mr.txHash && salt && typeof fetch === 'function') {
+          return apiConfirm(salt, w, mr.txHash, chainId).catch(function () { return null; }).then(function (cr) {
+            if (cr && cr.ok === true && cr.status === 'confirmed') {
+              try { record({ id: opId, status: 'Confirmed', txHash: mr.txHash, confirmedAt: Date.now() }); } catch (_) {}
+              try { if (typeof ubInvalidateGatewayCache === 'function') ubInvalidateGatewayCache(); } catch (_) {}
+              return { status: 'confirmed', txHash: mr.txHash };
+            }
+            if (cr && cr.ok === true && cr.status === 'failed') {
+              try { record({ id: opId, status: 'Failed', txHash: mr.txHash }); } catch (_) {}
+              return { status: 'failed', txHash: mr.txHash };
+            }
+            // Inconclusive / unavailable → keep Processing (recoverable); never mark
+            // Confirmed/Failed on frontend-only evidence.
+            try { record({ id: opId, status: 'Processing', txHash: mr.txHash }); } catch (_) {}
+            return { status: 'pending', txHash: mr.txHash, confirmError: cr ? (cr.error || 'verification_pending') : 'confirm_unavailable' };
+          });
+        }
+        // No server path (no salt / no fetch / no txHash): local receipt only.
         if (mr && mr.status === 'confirmed') {
           try { record({ id: opId, status: 'Confirmed', txHash: mr.txHash || null, confirmedAt: Date.now() }); } catch (_) {}
-          // GATE E: the destination mint changed the unified balance — invalidate + refresh.
           try { if (typeof ubInvalidateGatewayCache === 'function') ubInvalidateGatewayCache(); } catch (_) {}
+        } else if (mr && mr.status === 'pending') {
+          try { record({ id: opId, status: 'Processing', txHash: mr.txHash || null }); } catch (_) {}
+        } else if (mr && mr.status === 'failed') {
+          try { record({ id: opId, status: 'Failed', txHash: mr.txHash || null }); } catch (_) {}
+          if (salt && claimToken) { try { apiRelease(salt, w, claimToken); } catch (_) {} }
         }
-        else if (mr && mr.status === 'pending') { try { record({ id: opId, status: 'Processing', txHash: mr.txHash || null }); } catch (_) {} }
-        else if (mr && mr.status === 'failed') { try { record({ id: opId, status: 'Failed', txHash: mr.txHash || null }); } catch (_) {} }
         return mr || { status: 'error', error: 'mint_unknown' };
+      }).catch(function (e) {
+        // Explicit wallet rejection → no broadcast → safe to release the claim.
+        var rejected = e && (e.code === 4001 || (e.message && /reject|denied|declined/i.test(String(e.message))));
+        if (rejected && salt && claimToken) { try { apiRelease(salt, w, claimToken); } catch (_) {} return { status: 'error', error: 'user_rejected' }; }
+        // Any other error → may have broadcast → keep the claim (reconcile-first resolves).
+        return { status: 'error', error: e && e.message ? e.message : String(e) };
       });
+    });
   }
 
   // Mint-claim lock (in-memory + localStorage) — best-effort cross-tab guard. The
@@ -342,14 +409,15 @@
     try { localStorage.removeItem('elligentt_ch_mint_claim_' + salt); } catch (_) {}
   }
 
-  // Recover a pending transfer/withdraw: reconcile with the server + Circle on-chain
-  // truth FIRST (never re-mint an already-finalized transfer), then complete the mint
-  // with a manual wallet confirmation. Never re-signs nor re-submits the BurnIntent.
+  // Recover a pending transfer/withdraw (GATE C — strict reconcile-first):
+  //   • reconcile with the server + Circle on-chain truth BEFORE any mint;
+  //   • on ANY failure (timeout / non-2xx / invalid / unavailable) do NOT mint and do
+  //     NOT sign — a locally-stored attestation is never a substitute;
+  //   • never re-mint an already-finalized transfer; never re-sign nor re-submit.
   function recoverMint(opId) {
     var w = wallet();
     if (!w || !opId) return Promise.resolve();
-    var op = null;
-    ops().forEach(function (o) { if (o.id === opId) op = o; });
+    var op = opById(opId);
     if (!op) return Promise.resolve();
     if (op.status === 'Confirmed' || op.status === 'Failed') return Promise.resolve();
     if (op.txHash) { try { if (typeof toast === 'function') toast('A mint transaction was already submitted (tx ' + String(op.txHash).slice(0, 10) + '…). No duplicate mint.', 'warn'); } catch (_) {} return Promise.resolve(); }
@@ -360,7 +428,6 @@
     var att = op.attestation, sig = op.operatorSig;
     var destChainId = op.dstChainId || op.dstNet || null;
 
-    // Reconcile-first: map server/Circle state to the local record (GATE C).
     function reconcileRec(rec) {
       if (!rec) return false;
       if (rec.minted === true || rec.status === 'confirmed') {
@@ -392,7 +459,7 @@
       return finishMint(opId, att, sig, destChainId).then(function (mr) {
         if (op.salt) mintRelease(op.salt);
         if (mr && mr.status === 'confirmed') { try { if (typeof toast === 'function') toast('Mint confirmed — tx ' + String(mr.txHash || '').slice(0, 10) + '…', 'success'); } catch (_) {} }
-        else if (mr && mr.status === 'pending') { try { if (typeof toast === 'function') toast('Mint submitted — awaiting on-chain confirmation.', 'info'); } catch (_) {} }
+        else if (mr && mr.status === 'pending') { try { if (typeof toast === 'function') toast('Mint submitted — awaiting independent on-chain confirmation.', 'info'); } catch (_) {} }
         else { try { if (typeof toast === 'function') toast('Mint failed: ' + (mr && mr.error ? mr.error : 'reverted'), 'error'); } catch (_) {} }
       }).catch(function (e) {
         if (op.salt) mintRelease(op.salt);
@@ -400,15 +467,37 @@
       });
     }
 
-    // Always reconcile with the server (recover=1) so an already-finalized transfer is
-    // NOT re-minted. Only a `pending` Circle state (or a persisted attestation) mints.
+    // Reconcile-first (fail closed). Only a valid, fresh attestation after a successful
+    // reconciliation proceeds to mint.
     if (op.salt) {
       var ctrl = new AbortController(); var t = setTimeout(function () { ctrl.abort(); }, 15000);
       var q = 'salt=' + encodeURIComponent(op.salt) + '&depositor=' + encodeURIComponent(w) + '&recover=1' + (op.transferId ? '&transferId=' + encodeURIComponent(op.transferId) : '');
       return fetch('/api/gateway/transfer?' + q, { signal: ctrl.signal })
         .then(function (r) { clearTimeout(t); return r.ok ? r.json() : null; })
-        .then(function (rec) { if (reconcileRec(rec)) return; applyRec(rec); return run(); })
-        .catch(function () { clearTimeout(t); return run(); });
+        .then(function (rec) {
+          if (!rec) {
+            // Non-2xx / invalid response → verification unavailable → fail closed.
+            try { if (typeof toast === 'function') toast('Could not verify the transfer state. Nothing was signed or submitted — retry shortly.', 'error'); } catch (_) {}
+            return;
+          }
+          if (rec.requiresReview) {
+            try { record({ id: opId, status: 'Requires Review' }); } catch (_) {}
+            try { if (typeof toast === 'function') toast((rec.detail || 'The transfer id could not be verified against this operation.') + ' Nothing was re-signed or re-submitted.', 'warn'); } catch (_) {}
+            return;
+          }
+          if (reconcileRec(rec)) return;
+          if (!rec.attestation || !rec.signature) {
+            try { if (typeof toast === 'function') toast('No valid attestation is available. Nothing was re-signed or re-submitted — retry shortly.', 'warn'); } catch (_) {}
+            return;
+          }
+          applyRec(rec);
+          return run();
+        })
+        .catch(function () {
+          clearTimeout(t);
+          // Timeout / network error → verification unavailable → fail closed, never mint.
+          try { if (typeof toast === 'function') toast('Could not reach the verification service. Nothing was signed or submitted — retry shortly.', 'error'); } catch (_) {}
+        });
     }
     return run();
   }

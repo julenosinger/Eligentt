@@ -61,7 +61,8 @@
 
 const VALID_TRANSITIONS = {
   submitting: ['accepted', 'rejected', 'ambiguous', 'failed'],  // 'failed' for rollback
-  accepted:   ['confirmed', 'failed'],
+  accepted:   ['confirmed', 'failed', 'minting'],               // 'minting' via /claim (atomic)
+  minting:    ['confirmed', 'failed', 'accepted'],              // confirmed/failed via /confirm; accepted via /unclaim
   rejected:   [],   // terminal
   ambiguous:  ['accepted', 'rejected', 'failed', 'confirmed'],  // 'confirmed' via /confirm
   confirmed:  [],   // terminal
@@ -69,7 +70,7 @@ const VALID_TRANSITIONS = {
 };
 
 const TERMINAL_STATES = new Set(['confirmed', 'failed', 'rejected']);
-const KNOWN_STATES = new Set(['submitting', 'accepted', 'rejected', 'ambiguous', 'confirmed', 'failed']);
+const KNOWN_STATES = new Set(['submitting', 'accepted', 'rejected', 'ambiguous', 'minting', 'confirmed', 'failed']);
 
 // ── Internal auth token ────────────────────────────────────────────────────────
 // The DO checks for an Authorization header on every request.
@@ -89,6 +90,17 @@ function timingSafeEqual(a, b) {
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
+}
+
+// Cryptographically-random claim token for the atomic mint claim (GATE D).
+function randomToken() {
+  try {
+    const b = new Uint8Array(16);
+    (globalThis.crypto || crypto).getRandomValues(b);
+    return Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join('');
+  } catch (_) {
+    return 'tk-' + Date.now().toString(16) + '-' + Math.random().toString(16).slice(2);
+  }
 }
 
 export class GatewayOpLock {
@@ -157,6 +169,8 @@ export class GatewayOpLock {
         attestation: null,
         signature:   null,
         expirationBlock: null,
+        mintClaimToken:  null,
+        mintClaimedAt:   null,
       };
 
       await this.storage.put('record', record);
@@ -195,6 +209,14 @@ export class GatewayOpLock {
         return json({ error: 'rollback_required', from: record.status, to: toStatus }, 400);
       }
 
+      // Financial identity immutability (GATE B): once a transferId is persisted at
+      // accept time it is bound to this salt and can never be overwritten by a later
+      // update. A contradicting value is rejected rather than silently replaced.
+      if (record.transferId && body.transferId !== undefined && body.transferId !== null &&
+          String(body.transferId).toLowerCase() !== String(record.transferId).toLowerCase()) {
+        return json({ error: 'transfer_id_immutable', current: record.transferId, requested: body.transferId }, 409);
+      }
+
       const updated = {
         ...record,
         status:      toStatus,
@@ -210,6 +232,61 @@ export class GatewayOpLock {
         expirationBlock: body.expirationBlock !== undefined ? body.expirationBlock : (record.expirationBlock || null),
       };
 
+      await this.storage.put('record', updated);
+      return json({ ok: true, record: updated });
+    }
+
+    // ── POST /claim — atomic mint claim (GATE D) ──────────────────────────────
+    // A single authorized executor per operation: accepted → minting is atomic
+    // (the DO serialises requests, so only the first claim wins). Returns a claim
+    // token that must be presented to /unclaim (release) to fence stale updates.
+    if (request.method === 'POST' && action === 'claim') {
+      const record = await this.storage.get('record');
+      if (!record) return json({ error: 'not_found' }, 404);
+
+      if (record.status === 'minting') {
+        return json({ error: 'already_claimed', claimToken: record.mintClaimToken, claimedAt: record.mintClaimedAt }, 409);
+      }
+      if (record.status !== 'accepted') {
+        return json({ error: 'not_claimable', current: record.status }, 409);
+      }
+
+      const claimToken = randomToken();
+      const updated = {
+        ...record,
+        status:         'minting',
+        mintClaimToken: claimToken,
+        mintClaimedAt:  new Date().toISOString(),
+        updatedAt:      new Date().toISOString(),
+      };
+      await this.storage.put('record', updated);
+      return json({ ok: true, claimToken, record: updated });
+    }
+
+    // ── POST /unclaim — release a mint claim (GATE D) ─────────────────────────
+    // minting → accepted, but ONLY with the matching claim token (fencing) — a
+    // different caller/tab/device cannot release someone else's claim. Used only
+    // on an explicit wallet rejection where no broadcast occurred.
+    if (request.method === 'POST' && action === 'unclaim') {
+      let body;
+      try { body = await request.json(); } catch(_) { return json({ error: 'invalid_json' }, 400); }
+      const record = await this.storage.get('record');
+      if (!record) return json({ error: 'not_found' }, 404);
+
+      if (record.status !== 'minting') {
+        return json({ error: 'not_minting', current: record.status }, 409);
+      }
+      if (typeof body.claimToken !== 'string' || !timingSafeEqual(body.claimToken, record.mintClaimToken)) {
+        return json({ error: 'claim_token_mismatch' }, 409);
+      }
+
+      const updated = {
+        ...record,
+        status:         'accepted',
+        mintClaimToken: null,
+        mintClaimedAt:  null,
+        updatedAt:      new Date().toISOString(),
+      };
       await this.storage.put('record', updated);
       return json({ ok: true, record: updated });
     }

@@ -152,3 +152,29 @@ describe('Capital Hub — operation classification + reconcile-first (Phase 1.0.
     expect(hub).toContain('ubInvalidateGatewayCache');
   });
 });
+
+describe('Capital Hub — atomic mint + settlement (Phase 1.0.1D.3.1)', () => {
+  it('finishMint claims atomically server-side before prompting the wallet (GATE D)', () => {
+    expect(hub).toContain('/api/gateway/transfer/claim');
+    expect(hub).toContain("if (!claim || claim.ok !== true)");
+    expect(hub).toContain('mint_already_claimed');
+  });
+
+  it('finishMint settles via the server-verified /confirm (never frontend-only evidence, GATE F)', () => {
+    expect(hub).toContain('/api/gateway/transfer/confirm');
+    expect(hub).toContain("cr.status === 'confirmed'");
+    expect(hub).toContain('confirmError');
+  });
+
+  it('finishMint releases the claim only on an explicit wallet rejection (GATE D)', () => {
+    expect(hub).toContain('/api/gateway/transfer/release');
+    expect(hub).toContain('e.code === 4001');
+    expect(hub).toContain("error: 'user_rejected'");
+  });
+
+  it('recoverMint fails closed on reconciliation failure (never mints, GATE C)', () => {
+    expect(hub).toContain('Could not verify the transfer state');
+    expect(hub).toContain('Could not reach the verification service');
+    expect(hub).toContain('rec.requiresReview');
+  });
+});

@@ -161,10 +161,14 @@ describe('Treasury integration (index.html)', () => {
     expect(fs.readFileSync(path.join(root, 'functions/api/gateway/transfer.js'), 'utf8')).not.toContain('CapitalHub');
   });
   it('no secrets or new endpoints are introduced by the Capital Hub modules', () => {
+    // The Capital Hub may only call the Gateway transfer endpoint family
+    // (transfer + claim/release/confirm added in 1.0.1D.3.1). No other endpoints,
+    // no secrets.
+    const ALLOWED = ["'/api/gateway/transfer", "'/api/gateway/transfer/claim", "'/api/gateway/transfer/release", "'/api/gateway/transfer/confirm"];
     ['capitalHub.js', 'capitalHubUI.js', 'capitalHubTabs.js', 'capitalHubManage.js'].forEach((f) => {
       const t = fs.readFileSync(path.join(root, 'shared', f), 'utf8');
       expect(t).not.toMatch(/api[_-]?key|secret|privateKey|mnemonic/i);
-      (t.match(/['"`]\/api\/[^'"`?]*/g) || []).forEach((u) => expect(u).toBe("'/api/gateway/transfer"));
+      (t.match(/['"`]\/api\/[^'"`?]*/g) || []).forEach((u) => expect(ALLOWED, u + ' in ' + f).toContain(u));
     });
   });
 });

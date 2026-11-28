@@ -926,10 +926,12 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
     const post = await onRequestPost({ request: makePostRequest([makeTransferItem(makeBurnIntent({ spec: { salt } }), null)]), env });
     expect(post.status).toBe(200);
 
-    // Recovery fetches Circle GET /v1/transfer/{id} for the attestation.
+    // A realistic single Attestation payload whose salt field (offset 344) carries this op's salt.
+    const payload = '0x' + 'ff6fb334' + '0'.repeat(64) + '00000154' + '0'.repeat(608) + '55'.repeat(32);
+    // Recovery fetches Circle GET /v1/transfer/{id}; GATE B verifies the salt before trusting it.
     globalThis.fetch = async (url) => {
       if (String(url).includes('/v1/transfer/' + TID)) {
-        return new Response(JSON.stringify({ attestation: { payload: '0xabc123', signature: '0xdef456' } }), { status: 200 });
+        return new Response(JSON.stringify({ status: 'pending', attestation: { payload, signature: '0xdef456' } }), { status: 200 });
       }
       return new Response('{}', { status: 404 });
     };
@@ -941,8 +943,9 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
     });
     expect(get.status).toBe(200);
     const body = await get.json();
-    expect(body.attestation).toBe('0xabc123');
+    expect(body.attestation).toBe(payload);
     expect(body.signature).toBe('0xdef456');
+    expect(body.bound).toBe(true); // proven by the salt match
   });
 
   it('recovery enforces depositor isolation against the per-salt record (404 on mismatch)', async () => {
@@ -1032,5 +1035,32 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
     const body = await get.json();
     expect(body.status).toBe('expired');
     expect(body.minted).toBe(false);
+  });
+
+  it('GATE B: a pre-fix transferId whose attestation salt does NOT match is rejected (409, requires review)', async () => {
+    const env = makeEnv(null, false);
+    const salt = '0x' + 'bb'.repeat(32);         // the operation's salt
+    const TID = '55555555-5555-5555-5555-555555555555';
+    globalThis.fetch = async () => new Response(JSON.stringify([{ burnIntent: { spec: { salt } } }]), { status: 200 });
+    await onRequestPost({ request: makePostRequest([makeTransferItem(makeBurnIntent({ spec: { salt } }), null)]), env });
+
+    // Attestation payload whose salt field carries a DIFFERENT salt (0xcc…).
+    const wrongPayload = '0x' + 'ff6fb334' + '0'.repeat(64) + '00000154' + '0'.repeat(608) + 'cc'.repeat(32);
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/transfer/' + TID)) {
+        return new Response(JSON.stringify({ status: 'pending', attestation: { payload: wrongPayload, signature: '0xdef456' } }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+    const get = await onRequestGet({
+      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=' + DEPOSITOR + '&recover=1&transferId=' + TID, {
+        headers: { 'Origin': 'https://elligentttest.pages.dev' },
+      }),
+      env,
+    });
+    expect(get.status).toBe(409);
+    const body = await get.json();
+    expect(body.error).toBe('transfer_id_unverifiable');
+    expect(body.requiresReview).toBe(true);
   });
 });
