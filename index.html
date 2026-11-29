@@ -32531,17 +32531,39 @@ function createInvoice() {
 // for the Capital Hub Manage Funds native Charge form. No new persistence, no new
 // fee engine — the canonical id + server-computed fee come from the existing backends.
 window.CapitalHubCharge = {
+  _creating: false,
   feeBps: function (type) {
     if (type === 'invoice') return (typeof ElligenteFees !== 'undefined' && ElligenteFees.INVOICE_FEE_BPS) || 200;
     return (typeof ElligenteFees !== 'undefined' && ElligenteFees.PAYLINK_FEE_BPS) || 200;
   },
   feeReceiver: function () { return (typeof TREASURY_VAULT_ADDRESS !== 'undefined') ? TREASURY_VAULT_ADDRESS : ''; },
 
+  // GATE B: wallet connection is NOT an authenticated session. Check the session
+  // (HttpOnly elligente_sid cookie) via the existing /api/auth/session endpoint.
+  session: async function () {
+    try {
+      var r = await fetch('/api/auth/session', { credentials: 'same-origin' });
+      if (r.status === 401) return { auth: false };
+      var j = await r.json();
+      return { auth: !!(j && j.ok), status: r.status };
+    } catch (_) { return { auth: false, error: 'unavailable' }; }
+  },
+
+  // GATE D: map the form expiry ('never'|'24h'|'7d'|'30d') to each backend's format.
+  _expiryIso: function (expiry) {
+    if (!expiry || expiry === 'never') return null;
+    var map = { '24h': 86400000, '7d': 604800000, '30d': 2592000000 };
+    return map[expiry] ? new Date(Date.now() + map[expiry]).toISOString() : null;
+  },
+
   // opts: { type:'link'|'invoice', amount, recipient, label, desc, token, chain, expiry, customerName, num }
   create: function (opts) {
+    if (this._creating) return Promise.resolve({ ok: false, error: 'already_creating' });  // GATE E
     opts = opts || {};
     var type = opts.type === 'invoice' ? 'invoice' : 'link';
-    return type === 'invoice' ? this._createInvoice(opts) : this._createLink(opts);
+    this._creating = true;
+    var self = this;
+    return (type === 'invoice' ? this._createInvoice(opts) : this._createLink(opts)).finally(function () { self._creating = false; });
   },
 
   _createLink: async function (opts) {
@@ -32560,6 +32582,7 @@ window.CapitalHubCharge = {
         body: JSON.stringify({ label, amount, type: 'fixed', desc, recipient: addr, token, chain, expiry }),
       });
       var res = await r.json();
+      if (r.status === 401) return { ok: false, error: 'auth_required' };
       if (!res.ok || !res.link) return { ok: false, error: (res && res.error) || 'creation_failed' };
       var link = res.link;
       link.url = (typeof buildPayLinkUrl === 'function') ? buildPayLinkUrl(link.id) : ('/pay/' + link.id);
@@ -32574,8 +32597,8 @@ window.CapitalHubCharge = {
     var name   = opts.customerName || 'Client';
     var desc   = opts.desc || '';
     var num    = opts.num || ('INV-' + new Date().toISOString().slice(0, 10).replace(/-/g, ''));
-    var expiry = opts.expiry || null;
     var chain  = opts.chain || 'Arc Mainnet';
+    var expiresAt = this._expiryIso(opts.expiry);
     if (amount <= 0) return { ok: false, error: 'amount_required' };
     if (!/^0x[0-9a-fA-F]{40}$/.test(addr || '')) return { ok: false, error: 'invalid_address' };
     var feeBps = this.feeBps('invoice');
@@ -32584,9 +32607,10 @@ window.CapitalHubCharge = {
     try {
       var r = await fetch('/api/invoice', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-        body: JSON.stringify({ id: publicToken, number: num, label: num, amount: amount, feeAmount: feeAmount, recipient: addr, recipientName: name, desc: desc, token: 'USDC', chain: chain, expiresAt: expiry }),
+        body: JSON.stringify({ id: publicToken, number: num, label: num, amount: amount, feeAmount: feeAmount, recipient: addr, recipientName: name, desc: desc, token: 'USDC', chain: chain, expiresAt: expiresAt }),
       });
       var res = await r.json();
+      if (r.status === 401) return { ok: false, error: 'auth_required' };
       if (!res.ok && !res.link) return { ok: false, error: (res && res.error) || 'creation_failed' };
       var inv = res.link || { id: publicToken };
       var url = (typeof buildPublicPayUrl === 'function') ? buildPublicPayUrl(inv.id || publicToken) : ('/pay/' + (inv.id || publicToken));

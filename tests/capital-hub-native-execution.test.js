@@ -111,6 +111,33 @@ describe('Capital Hub — native Charge in USDC (Phase 1.0.1D.4)', () => {
     expect(manage).toContain('not credited to Gateway');
     expect(manage).toContain('Paid to the beneficiary wallet');
   });
+
+  it('charge requires an authenticated session (wallet connection is not a session)', () => {
+    expect(html).toContain('session: async function');
+    expect(html).toContain('/api/auth/session');
+    expect(html).toContain("error: 'auth_required'");
+    expect(manage).toContain('CHC.session()');
+    expect(manage).toContain('authOpen()');
+    expect(manage).toContain("cr.error === 'auth_required'");
+  });
+
+  it('charge financial summary: fee is ADDITIONAL (customer pays amount + fee)', () => {
+    expect(manage).toContain("['Customer pays'");
+    expect(manage).toContain('gross + feeAmt');
+    expect(manage).not.toContain('gross - feeAmt');
+  });
+
+  it('charge expiry maps to the backend formats and stays synced', () => {
+    expect(html).toContain('_expiryIso');
+    expect(manage).toContain("sel('ch-qf-charge-exp'");
+    expect(manage).toContain("f.exp || 'never'");
+  });
+
+  it('charge creation guards against double-click (already_creating)', () => {
+    expect(html).toContain('_creating');
+    expect(html).toContain("error: 'already_creating'");
+    expect(manage).toContain('cBtn.disabled = true');
+  });
 });
 
 describe('Capital Hub — mint completion + recovery (Phase 1.0.1D.2.6)', () => {

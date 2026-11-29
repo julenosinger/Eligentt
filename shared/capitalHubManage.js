@@ -137,13 +137,14 @@
       try { var EF = (typeof window !== 'undefined' && window.ElligenteFees) ? window.ElligenteFees : null; feeBps = EF ? (f.type === 'invoice' ? (EF.INVOICE_FEE_BPS || 200) : (EF.PAYLINK_FEE_BPS || 200)) : 200; } catch (_) {}
       var gross = f.amount ? CH.toAtomic(f.amount, 6) : 0n;
       var feeAmt = (gross * BigInt(feeBps)) / 10000n;
+      // GATE C: the fee is ADDITIONAL. Beneficiary receives `gross`; customer pays `gross + fee`.
       rows = [
         ['Payment type', f.type === 'invoice' ? 'Invoice' : 'Payment Link'],
-        ['Amount', amountText(k)],
+        ['Charge amount', amountText(k)],
         ['Settlement network', net ? esc(net) : NA],
         ['Beneficiary', recip ? esc(shortAddr(recip)) : NA],
         ['Platform fee', (feeBps / 100) + '% ≈ ' + esc(CH.fmt(feeAmt, 6, 6)) + ' USDC'],
-        ['Estimated net amount', esc(CH.fmt(gross - feeAmt, 6, 6)) + ' USDC'],
+        ['Customer pays', esc(CH.fmt(gross + feeAmt, 6, 6)) + ' USDC'],
         ['Expiration', f.exp && f.exp !== 'never' ? esc(f.exp) : 'Never'],
         ['Settlement', 'Paid to the beneficiary wallet (not credited to Gateway)']
       ];
@@ -225,6 +226,21 @@
       var cChain = chainName('USDC', cNet) || 'Arc Mainnet';
       var CHC = (typeof window !== 'undefined' && window.CapitalHubCharge) ? window.CapitalHubCharge : null;
       if (!CHC || typeof CHC.create !== 'function') { showExecState('charge', 'err', 'Billing engine unavailable.'); return; }
+
+      // GATE B: wallet connection ≠ authenticated session. Check the session first; if
+      // absent, open the existing auth modal and preserve the filled form (in-memory).
+      if (typeof CHC.session === 'function') {
+        var sess = await CHC.session();
+        if (!sess || !sess.auth) {
+          showExecState('charge', 'warn', 'Log in to create payment requests. Your form will be kept.');
+          try { if (typeof authOpen === 'function') authOpen(); } catch (_) {}
+          return;
+        }
+      }
+
+      // GATE E: disable the button during creation (no double submit).
+      var cBtn = document.querySelector('[data-ch-exec="charge"]');
+      if (cBtn) { cBtn.disabled = true; var _cHtml = cBtn.innerHTML; cBtn.innerHTML = '<i class="ti ti-loader-2" style="animation:spin 1s linear infinite"></i> Creating…'; }
       showExecState('charge', 'info', 'Creating payment request…');
       try {
         var cr = await CHC.create({ type: cType, amount: f.amount, recipient: cRecipient, label: f.ref || 'Payment', desc: f.desc, token: 'USDC', chain: cChain, expiry: f.exp || 'never', customerName: f.name, num: f.ref || null });
@@ -240,11 +256,16 @@
           if (detEl) detEl.innerHTML = cHtml;
           showExecState('charge', 'info', 'Payment request created. Copy the link to share.');
           try { if (typeof toast === 'function') toast('Payment request created', 'success'); } catch (_) {}
+        } else if (cr && cr.error === 'auth_required') {
+          showExecState('charge', 'warn', 'Your session expired. Log in and retry — your form is kept.');
+          try { if (typeof authOpen === 'function') authOpen(); } catch (_) {}
         } else {
           showExecState('charge', 'err', 'Create failed: ' + (cr && cr.error ? cr.error : 'unknown'));
         }
       } catch (e) {
         showExecState('charge', 'err', 'Create failed: ' + (e && e.message ? e.message : String(e)));
+      } finally {
+        if (cBtn) { cBtn.disabled = false; cBtn.innerHTML = _cHtml; }
       }
       return;
     }
@@ -358,7 +379,7 @@
           fld('Customer email', '<input class="ch-in" id="ch-qf-charge-email" type="email" maxlength="120" autocomplete="off" placeholder="Optional" value="' + esc(f.email) + '" aria-label="Customer email">');
         out += fld('Description', '<input class="ch-in ch-in-b" id="ch-qf-charge-desc" maxlength="120" autocomplete="off" placeholder="Optional reference" value="' + esc(f.desc) + '" aria-label="Description">') +
           fld('Reference ID', '<input class="ch-in" id="ch-qf-charge-ref" maxlength="64" autocomplete="off" placeholder="Optional" value="' + esc(f.ref) + '" aria-label="Reference ID">');
-        out += fld('Expiration', '<select class="ch-sel" id="ch-qf-charge-exp" aria-label="Expiration"><option value="never">Never</option><option value="24h">24 hours</option><option value="7d">7 days</option><option value="30d">30 days</option></select>');
+        out += fld('Expiration', sel('ch-qf-charge-exp', [['never', 'Never'], ['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days']], f.exp || 'never', ''));
       } else {
         // Layout (Phase 1.0.1D.2.4): row 1 Asset | Gateway available; row 2
         // Destination network | Amount; row 3 Recipient address full-width.
