@@ -33,6 +33,7 @@ const {
 } = util;
 
 const { GatewayExecutionCoordinator } = await import('../functions/api/gateway/gateway-execution-coordinator.do.js');
+const { GatewayOpLock } = await import('../functions/api/gateway/gateway-op-lock.do.js');
 const transfer = await import('../functions/api/gateway/transfer.js');
 const { onRequestPost, onRequestGet, onRequestPostRecover } = transfer;
 const { onRequestPost: onRequestPostIntent } = await import('../functions/api/gateway/intent.js');
@@ -183,6 +184,23 @@ function makeCoordinatorNamespace(secret = SECRET) {
   };
 }
 
+// Mock GatewayOpLock namespace (GATE E: recovery nonce + record persistence use the DO).
+function makeOpLockNamespace(secret = SECRET) {
+  const instances = new Map();
+  return {
+    idFromName(name) { return { name, toString: () => name }; },
+    get(doId) {
+      const name = doId.name;
+      if (!instances.has(name)) {
+        instances.set(name, new GatewayOpLock(makeDOState(), { DO_INTERNAL_SECRET: secret }));
+      }
+      const lock = instances.get(name);
+      return { fetch: (url, opts) => lock.fetch(new Request(url, opts)) };
+    },
+    instances,
+  };
+}
+
 function makeKV() {
   const store = new Map();
   return {
@@ -215,6 +233,12 @@ function makeEnv(coordinator, enabled) {
   if (coordinator) env.GATEWAY_EXECUTION_COORDINATOR = coordinator;
   if (enabled) env.GATEWAY_EXECUTION_COORDINATOR_ENABLED = 'true';
   return env;
+}
+
+// Recovery env: provides the GatewayOpLock DO (atomic nonce + record persistence),
+// matching production where the DO is the only nonce authority (GATE E).
+function makeRecoveryEnv() {
+  return { GATEWAY_OP_LOCK: makeOpLockNamespace(), GATEWAY_OPS_KV: makeKV(), RATE_LIMIT_KV: makeKV(), DO_INTERNAL_SECRET: SECRET };
 }
 
 // A fetch mock that serves both the balance fetch (/v1/balances) and the transfer
@@ -922,7 +946,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
 
   // ── Recovery (Phase 1.0.1D.2.6 / 1.0.1D.3.2) ────────────────────────────────
   it('legacy POST persists the Circle attestation + transferId, recoverable via GET recover=1 (Circle-authoritative)', async () => {
-    const env = makeEnv(null, false); // legacy per-salt flow (KV)
+    const env = makeRecoveryEnv(); // legacy per-salt flow (KV)
     const salt = '0x' + '44'.repeat(32);
     const TID = '11111111-1111-1111-1111-111111111111';
     globalThis.fetch = async () => new Response(JSON.stringify([
@@ -947,7 +971,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
   });
 
   it('GATE F: a failed Circle query blocks recovery (502, no stored-attestation fallback)', async () => {
-    const env = makeEnv(null, false);
+    const env = makeRecoveryEnv();
     const salt = '0x' + '33'.repeat(32);
     const TID = '22222222-2222-2222-2222-222222222222';
     // POST persists attestation + transferId.
@@ -967,7 +991,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
   });
 
   it('recovery re-fetches the attestation from Circle when not persisted (pre-fix operation)', async () => {
-    const env = makeEnv(null, false);
+    const env = makeRecoveryEnv();
     const salt = '0x' + '55'.repeat(32);
     const TID = '123e4567-e89b-12d3-a456-426614174000'; // Circle transferId is a UUID (hex + dashes)
     // POST persists NO attestation (simulates a pre-fix record with only status).
@@ -993,7 +1017,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
   });
 
   it('recovery enforces depositor isolation against the per-salt record (404 on mismatch)', async () => {
-    const env = makeEnv(null, false);
+    const env = makeRecoveryEnv();
     const salt = '0x' + '66'.repeat(32);
     globalThis.fetch = async () => new Response(JSON.stringify([{ burnIntent: { spec: { salt } }, attestation: { payload: '0xab', signature: '0xcd' } }]), { status: 200 });
     await onRequestPost({ request: makePostRequest([makeRecoveryItem(salt)]), env });
@@ -1004,7 +1028,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
 
   // ── Recovery integrity (Phase 1.0.1D.3 — GATE C) ──────────────────────────
   it('GATE E: recovery without a valid wallet-control signature is rejected (401)', async () => {
-    const env = makeEnv(null, false);
+    const env = makeRecoveryEnv();
     const salt = '0x' + 'cc'.repeat(32);
     globalThis.fetch = async () => new Response(JSON.stringify([
       { burnIntent: { spec: { salt } }, attestation: { payload: '0xab', signature: '0xcd' }, transferId: '55555555-5555-5555-5555-555555555555' },
@@ -1025,7 +1049,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
   });
 
   it('rejects a client-supplied transferId that contradicts the persisted one (409, never used)', async () => {
-    const env = makeEnv(null, false);
+    const env = makeRecoveryEnv();
     const salt = '0x' + '77'.repeat(32);
     const REAL_TID = '11111111-1111-1111-1111-111111111111';
     globalThis.fetch = async () => new Response(JSON.stringify([
@@ -1039,7 +1063,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
   });
 
   it('reconcile-first: an already-confirmed transfer reports minted:true (no mint offered)', async () => {
-    const env = makeEnv(null, false);
+    const env = makeRecoveryEnv();
     const salt = '0x' + '88'.repeat(32);
     const TID = '33333333-3333-3333-3333-333333333333';
     globalThis.fetch = async () => new Response(JSON.stringify([
@@ -1063,7 +1087,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
   });
 
   it('reconcile-first: an expired transfer reports terminal status (no mint possible)', async () => {
-    const env = makeEnv(null, false);
+    const env = makeRecoveryEnv();
     const salt = '0x' + 'aa'.repeat(32);
     const TID = '44444444-4444-4444-4444-444444444444';
     globalThis.fetch = async () => new Response(JSON.stringify([
@@ -1083,7 +1107,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
   });
 
   it('GATE B: a pre-fix transferId whose attestation salt does NOT match is rejected (409, requires review)', async () => {
-    const env = makeEnv(null, false);
+    const env = makeRecoveryEnv();
     const salt = '0x' + 'bb'.repeat(32);         // the operation's salt
     const TID = '55555555-5555-5555-5555-555555555555';
     globalThis.fetch = async () => new Response(JSON.stringify([{ burnIntent: { spec: { salt } } }]), { status: 200 });
@@ -1102,5 +1126,30 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
     const body = await get.json();
     expect(body.error).toBe('transfer_id_unverifiable');
     expect(body.requiresReview).toBe(true);
+  });
+
+  it('GATE D: GET status exposes only public fields (never mintClaimToken/attestation/signature/depositor)', async () => {
+    const env = makeRecoveryEnv();
+    const salt = '0x' + 'ee'.repeat(32);
+    globalThis.fetch = async () => new Response(JSON.stringify([
+      { burnIntent: { spec: { salt } }, attestation: { payload: '0xdeadbeef', signature: '0xc0ffee' }, transferId: '77777777-7777-7777-7777-777777777777' },
+    ]), { status: 200 });
+    await onRequestPost({ request: makePostRequest([makeRecoveryItem(salt)]), env });
+
+    const st = await onRequestGet({
+      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=' + RECOVERY_ADDR, {
+        headers: { 'Origin': 'https://elligentttest.pages.dev' },
+      }),
+      env,
+    });
+    expect(st.status).toBe(200);
+    const body = await st.json();
+    expect(body.salt).toBe(salt);
+    expect(body.status).toBeTruthy();
+    // Sensitive/internal fields are never exposed.
+    expect(body.attestation).toBeUndefined();
+    expect(body.signature).toBeUndefined();
+    expect(body.mintClaimToken).toBeUndefined();
+    expect(body.depositor).toBeUndefined();
   });
 });

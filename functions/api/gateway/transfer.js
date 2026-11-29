@@ -1166,34 +1166,22 @@ async function verifyRecoveryAuth(salt, depositor, nonce, timestamp, signature, 
     return { ok: false, error: 'signature_mismatch' };
   }
 
-  // Single-use nonce (replay protection) — atomic via the GatewayOpLock DO (GATE B).
-  // The first /reserve of a nonce-derived salt wins; a second gets 409 (replay).
-  // Fail closed: if the DO (or the fallback KV) is unavailable, the auth is rejected.
+  // Single-use nonce (replay protection) — atomic via the GatewayOpLock DO (GATE E).
+  // A nonce-derived salt is reserved atomically: first /reserve wins, second gets 409.
+  // DO-only (no non-atomic KV fallback); if the DO is unavailable, fail closed.
   const doBinding = env && env.GATEWAY_OP_LOCK;
-  if (doBinding) {
-    try {
-      const nonceSalt = '0x' + nonce.toLowerCase().padEnd(64, '0');
-      const res = await doBinding.get(doBinding.idFromName(nonceSalt)).fetch('https://internal/reserve', {
-        method: 'POST',
-        headers: doHeaders(env),
-        body: JSON.stringify({ salt: nonceSalt, depositor: String(depositor).toLowerCase() }),
-      });
-      if (res.status === 409) return { ok: false, error: 'nonce_reused' };
-      if (!res.ok) return { ok: false, error: 'nonce_persistence_failed' };
-    } catch (_) {
-      return { ok: false, error: 'nonce_persistence_unavailable' };
-    }
-  } else {
-    const kv = env && env.RATE_LIMIT_KV;
-    if (!kv) return { ok: false, error: 'nonce_persistence_unavailable' };
-    try {
-      const key = 'gw:rec:nonce:' + nonce.toLowerCase();
-      const existing = await kv.get(key);
-      if (existing !== null && existing !== undefined) return { ok: false, error: 'nonce_reused' };
-      await kv.put(key, '1', { expirationTtl: 600 });
-    } catch (_) {
-      return { ok: false, error: 'nonce_persistence_unavailable' };
-    }
+  if (!doBinding) return { ok: false, error: 'nonce_persistence_unavailable' };
+  try {
+    const nonceSalt = '0x' + nonce.toLowerCase().padEnd(64, '0');
+    const res = await doBinding.get(doBinding.idFromName(nonceSalt)).fetch('https://internal/reserve', {
+      method: 'POST',
+      headers: doHeaders(env),
+      body: JSON.stringify({ salt: nonceSalt, depositor: String(depositor).toLowerCase() }),
+    });
+    if (res.status === 409) return { ok: false, error: 'nonce_reused' };
+    if (!res.ok) return { ok: false, error: 'nonce_persistence_failed' };
+  } catch (_) {
+    return { ok: false, error: 'nonce_persistence_unavailable' };
   }
 
   return { ok: true };
@@ -1224,8 +1212,19 @@ export async function onRequestGet(ctx) {
   if (normAddr(record.depositor) !== normAddr(depositor))  return jsonResp({ error: 'not_found', salt }, 404);
 
   // Status query only — recovery is POST /api/gateway/transfer/recover (GATE D: the
-  // recovery signature never travels in a URL).
-  return jsonResp({ salt, ...record });
+  // recovery signature never travels in a URL). Return an explicit projection of
+  // public fields (never the full record: no mintClaimToken/attestation/signature).
+  return jsonResp({
+    salt,
+    status: record.status,
+    txHash: record.txHash || null,
+    transferId: record.transferId || null,
+    srcDomain: record.srcDomain || null,
+    dstDomain: record.dstDomain || null,
+    expirationBlock: record.expirationBlock || null,
+    submittedAt: record.submittedAt || null,
+    updatedAt: record.updatedAt || null,
+  });
 }
 
 // ── Recovery (Phase 1.0.1D.2.6 / 1.0.1D.3) ─────────────────────────────────

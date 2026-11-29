@@ -10,13 +10,19 @@ export async function onRequestGet(ctx) {
   const { request, env } = ctx;
 
   const origin = request.headers.get('Origin') || '';
-  // Same-origin / allowlist enforcement (reuse the gateway transfer helper's rule
-  // indirectly via a local allowlist check to avoid cross-module coupling).
-  const allow = origin && (
-    (env && env.CORE_ALLOWED_ORIGINS && String(env.CORE_ALLOWED_ORIGINS).split(',').map((s) => s.trim()).filter(Boolean).includes(origin)) ||
-    (request.url && origin === new URL(request.url).origin)
-  );
-  if (!allow) return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+  const secFetchSite = request.headers.get('Sec-Fetch-Site') || '';
+
+  // Read-only endpoint. A same-origin GET (or a non-browser request) sends NO Origin
+  // header → allow (this was the regression: `origin && …` rejected empty Origin).
+  // A cross-origin request must match the full-origin allowlist or the request's own
+  // full origin. A cross-site request (Sec-Fetch-Site) without an Origin is rejected.
+  const noOriginOk = !origin && secFetchSite !== 'cross-site';
+  const allowlisted = !!(env && env.CORE_ALLOWED_ORIGINS && String(env.CORE_ALLOWED_ORIGINS).split(',').map((s) => s.trim()).filter(Boolean).includes(origin));
+  let sameOrigin = false;
+  if (request.url && origin) { try { sameOrigin = origin === new URL(request.url).origin; } catch (_) {} }
+  if (!noOriginOk && !allowlisted && !sameOrigin) {
+    return new Response(JSON.stringify({ ok: false, error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+  }
 
   const url = new URL(request.url);
   const chainId = parseInt(url.searchParams.get('chainId'), 10);
