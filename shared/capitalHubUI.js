@@ -331,17 +331,26 @@
   UI.setTab = function (t) { if (t && (CH_TABS[t] || t === 'overview')) S.tab = t; };
   UI.syncTabUrl = syncTabUrl;
   function header() {
-    var e = CH.env();
-    return '<div class="ch-head"><div class="ch-head-ic"><i class="ti ti-world"></i></div><div class="ch-head-t"><h2>Capital Hub</h2><p>Unified Capital &amp; Cross-Chain Liquidity Management</p></div>' +
-      '<div class="ch-head-r"><span class="ch-by">Powered by <i class="ti ti-circle-dot"></i> <b>Circle Gateway</b></span>' + pill(e.label, e.label === 'Mainnet' ? 'green' : e.label === 'Testnet' ? 'amber' : 'muted') +
-      '<button class="ch-btn" data-ch-refresh aria-label="Refresh"><i class="ti ti-refresh"></i>Refresh</button></div></div>' +
-      '<div class="ch-tabs" role="tablist">' + TABS.map(function (t) { return '<button role="tab" class="' + (S.tab === t[0] ? 'on' : '') + '" data-ch-tab="' + t[0] + '"><i class="ti ti-' + t[1] + '"></i>' + t[2] + '</button>'; }).join('') + '</div>';
+    return '<div class="ch-tabs" role="tablist">' + TABS.map(function (t) { return '<button role="tab" class="' + (S.tab === t[0] ? 'on' : '') + '" data-ch-tab="' + t[0] + '"><i class="ti ti-' + t[1] + '"></i>' + t[2] + '</button>'; }).join('') + '</div>';
+  }
+
+  // GATE E (UI-1.0): sync the shared page-header env badge with the live chain.
+  function syncHeader() {
+    try {
+      var e = CH.env();
+      var el = document.getElementById('ch-header-env');
+      if (el) {
+        el.textContent = e.label || 'Mainnet';
+        el.className = 'chp-env chp-env-' + (e.label === 'Mainnet' ? 'green' : e.label === 'Testnet' ? 'amber' : 'muted');
+      }
+    } catch (_) {}
   }
 
   var _raf = 0;
   function render() {
     var r = root(); if (!r) return;
     if (!visible()) return;
+    syncHeader();
     var g = CH.gateway();
     var body = S.tab === 'overview' ? overview(g) : (UI.tabs[S.tab] ? UI.tabs[S.tab](g) : '');
     var sc = r.scrollTop;

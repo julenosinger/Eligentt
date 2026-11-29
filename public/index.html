@@ -218,13 +218,13 @@
 
 
 
-<link rel="stylesheet" href="/app.css?h=ee52c575">
+<link rel="stylesheet" href="/app.css?h=c16f20df">
 <!-- Bridge Kit vendor bundle (Circle CCTP) -->
 <script defer src="/vendor/bridge-kit.js"></script>
 <!-- Core Bundle: 25 modules (synchronous) -->
 <script src="/bundles/core.e52ee35e.js"></script>
 <!-- App Bundle: 120 modules (deferred) -->
-<script defer src="/bundles/app.18788427.js"></script>
+<script defer src="/bundles/app.51a389e1.js"></script>
 <!-- Dormant modules skipped: 10 (oracle + unused) -->
 <!-- Inline scripts extracted: 7 files -->
 </head>
@@ -3722,6 +3722,18 @@
     
     <!-- PAGE: CAPITAL HUB (standalone — unified Gateway capital management) -->
     <div class="page" id="page-capital-hub">
+      <div class="page-header">
+        <div class="page-icon" style="background:rgba(45,212,191,.12);color:var(--teal)"><i class="ti ti-world"></i></div>
+        <div>
+          <div class="page-title">Capital Hub</div>
+          <div class="page-sub">Unified Capital &amp; Cross-Chain Liquidity Management</div>
+        </div>
+        <div style="margin-left:auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <span class="chp-gwby">Powered by <i class="ti ti-circle-dot"></i> <b>Circle Gateway</b></span>
+          <span class="chp-env" id="ch-header-env">Mainnet</span>
+          <button class="btn" id="ch-header-refresh" onclick="if(window.CapitalHubUI) CapitalHubUI.refresh()"><i class="ti ti-refresh"></i>Refresh</button>
+        </div>
+      </div>
       <div id="trs-capital-hub"><div id="ch-root"></div></div>
     </div>
 

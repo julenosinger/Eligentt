@@ -150,3 +150,18 @@ describe('Capital Hub — activity panel & network balances (1.0.1D.4.1.3)', () 
     expect(html).toContain('.chp-bottom>.ch-panel{display:flex;flex-direction:column;min-height:0');
   });
 });
+
+describe('Capital Hub — unified page header (UI-1.0)', () => {
+  it('moves the Capital Hub identity into the shared .page-header', () => {
+    expect(html).toContain('id="ch-header-env"');
+    expect(html).toContain('id="ch-header-refresh"');
+    expect(html).toContain('chp-gwby');
+  });
+
+  it('removes the redundant internal .ch-head (only the 6 sub-tabs remain)', () => {
+    expect(ui).not.toContain('class="ch-head"');
+    expect(ui).not.toContain('ch-head-ic');
+    expect(ui).toContain('syncHeader');
+    expect(ui).toContain("'ch-header-env'");
+  });
+});
