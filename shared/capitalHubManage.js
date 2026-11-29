@@ -32,10 +32,11 @@
     withdraw:   [['Review', 'Check network, wallet and fees.'], ['Sign', 'Sign the transfer in your wallet.'], ['Processing', 'Circle Gateway processes the transfer.'], ['Confirm', 'Funds arrive in your wallet.']]
   };
   var M = {
-    act: 'deposit', anim: false,
+    act: 'deposit', anim: false, run: null,
     f: { deposit: { asset: 'USDC', net: 0, amount: '' }, send: { asset: 'USDC', net: 0, to: '', amount: '' }, crosschain: { asset: 'USDC', net: 0, to: null, amount: '' },
          charge: { type: 'link', net: 0, to: null, name: '', email: '', desc: '', ref: '', exp: '', amount: '' }, withdraw: { asset: 'USDC', net: 0, amount: '' } }
   };
+  var KEYROWS = ['You will deposit', 'Amount', 'Net amount', 'Charge amount', 'Customer pays'];   // presentation only
   var TOK = { USDC: '#2775ca', EURC: '#3b82f6', cirBTC: '#f59e0b' };
 
   function actOf(k) { for (var i = 0; i < ACTS.length; i++) if (ACTS[i].k === k) return ACTS[i]; return ACTS[0]; }
@@ -53,7 +54,13 @@
     return f.net;
   }
   function chainName(asset, id) { var c = chains(asset).filter(function (x) { return x.id === id; })[0]; return c ? c.name : null; }
-  function tok(sym) { return '<span class="ch-tok" style="background:' + (TOK[sym] || '#64748b') + '">' + esc(String(sym).charAt(0)) + '</span>'; }
+  var TOK_IMG = { USDC: '/assets/tokens/usdc-coin.svg', EURC: '/assets/tokens/eurc-coin.svg', cirBTC: '/assets/tokens/cirbtc/Logos/PNG/cirBTC_Icon.png' };
+  // Official token icon already shipped with the app; the coloured initial is the fallback if the image fails.
+  function tok(sym) {
+    var src = TOK_IMG[sym];
+    return '<span class="ch-tok" style="background:' + (TOK[sym] || '#64748b') + '"><b>' + esc(String(sym).charAt(0)) + '</b>' +
+      (src ? '<img src="' + src + '" alt="" onload="this.parentNode.classList.add(\'ok\')" onerror="this.remove()">' : '') + '</span>';
+  }
   function chainLogo(id) { try { var r = window.CHAIN_REGISTRY && window.CHAIN_REGISTRY[id]; if (r && typeof _nsChainLogo === 'function') return '<span class="ch-logo">' + _nsChainLogo(r) + '</span>'; } catch (_) {} return ''; }
   function isAddr(s) { return /^0x[0-9a-fA-F]{40}$/.test(String(s || '')); }
   function shortAddr(a) { return a && a.length > 12 ? a.slice(0, 6) + '…' + a.slice(-4) : (a || ''); }
@@ -73,11 +80,12 @@
     if (f.bal != null) return '<b>' + esc(CH.fmt(f.bal, CH.DEC[f.asset], CH.DEC[f.asset])) + '</b> ' + esc(f.asset);
     return '<span class="ch-dim">Balance unavailable on this network</span>';
   }
+  function setAria(btn, ready) { if (ready) btn.removeAttribute('aria-disabled'); else btn.setAttribute('aria-disabled', 'true'); }   // keep a11y in sync with .disabled
   function updateDepBal(k) {
     var el = document.getElementById('ch-dep-bal');
     if (el) el.innerHTML = depBalHtml(k);
     var btn = document.querySelector('[data-ch-exec="' + k + '"]');
-    if (btn) { var ready = isReady(k, CH.gateway()); btn.disabled = !ready; }
+    if (btn) { var ready = isReady(k, CH.gateway()); btn.disabled = !ready; setAria(btn, ready); }
   }
   function refreshDepositBal(k) {
     var f = M.f[k];
@@ -155,9 +163,10 @@
       if (k === 'withdraw') rows.push(['Wallet', w ? esc(shortAddr(w)) : NA]);
       rows.push(['Estimated fee', feeCeil(asset)], ['Estimated time', 'Typically under 30s'], ['Net amount', amountText(k)], ['Settlement', k === 'withdraw' ? 'Gateway transfer to your own wallet. Not a trustless withdrawal.' : 'Minted on the destination network']);
     }
-    return rows.map(function (r) { return '<div class="ch-kv"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>'; }).join('');
+    return rows.map(function (r) { return '<div class="ch-kv' + (KEYROWS.indexOf(r[0]) !== -1 ? ' ch-kv-key' : '') + '"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>'; }).join('');
   }
-  function hint(k, g) { var h = check(k, g); return h[1] ? '<span class="ch-h-' + h[0] + '">' + esc(h[1]) + '</span>' : ''; }
+  var HINT_IC = { err: 'alert-circle', warn: 'alert-triangle', info: 'info-circle' };
+  function hint(k, g) { var h = check(k, g); return h[1] ? '<span class="ch-h-' + h[0] + '"><i class="ti ti-' + (HINT_IC[h[0]] || 'info-circle') + '"></i>' + esc(h[1]) + '</span>' : ''; }
 
   // ── Native execution readiness (Phase 1.0.1D.2) ─────────────────────────
   // A Gateway transfer (send/cross-chain/withdraw) is ready only when the wallet is
@@ -214,6 +223,7 @@
     if (k === 'deposit') {
       // Native deposit: open the existing Gateway deposit engine pre-filled with the
       // selected asset + source network + amount. No redirect out of Manage Funds.
+      trk('deposit', 0, 'active', false);   // the existing deposit window is the review/sign surface
       try { if (typeof UI.launch === 'function') UI.launch('deposit', f.asset, pickNet(f, f.asset), f.amount); } catch (_) {}
       return;
     }
@@ -225,13 +235,15 @@
       var cNet = pickNet(f, 'USDC');
       var cChain = chainName('USDC', cNet) || 'Arc Mainnet';
       var CHC = (typeof window !== 'undefined' && window.CapitalHubCharge) ? window.CapitalHubCharge : null;
-      if (!CHC || typeof CHC.create !== 'function') { showExecState('charge', 'err', 'Billing engine unavailable.'); return; }
+      if (!CHC || typeof CHC.create !== 'function') { trk('charge', 0, 'error', false); showExecState('charge', 'err', 'Billing engine unavailable.'); return; }
+      trk('charge', 0, 'active', true);
 
       // GATE B: wallet connection ≠ authenticated session. Check the session first; if
       // absent, open the existing auth modal and preserve the filled form (in-memory).
       if (typeof CHC.session === 'function') {
         var sess = await CHC.session();
         if (!sess || !sess.auth) {
+          trk('charge', 0, 'warn', false);
           showExecState('charge', 'warn', 'Log in to create payment requests. Your form will be kept.');
           try { if (typeof authOpen === 'function') authOpen(); } catch (_) {}
           return;
@@ -241,6 +253,7 @@
       // GATE E: disable the button during creation (no double submit).
       var cBtn = document.querySelector('[data-ch-exec="charge"]');
       if (cBtn) { cBtn.disabled = true; var _cHtml = cBtn.innerHTML; cBtn.innerHTML = '<i class="ti ti-loader-2" style="animation:spin 1s linear infinite"></i> Creating…'; }
+      trk('charge', 1, 'active', true);
       showExecState('charge', 'info', 'Creating payment request…');
       try {
         var cr = await CHC.create({ type: cType, amount: f.amount, recipient: cRecipient, label: f.ref || 'Payment', desc: f.desc, token: 'USDC', chain: cChain, expiry: f.exp || 'never', customerName: f.name, num: f.ref || null });
@@ -254,17 +267,22 @@
             '<div class="ch-kv"><span>Status</span><span>' + UI.pill('Awaiting Payment', 'blue') + '</span></div>';
           var detEl = document.getElementById('ch-op-det');
           if (detEl) detEl.innerHTML = cHtml;
+          trk('charge', 2, 'active', false);   // request exists; payment is NOT confirmed until verified on-chain
           showExecState('charge', 'info', 'Payment request created. Copy the link to share.');
           try { if (typeof toast === 'function') toast('Payment request created', 'success'); } catch (_) {}
         } else if (cr && cr.error === 'auth_required') {
+          trkErr('charge', 'warn');
           showExecState('charge', 'warn', 'Your session expired. Log in and retry — your form is kept.');
           try { if (typeof authOpen === 'function') authOpen(); } catch (_) {}
         } else {
+          trkErr('charge', 'error');
           showExecState('charge', 'err', 'Create failed: ' + (cr && cr.error ? cr.error : 'unknown'));
         }
       } catch (e) {
+        trkErr('charge', 'error');
         showExecState('charge', 'err', 'Create failed: ' + (e && e.message ? e.message : String(e)));
       } finally {
+        trkEnd('charge');
         if (cBtn) { cBtn.disabled = false; cBtn.innerHTML = _cHtml; }
       }
       return;
@@ -275,9 +293,11 @@
 
     // GATE F: non-financial RPC preflight — verify the destination chain's RPC and
     // server-side confirmation capability BEFORE the BurnIntent signature.
+    trk(k, 0, 'active', true);
     if (typeof CH.rpcReady === 'function') {
       var pf = await CH.rpcReady(destChainId);
       if (pf && pf.ok !== true) {
+        trkErr(k, 'error');
         showExecState(k, 'err', 'Destination network is not ready for server-side confirmation (' + (pf.error || 'unavailable') + '). Try another network or retry shortly.');
         return;
       }
@@ -285,6 +305,7 @@
 
     var btn = document.querySelector('[data-ch-exec="' + k + '"]');
     if (btn) { btn.disabled = true; var _c = btn.innerHTML; btn.innerHTML = '<i class="ti ti-loader-2" style="animation:spin 1s linear infinite"></i> Processing…'; }
+    trk(k, 1, 'active', true);      // preflight passed -> awaiting wallet signature / submission
     showExecState(k, 'info', 'Signing and submitting the transfer…');
     try {
       var res = (typeof saExecGateway === 'function')
@@ -303,31 +324,41 @@
             salt: res.salt || null, transferId: res.transferId || null,
             attestation: res.attestation, operatorSig: res.operatorSig, txHash: null, status: 'Processing', ts: Date.now() });
         } catch (_) {}
+        trk(k, 2, 'active', true, { opId: opId });   // attestation received -> mint approval / settlement
         showExecState(k, 'info', 'Submitted to Circle — approve the mint transaction in your wallet…');
         try {
           var mintResult = (typeof CH.finishMint === 'function')
             ? await CH.finishMint(opId, res.attestation, res.operatorSig, destChainId)
             : { status: 'error', error: 'mint_engine_unavailable' };
           if (mintResult && mintResult.status === 'confirmed') {
+            trkDone(k);
             showExecState(k, 'info', 'Minted on destination — tx ' + String(mintResult.txHash || '').slice(0, 10) + '…');
           } else if (mintResult && mintResult.status === 'pending') {
+            trk(k, 2, 'active', false, { opId: opId });
             showExecState(k, 'info', 'Mint submitted — awaiting on-chain confirmation (tx ' + String(mintResult.txHash || '').slice(0, 10) + '…). Do not resubmit.');
           } else {
+            trkErr(k, 'error');
             showExecState(k, 'err', 'Mint failed: ' + (mintResult && mintResult.error ? mintResult.error : 'reverted'));
           }
         } catch (mintErr) {
+          trkErr(k, 'error');
           showExecState(k, 'err', 'Mint failed: ' + (mintErr && mintErr.message ? mintErr.message : String(mintErr)));
         }
       } else if (res && res.status === 'pending') {
+        trk(k, 2, 'warn', false);
         showExecState(k, 'info', 'Submitted — no attestation returned yet. Do not resubmit; it will be reconciled.');
       } else if (res && res.status === 'ambiguous') {
+        trkErr(k, 'warn');
         showExecState(k, 'warn', 'Transfer result is indeterminate (' + (res.error || 'unknown') + '). Do not resubmit — it will be reconciled.');
       } else {
+        trkErr(k, 'error');
         showExecState(k, 'err', 'Transfer failed: ' + (res && res.error ? res.error : 'unknown error'));
       }
     } catch (e) {
+      trkErr(k, 'error');
       showExecState(k, 'err', 'Transfer failed: ' + (e && e.message ? e.message : 'unknown error'));
     } finally {
+      trkEnd(k);
       if (btn) { btn.disabled = false; btn.innerHTML = _c; }
       try { if (typeof ubGatewaySyncRefresh === 'function') ubGatewaySyncRefresh(); } catch (_) {}
     }
@@ -367,7 +398,7 @@
     var out = '<div class="ch-ff">';
     if (k === 'deposit') {
       out += fld('Asset', assetSel) + netSel('Source network') + fld('Amount', amountField(k, asset, true)) +
-        fld('Wallet balance', '<div class="ch-balv" id="ch-dep-bal">' + depBalHtml(k) + '</div>');
+        fld('Wallet balance', '<div class="ch-balv"><i class="ti ti-wallet ch-bal-ic"></i><span id="ch-dep-bal">' + depBalHtml(k) + '</span></div>');
     } else {
       var av = gwAvail(g, asset), avHtml = av != null ? '<b>' + esc(CH.fmt(av, CH.DEC[asset], CH.DEC[asset])) + '</b> ' + esc(asset) : (g.state === 'loading' ? UI.skel(90) : '<span class="ch-dim">Not available</span>');
       if (k === 'charge') {
@@ -383,7 +414,7 @@
       } else {
         // Layout (Phase 1.0.1D.2.4): row 1 Asset | Gateway available; row 2
         // Destination network | Amount; row 3 Recipient address full-width.
-        out += fld('Asset', assetSel) + fld('Gateway available', '<div class="ch-balv">' + avHtml + '</div>');
+        out += fld('Asset', assetSel) + fld('Gateway available', '<div class="ch-balv"><i class="ti ti-stack-2 ch-bal-ic"></i><span>' + avHtml + '</span></div>');
         out += netSel(k === 'withdraw' ? 'Destination network' : 'Destination network') + fld('Amount', amountField(k, asset, true));
         if (k === 'withdraw') out += fld('Connected wallet', '<div class="ch-balv ch-mono" title="' + esc(w || '') + '">' + (w ? esc(shortAddr(w)) : '<span class="ch-dim">Not connected</span>') + '</div>', 'full');
         else out += fld('Recipient address', '<input class="ch-in ch-in-b" id="ch-qf-' + k + '-to" autocomplete="off" spellcheck="false" placeholder="0x…" value="' + esc(f.to === null ? (w || '') : f.to) + '" aria-label="Recipient address">', 'full');
@@ -402,10 +433,61 @@
     }
     return out;
   }
-  function steps(k) {
-    return '<ol class="ch-steps">' + STEPS[k].map(function (s, i) { return '<li class="ch-step"><span class="ch-step-n">' + (i + 1) + '</span><div><div class="ch-step-t">' + s[0] + '</div><div class="ch-step-d">' + s[1] + '</div></div></li>'; }).join('') + '</ol>' +
-      '<div class="ch-card-f">Each step reflects the real on-chain state — nothing is reported completed without verifiable confirmation.</div>';
+  // -- Execution steps: live, evidence-driven ---------------------------------
+  // M.run is set ONLY by the real events of the existing executors (see qaExec below) and by the
+  // Capital Hub journal (CH.on). Nothing here advances on a timer. No run = every step neutral.
+  function stepState(k, i) {
+    var r = M.run;
+    if (!r || r.k !== k) return 'idle';
+    if (r.done) return 'done';
+    if (i < r.idx) return 'done';
+    if (i === r.idx) return r.tone;
+    return 'idle';
   }
+  var STEP_IC = { done: 'check', error: 'x', warn: 'alert-triangle' };
+  function stepsHtml(k) {
+    return STEPS[k].map(function (s, i) {
+      var st = stepState(k, i), ic = STEP_IC[st];
+      var lab = { done: 'completed', active: 'in progress', error: 'failed', warn: 'needs attention' }[st] || '';
+      return '<li class="ch-step" data-st="' + st + '"' + (st === 'active' ? ' aria-current="step"' : '') + '><span class="ch-step-n">' +
+        (ic ? '<i class="ti ti-' + ic + '"></i>' : (i + 1)) + '</span><div><div class="ch-step-t">' + s[0] + (lab ? '<span class="ch-sr"> (' + lab + ')</span>' : '') + '</div><div class="ch-step-d">' + s[1] + '</div></div></li>';
+    }).join('');
+  }
+  function steps(k) {
+    var busy = M.run && M.run.k === k && M.run.busy;
+    return '<ol class="ch-steps' + (busy ? ' is-busy' : '') + '" id="ch-steps">' + stepsHtml(k) + '</ol>' +
+      '<div class="ch-card-f">Each step reflects the real on-chain state \u2014 nothing is reported completed without verifiable confirmation.</div>';
+  }
+  function repaintSteps() {
+    var el = document.getElementById('ch-steps'); if (!el) return;
+    el.innerHTML = stepsHtml(M.act);
+    el.classList.toggle('is-busy', !!(M.run && M.run.k === M.act && M.run.busy));
+  }
+  function trk(k, idx, tone, busy, extra) {   // only called from real executor events
+    var r = (M.run && M.run.k === k && !M.run.final) ? M.run : (M.run = { k: k, t0: Date.now() });
+    r.idx = idx; r.tone = tone || 'active'; r.busy = !!busy; r.done = false;
+    if (extra) for (var x in extra) r[x] = extra[x];
+    repaintSteps();
+  }
+  function trkDone(k) { if (!M.run || M.run.k !== k) return; M.run.done = true; M.run.busy = false; M.run.final = true; repaintSteps(); }
+  function trkEnd(k) { if (M.run && M.run.k === k) { M.run.busy = false; repaintSteps(); } }
+  function trkErr(k, tone) { if (M.run && M.run.k === k) { M.run.tone = tone || 'error'; M.run.busy = false; repaintSteps(); } }
+  function trkReset() { if (M.run && !M.run.busy) { M.run = null; repaintSteps(); } }
+  // Journal evidence (deposit credit, mint settlement) - the same events the Transactions tab uses.
+  function onJournal() {
+    var r = M.run; if (!r || r.final) return;
+    try {
+      var ops = (typeof CH.ops === 'function') ? CH.ops() : [], op = null;
+      if (r.opId) op = ops.filter(function (o) { return o.id === r.opId; })[0];
+      else if (r.k === 'deposit') op = ops.filter(function (o) { return o.kind === 'deposit' && o.ts >= r.t0; })[0];
+      if (!op) return;
+      if (op.status === 'Confirmed') { trkDone(r.k); return; }
+      if (op.status === 'Failed') { r.idx = Math.max(r.idx, 2); trkErr(r.k, 'error'); return; }
+      if (op.status === 'Requires Review') { r.idx = Math.max(r.idx, 2); trkErr(r.k, 'warn'); return; }
+      if (r.k === 'deposit' && r.idx < 2) { r.idx = 2; r.tone = 'active'; r.busy = false; repaintSteps(); }
+    } catch (_) {}
+  }
+  try { if (typeof CH.on === 'function') CH.on(onJournal); } catch (_) {}
 
   UI.tabs.manage = function (g) {
     var k = M.act, A = actOf(k), anim = M.anim; M.anim = false;
@@ -416,10 +498,11 @@
         return '<button type="button" role="tab" class="ch-qa' + (a.k === k ? ' on' : '') + '" aria-selected="' + (a.k === k) + '" data-ch-qa="' + a.k + '"><span class="ch-qa-ic"><i class="ti ti-' + a.ic + '"></i></span><span class="ch-qa-t"><b>' + a.t + '</b><small>' + a.s + '</small></span></button>';
       }).join('') + '</div>' +
       '<section class="ch-op' + (anim ? ' ch-op-in' : '') + '" role="tabpanel" aria-label="' + A.t + '">' +
-        '<div class="ch-op-head"><span class="ch-op-ic"><i class="ti ti-' + A.ic + '"></i></span><div><div class="ch-panel-t">' + A.t + '</div><div class="ch-panel-s">' + A.d + '</div></div></div>' +
+        '<div class="ch-op-head"><span class="ch-op-ic"><i class="ti ti-' + A.ic + '"></i></span><div class="ch-op-hd"><div class="ch-panel-t">' + A.t + '</div><div class="ch-panel-s">' + A.d + '</div></div>' +
+          '<span class="ch-op-chip"><i class="ti ti-' + (k === 'charge' ? 'receipt-2' : 'shield-check') + '"></i>' + (k === 'charge' ? 'No funds move' : 'Signed by your wallet') + '</span></div>' +
         '<div class="ch-op-grid"><div class="ch-op-main"><div class="ch-op-form">' + form(k, g) + '</div>' +
-        '<div class="ch-op-det"><div class="ch-op-dt">Transaction details</div><div id="ch-op-det">' + details(k) + '</div></div></div>' +
-        '<div class="ch-op-steps"><div class="ch-op-dt">Execution steps</div>' + steps(k) + '</div></div>' +
+        '<div class="ch-op-det"><div class="ch-op-dt"><i class="ti ti-stack-2"></i>Transaction details</div><div id="ch-op-det">' + details(k) + '</div></div></div>' +
+        '<div class="ch-op-steps"><div class="ch-op-dt"><i class="ti ti-list-details"></i>Execution steps</div>' + steps(k) + '</div></div>' +
       '</section>' +
       '<div class="ch-secure"><i class="ti ti-shield-check"></i><span>Secure execution · Every operation is signed by your wallet · Powered by <b>Circle Gateway</b></span></div>';
   };
@@ -432,7 +515,7 @@
     // Reactive: update the native button's disabled state as the user types or
     // changes values (send/cross-chain/withdraw only).
     var btn = document.querySelector('[data-ch-exec="' + M.act + '"]');
-    if (btn) { var ready = isReady(M.act, g); if (btn.disabled === ready) btn.disabled = !ready; }
+    if (btn) { var ready = isReady(M.act, g); if (btn.disabled === ready) btn.disabled = !ready; setAria(btn, ready); }
   }
   UI.qaSelect = function (k) { if (!M.f[k] || M.act === k) return; M.act = k; M.anim = true; UI.render(); };
   // Internal navigation (Phase 1.0.1D.4.1.2): switch to Manage Funds and select the
@@ -446,6 +529,7 @@
   UI.qaInput = function (id, v) {
     var m = /^ch-qf-([a-z]+)-([a-z]+)$/.exec(id); if (!m || !M.f[m[1]]) return;
     var f = M.f[m[1]], key = m[2];
+    trkReset();
     if (key === 'amount') f.amount = String(v).trim();
     else if (key === 'to') f.to = String(v).trim();
     else if (key === 'desc') f.desc = String(v).slice(0, 120);
@@ -457,6 +541,10 @@
   UI.qaChange = function (id, v) {
     var m = /^ch-qf-([a-z]+)-([a-z]+)$/.exec(id); if (!m || !M.f[m[1]]) return;
     var f = M.f[m[1]];
+    // Text fields are already handled live by qaInput; re-rendering on blur would replace the button
+    // between mousedown and mouseup and swallow the click on "Review ...".
+    if (['asset', 'net', 'type', 'exp'].indexOf(m[2]) === -1) return;
+    trkReset();
     if (m[2] === 'asset' && CH.ASSETS.indexOf(v) !== -1) { f.asset = v; f.amount = ''; f.net = 0; }
     else if (m[2] === 'net') f.net = Number(v);
     else if (m[2] === 'type') f.type = (v === 'invoice') ? 'invoice' : 'link';
@@ -466,6 +554,7 @@
   UI.qaMax = function (k) {
     var g = CH.gateway(), f = M.f[k]; if (!f) return;
     var asset = f.asset, dec = CH.DEC[asset];
+    trkReset();
     if (k === 'deposit') { var wb = depositBal(k); if (wb == null) return; f.amount = CH.fmt(wb, dec, dec).replace(/,/g, ''); }
     else { var av = gwAvail(g, asset); if (av == null) return; f.amount = CH.fmt(av, dec, dec).replace(/,/g, ''); }
     var i = document.getElementById('ch-qf-' + k + '-amount'); if (i) i.value = f.amount;
