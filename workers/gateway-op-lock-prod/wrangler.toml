@@ -1,0 +1,19 @@
+# GatewayOpLock — PRODUCTION standalone Worker configuration.
+# Phase 1.0.1D.4.0.2 — a SEPARATE Worker + namespace from the Preview one
+# (`elligentt-gateway-op-lock`), so production financial records are never mixed
+# with preview state. Same class, same source; only the Worker name differs.
+
+name = "elligentt-gateway-op-lock-prod"
+main = "worker.js"
+compatibility_date = "2024-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+# ── Durable Object binding + migration ────────────────────────────────────────
+# new_sqlite_classes: the free plan only supports SQLite-backed Durable Objects.
+[[durable_objects.bindings]]
+name = "GATEWAY_OP_LOCK"
+class_name = "GatewayOpLock"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GatewayOpLock"]
