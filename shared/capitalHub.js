@@ -191,6 +191,37 @@
     } catch (_) { return null; }
   }
 
+  // ── Independent network balance (GATE B) ──────────────────────────────────
+  // Query the connected wallet's token balance on a SELECTED chain via the chain RPC
+  // proxy, independent of the wallet's currently-active chain (avoids stale activeChainId
+  // after a cross-chain). Returns { atomic, decimals } or null. Read-only.
+  var _WALLET_RPC = { 5042: '/api/rpc/arc', 1: '/api/rpc/ethereum', 8453: '/api/rpc/base', 42161: '/api/rpc/arbitrum', 10: '/api/rpc/optimism', 137: '/api/rpc/polygon' };
+  function walletBalanceOnChain(asset, chainId) {
+    if (typeof fetch !== 'function') return Promise.resolve(null);
+    var w = wallet();
+    if (!w || asset == null || chainId == null) return Promise.resolve(null);
+    var rpc = _WALLET_RPC[Number(chainId)];
+    if (!rpc) return Promise.resolve(null);
+    return fetch('/api/gateway/deposit-params?token=' + encodeURIComponent(asset) + '&chainId=' + encodeURIComponent(chainId))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (p) {
+        if (!p || !p.tokenAddress) return null;
+        var paddedAddr = '000000000000000000000000' + w.slice(2).toLowerCase();
+        var callData = '0x70a08231' + paddedAddr; // balanceOf(address)
+        return fetch(rpc, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: p.tokenAddress, data: callData }, 'latest'] }),
+        }).then(function (r2) { return r2.json(); })
+          .then(function (res) {
+            if (!res || res.error || !res.result || res.result === '0x') return null;
+            try { return { atomic: BigInt(res.result), decimals: p.decimals || DEC[asset] || 6, asset: asset, chainId: Number(chainId) }; }
+            catch (_) { return null; }
+          });
+      })
+      .catch(function () { return null; });
+  }
+
   // ── Operation journal ─────────────────────────────────────────────────────
   function readAll() {
     try { var a = JSON.parse(localStorage.getItem(LOG_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (_) { return []; }
@@ -619,6 +650,7 @@
     wallet: wallet, env: env, registry: registry, chainOfDomain: chainOfDomain, domainOfChain: domainOfChain, explorerTx: explorerTx,
     gateway: gateway, total: total, balanceAt: balanceAt, networks: networks,
     walletBalances: walletBalances, vaultBalances: vaultBalances,
+    walletBalanceOnChain: walletBalanceOnChain,
     ops: ops, record: record, noteDeposit: noteDeposit, on: on, emit: emit,
     opType: opType, isTransferLike: isTransferLike,
     reconcileDeposits: reconcileDeposits, reconcileTransfers: reconcileTransfers, installHooks: installHooks,

@@ -58,16 +58,47 @@
   function isAddr(s) { return /^0x[0-9a-fA-F]{40}$/.test(String(s || '')); }
   function shortAddr(a) { return a && a.length > 12 ? a.slice(0, 6) + '…' + a.slice(-4) : (a || ''); }
 
-  // Balances: Gateway (unified, from the shared cache) and wallet (active network only).
+  // Balances: Gateway (unified, from the shared cache) and wallet (independent RPC).
   function gwAvail(g, asset) {
     if (!UI.usable(g)) return null;
     var e = g.assets[asset]; if (!e || e.error) return null;
     return CH.total(g, asset);
   }
-  function walletBal(asset, net) {
-    if (net !== activeId()) return null;
-    var w = CH.walletBalances(); if (!w || w[asset] == null) return null;
-    return Number(w[asset]);
+  // Deposit wallet balance: queried via RPC on the SELECTED source network,
+  // independent of the wallet's active chain (GATE B — avoids stale activeChainId).
+  function depositBal(k) { var f = M.f[k]; return (f && f.bal != null) ? f.bal : null; }
+  function depBalHtml(k) {
+    var f = M.f[k];
+    if (f.balLoading) return '<span class="ch-dim">Loading balance…</span>';
+    if (f.bal != null) return '<b>' + esc(CH.fmt(f.bal, CH.DEC[f.asset], CH.DEC[f.asset])) + '</b> ' + esc(f.asset);
+    return '<span class="ch-dim">Balance unavailable on this network</span>';
+  }
+  function updateDepBal(k) {
+    var el = document.getElementById('ch-dep-bal');
+    if (el) el.innerHTML = depBalHtml(k);
+    var btn = document.querySelector('[data-ch-exec="' + k + '"]');
+    if (btn) { var ready = isReady(k, CH.gateway()); btn.disabled = !ready; }
+  }
+  function refreshDepositBal(k) {
+    var f = M.f[k];
+    var w = CH.wallet();
+    if (!f || k !== 'deposit' || !w) return;
+    var asset = f.asset, net = pickNet(f, asset);
+    var key = w + ':' + asset + ':' + net;       // isolated per wallet+asset+chain
+    if (f.balFor === key) return;               // already fetched or in-flight for this wallet+asset+chain
+    f.balFor = key; f.bal = null; f.balLoading = true;
+    updateDepBal(k);
+    if (typeof CH.walletBalanceOnChain !== 'function') { f.balLoading = false; updateDepBal(k); return; }
+    CH.walletBalanceOnChain(asset, net).then(function (r) {
+      if (M.f[k] !== f || f.balFor !== key) return;  // stale response guard
+      f.balLoading = false;
+      f.bal = (r && r.atomic != null) ? r.atomic : null;
+      updateDepBal(k);
+    }).catch(function () { if (f.balFor !== key) return; f.balLoading = false; updateDepBal(k); });
+  }
+  function invalidateDepBal() {   // refetch on wallet/chain change or after an operation
+    try { M.f.deposit.balFor = null; } catch (_) {}
+    if (M.act === 'deposit') { try { refreshDepositBal('deposit'); } catch (_) {} }
   }
   function floorStr(n, dec) {       // truncated (never rounded up) decimal string
     var s = Number(n).toFixed(dec + 4), i = s.indexOf('.');
@@ -86,7 +117,7 @@
     var a = CH.toAtomic(f.amount, dec);
     if (a == null) return ['err', 'Enter a valid amount (up to ' + dec + ' decimals).'];
     if (a === 0n) return ['err', 'Amount must be greater than zero.'];
-    if (k === 'deposit') { var wb = walletBal(asset, pickNet(f, asset)); if (wb != null && Number(f.amount) > wb) return ['err', 'Exceeds your wallet balance.']; }
+    if (k === 'deposit') { var wb = depositBal(k); if (wb != null && a > wb) return ['err', 'Exceeds your wallet balance.']; }
     else if (k !== 'charge') { var av = gwAvail(g, asset); if (av != null && a > av) return ['err', 'Exceeds your available Gateway balance.']; }
     return ['', ''];
   }
@@ -131,11 +162,11 @@
     if (k === 'send' || k === 'crosschain') { var r = recipientOf(k); if (!isAddr(r)) return false; }
     if (k === 'deposit') {
       // Deposit spends the connected wallet balance on the selected source network
-      // (never the Gateway balance). The wallet must be on that network to proceed.
-      var wb = walletBal(asset, pickNet(f, asset));
+      // (never the Gateway balance). The balance is queried via RPC independently of
+      // the wallet's active chain (GATE B), so a stale activeChainId never blocks it.
+      var wb = depositBal(k);
       if (wb == null) return false;
-      var wbA = CH.toAtomic(floorStr(wb, dec), dec);
-      if (wbA == null || a > wbA) return false;
+      if (a > wb) return false;
       return true;
     }
     var av = gwAvail(g, asset);
@@ -266,9 +297,8 @@
     var netSel = function (label) { return fld(label, sel('ch-qf-' + k + '-net', netOpts, net, chainLogo(net))); };
     var out = '<div class="ch-ff">';
     if (k === 'deposit') {
-      var wb = walletBal(asset, net);
       out += fld('Asset', assetSel) + netSel('Source network') + fld('Amount', amountField(k, asset, true)) +
-        fld('Wallet balance', '<div class="ch-balv">' + (wb != null ? '<b>' + esc(floorStr(wb, CH.DEC[asset])) + '</b> ' + esc(asset) : '<span class="ch-dim">Switch your wallet to this network to read it</span>') + '</div>');
+        fld('Wallet balance', '<div class="ch-balv" id="ch-dep-bal">' + depBalHtml(k) + '</div>');
     } else {
       var av = gwAvail(g, asset), avHtml = av != null ? '<b>' + esc(CH.fmt(av, CH.DEC[asset], CH.DEC[asset])) + '</b> ' + esc(asset) : (g.state === 'loading' ? UI.skel(90) : '<span class="ch-dim">Not available</span>');
       if (k === 'charge') {
@@ -305,6 +335,7 @@
 
   UI.tabs.manage = function (g) {
     var k = M.act, A = actOf(k), anim = M.anim; M.anim = false;
+    if (k === 'deposit') queueMicrotask(function () { refreshDepositBal('deposit'); });
     return UI.stateBanner(g) +
       '<div class="ch-qa-head"><i class="ti ti-bolt"></i><b>Quick Actions</b><span>Manage your capital with Circle Gateway</span></div>' +
       '<div class="ch-qa-grid" role="tablist" aria-label="Quick actions">' + ACTS.map(function (a) {
@@ -346,7 +377,7 @@
   UI.qaMax = function (k) {
     var g = CH.gateway(), f = M.f[k]; if (!f) return;
     var asset = f.asset, dec = CH.DEC[asset];
-    if (k === 'deposit') { var wb = walletBal(asset, pickNet(f, asset)); if (wb == null) return; f.amount = floorStr(wb, dec); }
+    if (k === 'deposit') { var wb = depositBal(k); if (wb == null) return; f.amount = CH.fmt(wb, dec, dec).replace(/,/g, ''); }
     else { var av = gwAvail(g, asset); if (av == null) return; f.amount = CH.fmt(av, dec, dec).replace(/,/g, ''); }
     var i = document.getElementById('ch-qf-' + k + '-amount'); if (i) i.value = f.amount;
     sync();
@@ -355,4 +386,16 @@
     var f = M.f[k]; if (!f) return;
     UI.launch(k === 'deposit' ? 'deposit' : k === 'withdraw' ? 'withdraw' : k === 'charge' ? 'charge' : 'transfer', f.asset);
   };
+
+  // ── Deposit balance reactivity (GATE A/E) ───────────────────────────────────
+  // Refetch the deposit wallet balance on wallet/chain change and after any Gateway
+  // operation (so a cross-chain/withdraw that spends funds invalidates the cache).
+  try { if (typeof CH.on === 'function') CH.on(invalidateDepBal); } catch (_) {}
+  try {
+    if (typeof window !== 'undefined' && window.ethereum && window.ethereum.on) {
+      window.ethereum.on('accountsChanged', invalidateDepBal);
+      window.ethereum.on('chainChanged', invalidateDepBal);
+    }
+  } catch (_) {}
+  try { document.addEventListener('WALLET_CONNECTED', invalidateDepBal); } catch (_) {}
 })();

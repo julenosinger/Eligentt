@@ -161,10 +161,10 @@ describe('Treasury integration (index.html)', () => {
     expect(fs.readFileSync(path.join(root, 'functions/api/gateway/transfer.js'), 'utf8')).not.toContain('CapitalHub');
   });
   it('no secrets or new endpoints are introduced by the Capital Hub modules', () => {
-    // The Capital Hub may only call the Gateway transfer endpoint family and the
-    // RPC preflight (claim/release/confirm/recover + rpc-ready). No other endpoints,
-    // no secrets.
-    const ALLOWED = ["'/api/gateway/transfer", "'/api/gateway/transfer/claim", "'/api/gateway/transfer/release", "'/api/gateway/transfer/confirm", "'/api/gateway/transfer/recover", "'/api/gateway/rpc-ready"];
+    // The Capital Hub may only call the Gateway transfer endpoint family, the RPC
+    // preflight, the deposit-params config, and the chain RPC proxies (its own
+    // read-only endpoints). No other endpoints, no secrets.
+    const ALLOWED = ["'/api/gateway/transfer", "'/api/gateway/transfer/claim", "'/api/gateway/transfer/release", "'/api/gateway/transfer/confirm", "'/api/gateway/transfer/recover", "'/api/gateway/rpc-ready", "'/api/gateway/deposit-params", "'/api/rpc/arc", "'/api/rpc/ethereum", "'/api/rpc/base", "'/api/rpc/arbitrum", "'/api/rpc/optimism", "'/api/rpc/polygon"];
     ['capitalHub.js', 'capitalHubUI.js', 'capitalHubTabs.js', 'capitalHubManage.js'].forEach((f) => {
       const t = fs.readFileSync(path.join(root, 'shared', f), 'utf8');
       expect(t).not.toMatch(/api[_-]?key|secret|privateKey|mnemonic/i);

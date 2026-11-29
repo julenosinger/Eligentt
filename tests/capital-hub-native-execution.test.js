@@ -57,11 +57,12 @@ describe('Capital Hub — native execution wiring (Phase 1.0.1D.2)', () => {
     expect(manage).toContain("UI.launch('deposit', f.asset, pickNet(f, f.asset), f.amount)");
   });
 
-  it('Deposit readiness requires wallet + valid amount + source-network wallet balance', () => {
-    expect(manage).toContain("k !== 'deposit'");
+  it('Deposit readiness uses an RPC-queried balance (independent of the wallet active chain)', () => {
     expect(manage).toContain("if (k === 'deposit')");
-    expect(manage).toContain('var wb = walletBal(asset, pickNet(f, asset));');
-    expect(manage).toContain('if (wb == null) return false;');
+    expect(manage).toContain('var wb = depositBal(k);');
+    expect(manage).toContain('function refreshDepositBal(');
+    expect(hub).toContain('function walletBalanceOnChain(');
+    expect(hub).toContain('/api/gateway/deposit-params');
   });
 
   it('the deposit engine accepts an explicit chainId + amount (pre-filled review)', () => {
