@@ -1,6 +1,37 @@
 import { ethers } from 'ethers';
 import { RELAYER_CONFIG } from './shared-config.mjs';
 import { checkPaymentLimit } from './rate-limit.mjs';
+import { decimalToAtomic, isValidIdempotencyKey, canon } from './gateway/coordinator-util.js';
+
+// Deterministic charge id from an idempotency key (SHA-256, server-authoritative).
+async function sha256Hex(input) {
+  const data = new TextEncoder().encode(String(input));
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Canonical payload fingerprint for conflict detection (same key + different payload → 409).
+function canonicalPayload(body, feeBps) {
+  return JSON.stringify([
+    body.type || 'fixed',
+    canon(String(body.amount || '')),
+    canon(body.recipient || ''),
+    canon(body.token || 'USDC'),
+    canon(body.chain || 'Arc Mainnet'),
+    canon(body.expiry || 'never'),
+    canon(body.desc || ''),
+    canon(body.label || 'Payment'),
+    String(feeBps),
+  ]);
+}
+
+// Exact atomic → decimal string (no float). Used to persist authoritative amounts.
+function atomicToDecimal(atomic, dec) {
+  const s = String(atomic).padStart(dec + 1, '0');
+  const intPart = s.slice(0, -dec) || '0';
+  const fracPart = s.slice(-dec);
+  return dec > 0 ? intPart + '.' + fracPart : intPart;
+}
 
 function getCorsHeaders(request, env) {
   const allowed = (env.ALLOWED_ORIGINS || 'https://elligente.pages.dev').split(',').map(s => s.trim());
@@ -71,18 +102,16 @@ export async function onRequestPost(context) {
 
   try {
     const body = await context.request.json();
-    const { label, amount, type, desc, recipient, token, chain, chainId: bodyChainId, expiry } = body;
+    const { label, amount, type, desc, recipient, token, chain, chainId: bodyChainId, expiry, idempotencyKey } = body;
 
     if (!recipient || !/^0x[0-9a-fA-F]{40}$/.test(recipient)) {
       return new Response(JSON.stringify({ error: 'Invalid recipient address' }), { status: 400, headers });
-    }
-    if (type !== 'open' && (!amount || amount <= 0)) {
-      return new Response(JSON.stringify({ error: 'Invalid amount' }), { status: 400, headers });
     }
 
     const feeBps = RELAYER_CONFIG.PAYLINK_FEE_BPS || 200;
     let feeAmount = 0;
     let totalAmount = 0;
+    let amountAtomic = '0';
 
     // Step 1 — resolve destination chain (single source of truth).
     const nameToId = RELAYER_CONFIG.CHAIN_NAME_TO_ID || {};
@@ -101,22 +130,47 @@ export async function onRequestPost(context) {
     }
 
     // Step 2 — resolve decimals AFTER chain resolution (no duplicate/temp chainId).
-    // Single lookup from CHAIN_REGISTRY; default 6 when token/chain absent.
     const _plTokenSym   = (typeof token === 'string' && token.trim()) ? token.trim().toUpperCase() : 'USDC';
     const _plChainEntry = registry[resolvedChainId];
     const _plTokenEntry = _plChainEntry ? (_plChainEntry.tokens[_plTokenSym] || _plChainEntry.tokens['USDC']) : null;
     const _plDecimals   = _plTokenEntry ? _plTokenEntry.decimals : 6;
 
-    // Step 3 — fee math using resolved decimals.
-    if (type !== 'open' && amount > 0) {
-      const amountRaw = ethers.parseUnits(String(parseFloat(amount).toFixed(_plDecimals)), _plDecimals);
-      const feeRaw    = (amountRaw * BigInt(feeBps)) / 10000n;
-      const totalRaw  = amountRaw + feeRaw;
-      feeAmount   = parseFloat(ethers.formatUnits(feeRaw, _plDecimals));
-      totalAmount = parseFloat(ethers.formatUnits(totalRaw, _plDecimals));
+    // Step 3 — EXACT fee math in atomic units (BigInt). Never Number/parseFloat/toFixed.
+    if (type !== 'open') {
+      amountAtomic = decimalToAtomic(String(amount == null ? '' : amount), _plDecimals);
+      if (amountAtomic === null) {
+        return new Response(JSON.stringify({ error: 'Invalid amount' }), { status: 400, headers });
+      }
+      const amountRaw = BigInt(amountAtomic);
+      if (amountRaw <= 0n) {
+        return new Response(JSON.stringify({ error: 'Invalid amount' }), { status: 400, headers });
+      }
+      const feeRaw   = (amountRaw * BigInt(feeBps)) / 10000n;
+      const totalRaw = amountRaw + feeRaw;
+      feeAmount   = Number(atomicToDecimal(feeRaw, _plDecimals));
+      totalAmount = Number(atomicToDecimal(totalRaw, _plDecimals));
     }
 
-    const id = 'pl_' + crypto.randomUUID();
+    // Step 4 — idempotency: same intent → same id; same key + different payload → 409.
+    const _idemKey     = (typeof idempotencyKey === 'string' && isValidIdempotencyKey(idempotencyKey)) ? idempotencyKey : null;
+    const _payloadHash = _idemKey ? await sha256Hex(canonicalPayload({ label, amount, type, desc, recipient, token, chain, expiry }, feeBps)) : null;
+    const id = _idemKey ? ('pl_' + (await sha256Hex('pl-idem:' + _idemKey)).slice(0, 28)) : ('pl_' + crypto.randomUUID());
+
+    const KV = context.env.PAYMENT_LINKS;
+    if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
+
+    // Idempotency: recover the original charge (same payload) or conflict (different payload).
+    if (_idemKey) {
+      const existingRaw = await KV.get(id);
+      if (existingRaw) {
+        let existing = null;
+        try { existing = JSON.parse(existingRaw); } catch (_) {}
+        if (existing && existing.payloadHash === _payloadHash) {
+          return new Response(JSON.stringify({ ok: true, link: _publicView(existing), existed: true }), { status: 200, headers });
+        }
+        return new Response(JSON.stringify({ error: 'Idempotency key conflict' }), { status: 409, headers });
+      }
+    }
 
     let expiresAt = null;
     if (expiry && expiry !== 'never') {
@@ -132,7 +186,7 @@ export async function onRequestPost(context) {
       ownerWallet: auth.user ? (auth.user.walletAddress || null) : null,
       createdBy:   auth.user ? auth.user.userId    : 'anonymous',
       label:       label || 'Payment',
-      amount:      parseFloat(amount) || 0,
+      amount:      type === 'open' ? 0 : Number(atomicToDecimal(BigInt(amountAtomic), _plDecimals)),
       feeAmount,
       totalAmount,
       feeBps,
@@ -153,10 +207,10 @@ export async function onRequestPost(context) {
       paidTx:      null,
       paidBy:      null,
       paidAt:      null,
+      // EXACT authoritative fields (atomic string + idempotency fingerprint).
+      amountAtomic,
+      payloadHash: _payloadHash,
     };
-
-    const KV = context.env.PAYMENT_LINKS;
-    if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
     const ttl = expiresAt
       ? Math.max(Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000) + 86400, 86400)

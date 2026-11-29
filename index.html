@@ -32644,6 +32644,34 @@ window.CapitalHubCharge = {
     return map[expiry] ? new Date(Date.now() + map[expiry]).toISOString() : null;
   },
 
+  // GATE B: exact decimal-string amount validation (no Number/parseFloat).
+  // Rejects empty, non-decimal, negative, scientific, zero, and >6 decimals (USDC).
+  _validAmount: function (s) {
+    if (typeof s !== 'string' || !/^\d+(\.\d+)?$/.test(s)) return false;
+    if (s.indexOf('.') !== -1 && s.split('.')[1].length > 6) return false;
+    return /[1-9]/.test(s); // at least one non-zero digit
+  },
+
+  // GATE C: deterministic idempotency key (SHA-256 of wallet + canonical payload).
+  _idemKey: async function (opts) {
+    var w = (typeof walletAddress !== 'undefined' ? walletAddress : 'anon').toLowerCase();
+    var canonical = [
+      opts.type, String(opts.amount || '').trim(), (opts.recipient || '').toLowerCase(),
+      (opts.token || 'USDC').toUpperCase(), opts.chain || '', opts.expiry || 'never',
+      opts.desc || '', opts.label || '', opts.customerName || '', opts.num || ''
+    ].join('|');
+    try {
+      var data = new TextEncoder().encode(w + '|' + canonical);
+      var digest = await crypto.subtle.digest('SHA-256', data);
+      var hex = Array.from(new Uint8Array(digest)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+      return 'chg.' + hex;
+    } catch (_) {
+      // Fallback (no secure crypto): a reversible sanitized key (still deterministic).
+      var fallback = ('chg.' + w + '.' + canonical).replace(/[^A-Za-z0-9._-]/g, '_');
+      return fallback.length > 128 ? fallback.slice(0, 128) : fallback;
+    }
+  },
+
   // opts: { type:'link'|'invoice', amount, recipient, label, desc, token, chain, expiry, customerName, num }
   create: function (opts) {
     if (this._creating) return Promise.resolve({ ok: false, error: 'already_creating' });  // GATE E
@@ -32655,22 +32683,24 @@ window.CapitalHubCharge = {
   },
 
   _createLink: async function (opts) {
-    var amount = Number(opts.amount) || 0;
+    var amountStr = String(opts.amount == null ? '' : opts.amount).trim();
     var label  = opts.label || 'Payment';
     var addr   = opts.recipient || (typeof walletAddress !== 'undefined' ? walletAddress : '');
     var desc   = opts.desc || '';
     var token  = opts.token || 'USDC';
     var chain  = opts.chain || 'Arc Mainnet';
     var expiry = opts.expiry || 'never';
-    if (amount <= 0) return { ok: false, error: 'amount_required' };
+    if (!this._validAmount(amountStr)) return { ok: false, error: 'amount_required' };
     if (!/^0x[0-9a-fA-F]{40}$/.test(addr || '')) return { ok: false, error: 'invalid_address' };
+    var idem = await this._idemKey({ type: 'link', amount: amountStr, recipient: addr, token: token, chain: chain, expiry: expiry, desc: desc, label: label });
     try {
       var r = await fetch('/api/payment-links', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-        body: JSON.stringify({ label, amount, type: 'fixed', desc, recipient: addr, token, chain, expiry }),
+        body: JSON.stringify({ label, amount: amountStr, type: 'fixed', desc, recipient: addr, token, chain, expiry, idempotencyKey: idem }),
       });
       var res = await r.json();
       if (r.status === 401) return { ok: false, error: 'auth_required' };
+      if (r.status === 409) return { ok: false, error: 'idempotency_conflict' };
       if (!res.ok || !res.link) return { ok: false, error: (res && res.error) || 'creation_failed' };
       var link = res.link;
       link.url = (typeof buildPayLinkUrl === 'function') ? buildPayLinkUrl(link.id) : ('/pay/' + link.id);
@@ -32680,30 +32710,29 @@ window.CapitalHubCharge = {
   },
 
   _createInvoice: async function (opts) {
-    var amount = Number(opts.amount) || 0;
+    var amountStr = String(opts.amount == null ? '' : opts.amount).trim();
     var addr   = opts.recipient || (typeof walletAddress !== 'undefined' ? walletAddress : '');
     var name   = opts.customerName || 'Client';
     var desc   = opts.desc || '';
     var num    = opts.num || ('INV-' + new Date().toISOString().slice(0, 10).replace(/-/g, ''));
     var chain  = opts.chain || 'Arc Mainnet';
     var expiresAt = this._expiryIso(opts.expiry);
-    if (amount <= 0) return { ok: false, error: 'amount_required' };
+    if (!this._validAmount(amountStr)) return { ok: false, error: 'amount_required' };
     if (!/^0x[0-9a-fA-F]{40}$/.test(addr || '')) return { ok: false, error: 'invalid_address' };
-    var feeBps = this.feeBps('invoice');
-    var feeAmount = parseFloat((amount * feeBps / 10000).toFixed(6));
-    var publicToken = 'inv_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+    var idem = await this._idemKey({ type: 'invoice', amount: amountStr, recipient: addr, token: 'USDC', chain: chain, expiry: opts.expiry || 'never', desc: desc, customerName: name, num: num });
     try {
       var r = await fetch('/api/invoice', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-        body: JSON.stringify({ id: publicToken, number: num, label: num, amount: amount, feeAmount: feeAmount, recipient: addr, recipientName: name, desc: desc, token: 'USDC', chain: chain, expiresAt: expiresAt }),
+        body: JSON.stringify({ number: num, label: num, amount: amountStr, recipient: addr, recipientName: name, desc: desc, token: 'USDC', chain: chain, expiresAt: expiresAt, idempotencyKey: idem }),
       });
       var res = await r.json();
       if (r.status === 401) return { ok: false, error: 'auth_required' };
+      if (r.status === 409) return { ok: false, error: 'idempotency_conflict' };
       if (!res.ok && !res.link) return { ok: false, error: (res && res.error) || 'creation_failed' };
-      var inv = res.link || { id: publicToken };
-      var url = (typeof buildPublicPayUrl === 'function') ? buildPublicPayUrl(inv.id || publicToken) : ('/pay/' + (inv.id || publicToken));
+      var inv = res.link || { id: idem };
+      var url = (typeof buildPublicPayUrl === 'function') ? buildPublicPayUrl(inv.id) : ('/pay/' + inv.id);
       try { if (typeof invoiceList !== 'undefined' && typeof Store !== 'undefined') { invoiceList.unshift(inv); Store.save('invoices', invoiceList); } } catch (_) {}
-      return { ok: true, type: 'invoice', charge: inv, id: inv.id || publicToken, url: url };
+      return { ok: true, type: 'invoice', charge: inv, id: inv.id, url: url };
     } catch (_) { return { ok: false, error: 'backend_unavailable' }; }
   },
 };

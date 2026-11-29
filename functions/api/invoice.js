@@ -1,6 +1,32 @@
 import { ethers } from 'ethers';
 import { RELAYER_CONFIG } from './shared-config.mjs';
 import { checkPaymentLimit } from './rate-limit.mjs';
+import { decimalToAtomic, isValidIdempotencyKey, canon } from './gateway/coordinator-util.js';
+
+async function sha256Hex(input) {
+  const data = new TextEncoder().encode(String(input));
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+function atomicToDecimal(atomic, dec) {
+  const s = String(atomic).padStart(dec + 1, '0');
+  const intPart = s.slice(0, -dec) || '0';
+  const fracPart = s.slice(-dec);
+  return dec > 0 ? intPart + '.' + fracPart : intPart;
+}
+function invoiceCanonicalPayload(body, feeBps) {
+  return JSON.stringify([
+    canon(String(body.amount || '')),
+    canon(body.recipient || ''),
+    canon(body.recipientName || ''),
+    canon(body.desc || ''),
+    canon(body.token || 'USDC'),
+    canon(body.chain || 'Arc Mainnet'),
+    canon(body.expiresAt || ''),
+    canon(body.number || ''),
+    String(feeBps),
+  ]);
+}
 
 function getCorsHeaders(request, env) {
   const allowed = (env.ALLOWED_ORIGINS || 'https://elligente.pages.dev').split(',').map(s => s.trim());
@@ -76,58 +102,13 @@ export async function onRequestPost(context) {
 
   try {
     const body = await context.request.json();
-    const { id, number, label, amount, feeAmount, recipient, recipientName, desc, token, chain, chainId: bodyChainId, expiresAt } = body;
+    const { id: clientId, idempotencyKey, number, label, amount, recipient, recipientName, desc, token, chain, chainId: bodyChainId, expiresAt } = body;
 
-    if (!id || !TOKEN_RE.test(id)) {
-      return new Response(JSON.stringify({ error: 'Invalid invoice token' }), { status: 400, headers });
-    }
     if (!recipient || !ADDR_RE.test(recipient)) {
       return new Response(JSON.stringify({ error: 'Invalid recipient address' }), { status: 400, headers });
     }
 
-    const recipientAmount = parseFloat(amount);
-    if (!(recipientAmount > 0)) {
-      return new Response(JSON.stringify({ error: 'Invalid amount' }), { status: 400, headers });
-    }
-
-    let fee = parseFloat(feeAmount);
-    if (!Number.isFinite(fee) || fee < 0) fee = 0;
-    if (fee > recipientAmount) {
-      return new Response(JSON.stringify({ error: 'Fee exceeds amount' }), { status: 400, headers });
-    }
-
-    const KV = context.env.PAYMENT_LINKS;
-    if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
-
-    // Idempotency: never overwrite an already-paid invoice.
-    // OWNERSHIP: if this ID already exists and belongs to a different user, reject.
-    const existingRaw = await KV.get(id);
-    if (existingRaw) {
-      const existing = JSON.parse(existingRaw);
-      // Ownership check: any existing record (with OR without a userId) blocks creation.
-      // A null/missing userId means legacy/orphan — never reassign silently.
-      // Rules: existing.userId matches current user → idempotent (allow if not Paid).
-      //        existing.userId differs → conflict.
-      //        existing.userId absent  → conflict (legacy orphan, cannot assume ownership).
-      const ownerId = auth.user ? auth.user.userId : null;
-      const recordOwner = existing.userId || null;
-      if (recordOwner !== ownerId) {
-        // Different user or legacy record without owner — deny.
-        return new Response(JSON.stringify({ error: 'Invoice ID conflict' }), { status: 409, headers });
-      }
-      if (existing.status === 'Paid') {
-        return new Response(JSON.stringify({ ok: true, link: _publicView(existing), existed: true }), { status: 200, headers });
-      }
-    }
-
     const feeBps = RELAYER_CONFIG.INVOICE_FEE_BPS || 200;
-
-    let expiry = 'never';
-    let expiresAtIso = null;
-    if (expiresAt) {
-      const d = new Date(expiresAt);
-      if (!isNaN(d.getTime())) { expiresAtIso = d.toISOString(); expiry = 'date'; }
-    }
 
     // Resolve and validate destination chain against server-side registry.
     const nameToId = RELAYER_CONFIG.CHAIN_NAME_TO_ID || {};
@@ -145,16 +126,61 @@ export async function onRequestPost(context) {
       return new Response(JSON.stringify({ error: 'Unsupported destination chain' }), { status: 400, headers });
     }
 
-    // Resolve decimals AFTER chain resolution so resolvedChainId is correct.
-    // Default to 6 (USDC/EURC) when token or chain is not in the registry.
+    // Resolve decimals AFTER chain resolution.
     const _tokenSym   = (typeof token === 'string' && token.trim()) ? token.trim().toUpperCase() : 'USDC';
     const _chainEntry = registry[resolvedChainId];
     const _tokenEntry = _chainEntry ? (_chainEntry.tokens[_tokenSym] || _chainEntry.tokens['USDC']) : null;
     const _decimals   = _tokenEntry ? _tokenEntry.decimals : 6;
 
-    const amountRaw   = ethers.parseUnits(recipientAmount.toFixed(_decimals), _decimals);
-    const feeRaw      = ethers.parseUnits(fee.toFixed(_decimals), _decimals);
-    const totalAmount = parseFloat(ethers.formatUnits(amountRaw + feeRaw, _decimals));
+    // EXACT amount + SERVER-COMPUTED fee (BigInt). Never trust a client-sent fee.
+    const amountAtomic = decimalToAtomic(String(amount == null ? '' : amount), _decimals);
+    if (amountAtomic === null || BigInt(amountAtomic) <= 0n) {
+      return new Response(JSON.stringify({ error: 'Invalid amount' }), { status: 400, headers });
+    }
+    const amountRaw = BigInt(amountAtomic);
+    const feeRaw    = (amountRaw * BigInt(feeBps)) / 10000n;
+    const totalRaw  = amountRaw + feeRaw;
+    const recipientAmount = Number(atomicToDecimal(amountRaw, _decimals));
+    const fee             = Number(atomicToDecimal(feeRaw, _decimals));
+    const totalAmount     = Number(atomicToDecimal(totalRaw, _decimals));
+
+    // Idempotency: deterministic id from the key, or accept a valid client id (backward compat).
+    const _idemKey     = (typeof idempotencyKey === 'string' && isValidIdempotencyKey(idempotencyKey)) ? idempotencyKey : null;
+    const _payloadHash = _idemKey ? await sha256Hex(invoiceCanonicalPayload({ amount, recipient, recipientName, desc, token, chain, expiresAt, number }, feeBps)) : null;
+    const id = _idemKey
+      ? ('inv_' + (await sha256Hex('inv-idem:' + _idemKey)).slice(0, 24))
+      : ((clientId && TOKEN_RE.test(clientId)) ? clientId : ('inv_' + crypto.randomUUID()));
+
+    const KV = context.env.PAYMENT_LINKS;
+    if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
+
+    // Idempotency + ownership: same key + same payload → recover; different owner/payload → 409.
+    const existingRaw = await KV.get(id);
+    if (existingRaw) {
+      let existing = null;
+      try { existing = JSON.parse(existingRaw); } catch (_) {}
+      const ownerId = auth.user ? auth.user.userId : null;
+      const recordOwner = existing && existing.userId ? existing.userId : null;
+      if (recordOwner !== ownerId) {
+        return new Response(JSON.stringify({ error: 'Invoice ID conflict' }), { status: 409, headers });
+      }
+      if (_idemKey && existing && existing.payloadHash && existing.payloadHash !== _payloadHash) {
+        return new Response(JSON.stringify({ error: 'Idempotency key conflict' }), { status: 409, headers });
+      }
+      if (_idemKey && existing && existing.payloadHash === _payloadHash) {
+        return new Response(JSON.stringify({ ok: true, link: _publicView(existing), existed: true }), { status: 200, headers });
+      }
+      if (existing && existing.status === 'Paid') {
+        return new Response(JSON.stringify({ ok: true, link: _publicView(existing), existed: true }), { status: 200, headers });
+      }
+    }
+
+    let expiry = 'never';
+    let expiresAtIso = null;
+    if (expiresAt) {
+      const d = new Date(expiresAt);
+      if (!isNaN(d.getTime())) { expiresAtIso = d.toISOString(); expiry = 'date'; }
+    }
 
     const link = {
       id,
@@ -188,6 +214,9 @@ export async function onRequestPost(context) {
       paidTx:      null,
       paidBy:      null,
       paidAt:      null,
+      // EXACT authoritative fields (atomic string + idempotency fingerprint).
+      amountAtomic,
+      payloadHash: _payloadHash,
     };
 
     const ttl = expiresAtIso
