@@ -149,6 +149,11 @@ describe('Capital Hub — activity panel & network balances (1.0.1D.4.1.3)', () 
     expect(html).toContain('.chp-bottom{align-items:stretch}');
     expect(html).toContain('.chp-bottom>.ch-panel{display:flex;flex-direction:column;min-height:0');
   });
+
+  it('constrains the activity + network lists so height does NOT grow with history', () => {
+    expect(html).toContain('.chp-op-list{flex:1;min-height:0;max-height:380px;overflow-y:auto');
+    expect(html).toContain('.chp-nb-list{display:flex;flex-direction:column;gap:4px;min-height:0;max-height:380px;overflow-y:auto');
+  });
 });
 
 describe('Capital Hub — unified page header (UI-1.0)', () => {
