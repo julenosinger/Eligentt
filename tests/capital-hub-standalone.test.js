@@ -21,6 +21,7 @@ import path from 'path';
 const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const ui = fs.readFileSync(path.join(root, 'shared/capitalHubUI.js'), 'utf8');
+const manage = fs.readFileSync(path.join(root, 'shared/capitalHubManage.js'), 'utf8');
 const count = (s, needle) => s.split(needle).length - 1;
 
 describe('Capital Hub — standalone first-level navigation (GATE B)', () => {
@@ -87,8 +88,20 @@ describe('Capital Hub — routing & state persistence (GATE C)', () => {
 describe('Capital Hub — premium financial UI (1.0.1D.4.1.1)', () => {
   it('renders five Quick Actions (Deposit, Send, Cross-chain, Withdraw, Charge)', () => {
     for (const k of ['deposit', 'send', 'crosschain', 'withdraw', 'charge']) {
-      expect(ui).toContain('data-ch-act="' + k + '"');
+      expect(ui).toContain('data-ch-open-manage="' + k + '"');
     }
+  });
+
+  it('the five shortcuts navigate INTERNALLY (no external redirect, no auto-transaction)', () => {
+    // openManage switches to Manage Funds and selects the operation — never launch()/showPage.
+    expect(ui).toContain('UI.openManage');
+    expect(manage).toContain('UI.openManage = function');
+    expect(manage).toContain("UI.setTab('manage')");
+    // The Overview actions() block must not redirect to Send Assets / Billing.
+    const actionsSrc = ui.slice(ui.indexOf('function actions()'), ui.indexOf('function assetTabs()'));
+    expect(actionsSrc).not.toContain("showPage('send')");
+    expect(actionsSrc).not.toContain("showPage('links')");
+    expect(actionsSrc).not.toContain('data-ch-act=');
   });
 
   it('renders the donut chart for Liquidity Distribution (SVG arcs)', () => {

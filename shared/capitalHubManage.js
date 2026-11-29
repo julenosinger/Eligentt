@@ -435,6 +435,14 @@
     if (btn) { var ready = isReady(M.act, g); if (btn.disabled === ready) btn.disabled = !ready; }
   }
   UI.qaSelect = function (k) { if (!M.f[k] || M.act === k) return; M.act = k; M.anim = true; UI.render(); };
+  // Internal navigation (Phase 1.0.1D.4.1.2): switch to Manage Funds and select the
+  // operation — no signing, no transaction, no redirect outside the Capital Hub.
+  UI.openManage = function (k) {
+    if (k && M.f[k]) { M.act = k; M.anim = true; }
+    try { UI.setTab('manage'); } catch (_) {}
+    UI.render();
+    try { if (typeof UI.syncTabUrl === 'function') UI.syncTabUrl(); } catch (_) {}
+  };
   UI.qaInput = function (id, v) {
     var m = /^ch-qf-([a-z]+)-([a-z]+)$/.exec(id); if (!m || !M.f[m[1]]) return;
     var f = M.f[m[1]], key = m[2];

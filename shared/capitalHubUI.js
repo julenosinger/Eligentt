@@ -130,14 +130,15 @@
   }
 
   function actions() {
-    var w = CH.wallet();
-    var dis = w ? '' : ' disabled title="Connect a wallet first"';
+    // Internal navigation only: each shortcut switches to Manage Funds and selects
+    // the corresponding operation. It never signs/approves/transacts and never leaves
+    // the Capital Hub (no redirect to Send Assets / Billing / Treasury / UB).
     return '<div class="ch-actions">' +
-      '<button class="ch-act ch-act-primary" data-ch-act="deposit"' + dis + '><i class="ti ti-download"></i>Deposit</button>' +
-      '<button class="ch-act" data-ch-act="send"' + dis + '><i class="ti ti-send"></i>Send</button>' +
-      '<button class="ch-act" data-ch-act="crosschain"' + dis + '><i class="ti ti-arrows-left-right"></i>Cross-chain</button>' +
-      '<button class="ch-act" data-ch-act="withdraw"' + dis + '><i class="ti ti-upload"></i>Withdraw</button>' +
-      '<button class="ch-act" data-ch-act="charge"' + dis + '><i class="ti ti-receipt"></i>Charge in USDC</button></div>';
+      '<button class="ch-act ch-act-primary" data-ch-open-manage="deposit"><i class="ti ti-download"></i>Deposit</button>' +
+      '<button class="ch-act" data-ch-open-manage="send"><i class="ti ti-send"></i>Send</button>' +
+      '<button class="ch-act" data-ch-open-manage="crosschain"><i class="ti ti-arrows-left-right"></i>Cross-chain</button>' +
+      '<button class="ch-act" data-ch-open-manage="withdraw"><i class="ti ti-upload"></i>Withdraw</button>' +
+      '<button class="ch-act" data-ch-open-manage="charge"><i class="ti ti-receipt"></i>Charge in USDC</button></div>';
   }
 
   function assetTabs() {
@@ -269,6 +270,7 @@
   UI.tabFromSection = function (s) { return CH_SECTIONS[s] || 'overview'; };
   UI.sectionFromTab = function (t) { return CH_TABS[t] || 'overview'; };
   UI.setTab = function (t) { if (t && (CH_TABS[t] || t === 'overview')) S.tab = t; };
+  UI.syncTabUrl = syncTabUrl;
   function header() {
     var e = CH.env();
     return '<div class="ch-head"><div class="ch-head-ic"><i class="ti ti-world"></i></div><div class="ch-head-t"><h2>Capital Hub</h2><p>Unified Capital &amp; Cross-Chain Liquidity Management</p></div>' +
@@ -333,7 +335,7 @@
     if (!sec || sec.__chBound) return;
     sec.__chBound = true;
     sec.addEventListener('click', function (ev) {
-      var t = ev.target.closest('[data-ch-tab],[data-ch-asset],[data-ch-flow],[data-ch-act],[data-ch-refresh],[data-ch-copy],[data-ch-launch],[data-ch-qa],[data-ch-max],[data-ch-qa-open],[data-ch-exec],[data-ch-page],[data-ch-open],[data-ch-export],[data-ch-clear],[data-ch-recover],[data-ch-verify]');
+      var t = ev.target.closest('[data-ch-tab],[data-ch-asset],[data-ch-flow],[data-ch-act],[data-ch-open-manage],[data-ch-refresh],[data-ch-copy],[data-ch-launch],[data-ch-qa],[data-ch-max],[data-ch-qa-open],[data-ch-exec],[data-ch-page],[data-ch-open],[data-ch-export],[data-ch-clear],[data-ch-recover],[data-ch-verify]');
       if (!t || t.disabled) return;
       if (t.hasAttribute('data-ch-tab')) { S.tab = t.getAttribute('data-ch-tab'); render(); syncTabUrl(); }
       else if (t.hasAttribute('data-ch-asset')) { S.asset = t.getAttribute('data-ch-asset'); render(); }
@@ -343,6 +345,7 @@
       else if (t.hasAttribute('data-ch-qa-open') && UI.qaOpen) UI.qaOpen(t.getAttribute('data-ch-qa-open'));
       else if (t.hasAttribute('data-ch-exec') && UI.qaExec) UI.qaExec(t.getAttribute('data-ch-exec'));
       else if (t.hasAttribute('data-ch-act')) launch(t.getAttribute('data-ch-act'), S.asset);
+      else if (t.hasAttribute('data-ch-open-manage') && UI.openManage) UI.openManage(t.getAttribute('data-ch-open-manage'));
       else if (t.hasAttribute('data-ch-launch')) { var p = t.getAttribute('data-ch-launch').split(':'); var sel = document.getElementById('ch-mf-' + p[0]); launch(p[0], sel ? sel.value : S.asset); }
       else if (t.hasAttribute('data-ch-refresh')) refresh();
       else if (t.hasAttribute('data-ch-copy')) copy(t.getAttribute('data-ch-copy'), t);
