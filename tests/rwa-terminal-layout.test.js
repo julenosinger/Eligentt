@@ -15,7 +15,7 @@ import fs from 'fs';
 
 const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 
-const hdrStart = html.indexOf('<div class="rwa-header">');
+const hdrStart = html.indexOf('<div class="rwa-header"');   // UI-1.0.1: the header root now also carries data-ph
 const navStart = html.indexOf('<div class="rwa-nav">');
 const HEADER = html.slice(hdrStart, navStart);
 
