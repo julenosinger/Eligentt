@@ -1,22 +1,21 @@
 /**
  * gateway-env-identity.test.js
  * ═══════════════════════════════════════════════════════════════════════════
- * Phase 1.0.1D.4.0.3 — GATE D (environment identity) + GATE C (permanent
+ * Phase 1.0.1D.4.0.4 — GATE B (STRICT environment identity) + GATE C (permanent
  * deployment isolation). Verifies:
- *   1. The GatewayOpLock DO exposes a /identity route that reports its Worker's
- *      GATEWAY_ENV (never the secret) and still requires the internal secret.
- *   2. /api/gateway/health fails-closed on an environment identity mismatch and
- *      proves identity when it matches (backward compatible when identity is
- *      unknown).
- *   3. wrangler.jsonc pins production → `elligentt-gateway-op-lock-prod` and
- *      preview → `elligentt-gateway-op-lock`, so `wrangler pages deploy` can
- *      never cross-bind environments.
- *   4. package.json exposes `deploy:production` and `deploy:preview`.
+ *   1. The GatewayOpLock DO exposes /identity (GATEWAY_ENV) and still requires the secret.
+ *   2. verifyGatewayIdentity FAILS CLOSED on absent/unknown/timeout/invalid/mismatch.
+ *   3. /api/gateway/health fails-closed on identity failure (no more fail-open 200).
+ *   4. /api/gateway/transfer verifies identity BEFORE any mutation/submission.
+ *   5. wrangler.jsonc pins production → prod worker, preview → preview worker.
+ *   6. package.json exposes deploy:production / deploy:preview.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { GatewayOpLock } from '../functions/api/gateway/gateway-op-lock.do.js';
-import { onRequestGet } from '../functions/api/gateway/health.js';
+import { verifyGatewayIdentity } from '../functions/api/gateway/gateway-identity.js';
+import { onRequestGet as onHealthGet } from '../functions/api/gateway/health.js';
+import { onRequestPost as onTransferPost } from '../functions/api/gateway/transfer.js';
 
 const SECRET = 'test-internal-secret-1234567890abcdef';
 
@@ -41,61 +40,119 @@ function doFetch(lock, action, method, secret = SECRET) {
   return lock.fetch(new Request('https://do/' + action, { method, headers }));
 }
 
-// ── health DO binding mock ────────────────────────────────────────────────────
-function makeDOBinding({ identityEnv, statusStatus = 404, identityStatus = 200 } = {}) {
+// ── Generic DO binding mock (routes /identity and optionally /reserve) ────────
+function makeDOBinding({
+  identityEnv,
+  identityStatus = 200,
+  identityBody,      // raw body override (e.g. invalid JSON)
+  identityThrows = false,
+  statusStatus = 404,
+} = {}) {
   const stub = {
     fetch: async (url) => {
       const action = new URL(url).pathname.split('/').pop();
       if (action === 'identity') {
+        if (identityThrows) throw new Error('network down');
+        if (identityBody !== undefined) return new Response(identityBody, { status: identityStatus });
         return new Response(JSON.stringify({ env: identityEnv }), { status: identityStatus });
       }
       return new Response(JSON.stringify({ error: 'not_found' }), { status: statusStatus });
     },
   };
-  return {
-    idFromName: () => ({}),
-    get: () => stub,
-  };
+  return { idFromName: () => ({}), get: () => stub };
 }
 
-describe('GatewayOpLock — environment identity (GATE D)', () => {
-  it('GET /identity returns the Worker GATEWAY_ENV (production)', async () => {
+describe('GatewayOpLock — /identity route (GATE D)', () => {
+  it('returns the Worker GATEWAY_ENV (production)', async () => {
     const lock = new GatewayOpLock(makeDOState(), { DO_INTERNAL_SECRET: SECRET, GATEWAY_ENV: 'production' });
     const res = await doFetch(lock, 'identity', 'GET');
     expect(res.status).toBe(200);
     expect((await res.json()).env).toBe('production');
   });
 
-  it('GET /identity returns the Worker GATEWAY_ENV (preview)', async () => {
+  it('returns the Worker GATEWAY_ENV (preview)', async () => {
     const lock = new GatewayOpLock(makeDOState(), { DO_INTERNAL_SECRET: SECRET, GATEWAY_ENV: 'preview' });
-    const res = await doFetch(lock, 'identity', 'GET');
-    expect((await res.json()).env).toBe('preview');
+    expect((await (await doFetch(lock, 'identity', 'GET')).json()).env).toBe('preview');
   });
 
-  it('GET /identity reports "unknown" when GATEWAY_ENV is absent', async () => {
+  it('reports "unknown" when GATEWAY_ENV is absent', async () => {
     const lock = new GatewayOpLock(makeDOState(), { DO_INTERNAL_SECRET: SECRET });
-    const res = await doFetch(lock, 'identity', 'GET');
-    expect((await res.json()).env).toBe('unknown');
+    expect((await (await doFetch(lock, 'identity', 'GET')).json()).env).toBe('unknown');
   });
 
-  it('GET /identity still requires the internal secret (401 without it)', async () => {
+  it('still requires the internal secret (401 without it)', async () => {
     const lock = new GatewayOpLock(makeDOState(), { DO_INTERNAL_SECRET: SECRET, GATEWAY_ENV: 'production' });
     const res = await doFetch(lock, 'identity', 'GET', 'wrong-secret');
     expect(res.status).toBe(401);
   });
 
-  it('GET /identity never exposes the secret', async () => {
+  it('never exposes the secret', async () => {
     const lock = new GatewayOpLock(makeDOState(), { DO_INTERNAL_SECRET: SECRET, GATEWAY_ENV: 'production' });
     const res = await doFetch(lock, 'identity', 'GET');
-    const text = await res.text();
-    expect(text).not.toContain(SECRET);
+    expect(await res.text()).not.toContain(SECRET);
   });
 });
 
-describe('/api/gateway/health — identity verification (GATE D)', () => {
-  it('production + production DO identity → ok:true, environment=production', async () => {
+describe('verifyGatewayIdentity — strict fail-closed (GATE B)', () => {
+  it('production + production → ok:true, environment=production', async () => {
     const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'production' }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
-    const res = await onRequestGet({ env });
+    const r = await verifyGatewayIdentity(env);
+    expect(r.ok).toBe(true);
+    expect(r.environment).toBe('production');
+  });
+
+  it('preview + preview → ok:true', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'preview' }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'preview' };
+    expect((await verifyGatewayIdentity(env)).ok).toBe(true);
+  });
+
+  it('mismatched environment → environment_mismatch', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'preview' }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
+    const r = await verifyGatewayIdentity(env);
+    expect(r.ok).toBe(false);
+    expect(r.error).toBe('environment_mismatch');
+  });
+
+  it('unknown identity → identity_unknown', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'unknown' }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
+    expect((await verifyGatewayIdentity(env)).error).toBe('identity_unknown');
+  });
+
+  it('identity non-200 (timeout/500) → identity_unavailable', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'production', identityStatus: 500 }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
+    expect((await verifyGatewayIdentity(env)).error).toBe('identity_unavailable');
+  });
+
+  it('identity transport error (throws) → identity_unavailable', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityThrows: true }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
+    expect((await verifyGatewayIdentity(env)).error).toBe('identity_unavailable');
+  });
+
+  it('invalid identity payload → identity_invalid', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityBody: 'not-json' }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
+    expect((await verifyGatewayIdentity(env)).error).toBe('identity_invalid');
+  });
+
+  it('secret mismatch (401) → do_auth_failed', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'production', identityStatus: 401 }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
+    expect((await verifyGatewayIdentity(env)).error).toBe('do_auth_failed');
+  });
+
+  it('expected env absent → gateway_env_unconfigured', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'production' }), DO_INTERNAL_SECRET: SECRET }; // no CF_PAGES_ENV_NAME
+    expect((await verifyGatewayIdentity(env)).error).toBe('gateway_env_unconfigured');
+  });
+
+  it('DO binding absent → gateway_op_lock_unbound', async () => {
+    const env = { DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' }; // no GATEWAY_OP_LOCK
+    expect((await verifyGatewayIdentity(env)).error).toBe('gateway_op_lock_unbound');
+  });
+});
+
+describe('/api/gateway/health — STRICT identity (GATE B)', () => {
+  it('production + production → ok:true, environment=production', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'production' }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
+    const res = await onHealthGet({ env });
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.ok).toBe(true);
@@ -103,35 +160,101 @@ describe('/api/gateway/health — identity verification (GATE D)', () => {
     expect(body.environment).toBe('production');
   });
 
-  it('preview + preview DO identity → ok:true, environment=preview', async () => {
+  it('preview + preview → ok:true, environment=preview', async () => {
     const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'preview' }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'preview' };
-    const res = await onRequestGet({ env });
+    const res = await onHealthGet({ env });
     expect(res.status).toBe(200);
     expect((await res.json()).environment).toBe('preview');
   });
 
-  it('production + PREVIEW DO identity → 503 mismatch (fail before any signing)', async () => {
+  it('mismatch → 503 (never presents environment:production)', async () => {
     const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'preview' }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
-    const res = await onRequestGet({ env });
+    const res = await onHealthGet({ env });
     expect(res.status).toBe(503);
     const body = await res.json();
     expect(body.ok).toBe(false);
     expect(body.detail).toContain('identity mismatch');
   });
 
-  it('unknown DO identity → ok:true (backward compatible, no false failure)', async () => {
+  it('UNKNOWN identity → 503 (fail-closed, no more fail-open 200)', async () => {
     const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'unknown' }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
-    const res = await onRequestGet({ env });
-    expect(res.status).toBe(200);
-    expect((await res.json()).ok).toBe(true);
+    const res = await onHealthGet({ env });
+    expect(res.status).toBe(503);
+    expect((await res.json()).ok).toBe(false);
+  });
+
+  it('identity timeout → 503', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityThrows: true }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
+    const res = await onHealthGet({ env });
+    expect(res.status).toBe(503);
+  });
+
+  it('invalid identity payload → 503', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityBody: 'nope' }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
+    const res = await onHealthGet({ env });
+    expect(res.status).toBe(503);
+  });
+
+  it('expected env absent → 503', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'production' }), DO_INTERNAL_SECRET: SECRET }; // no CF_PAGES_ENV_NAME
+    const res = await onHealthGet({ env });
+    expect(res.status).toBe(503);
   });
 
   it('DO 401 → 503 with the secret-mismatch detail (unchanged)', async () => {
     const env = { GATEWAY_OP_LOCK: makeDOBinding({ statusStatus: 401 }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
-    const res = await onRequestGet({ env });
+    const res = await onHealthGet({ env });
+    expect(res.status).toBe(503);
+    expect((await res.json()).detail).toContain('DO_INTERNAL_SECRET is missing or mismatched');
+  });
+});
+
+describe('/api/gateway/transfer — identity verification before mutation (GATE B)', () => {
+  function makeItem() {
+    return {
+      burnIntent: { spec: {
+        salt: '0x' + '11'.repeat(32),
+        sourceSigner: '0x' + '22'.repeat(32),
+        sourceDomain: 26,
+        destinationDomain: 0,
+      } },
+      signature: '0x' + '33'.repeat(65),
+    };
+  }
+  function makeRequest() {
+    return new Request('https://elligentttest.pages.dev/api/gateway/transfer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Origin': 'https://elligentttest.pages.dev' },
+      body: JSON.stringify([makeItem()]),
+    });
+  }
+
+  it('blocks submission (503 environment_mismatch) when the DO identity diverges', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'preview' }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
+    const res = await onTransferPost({ request: makeRequest(), env });
     expect(res.status).toBe(503);
     const body = await res.json();
-    expect(body.detail).toContain('DO_INTERNAL_SECRET is missing or mismatched');
+    expect(body.error).toBe('environment_mismatch');
+    expect(body.blocked).toBe(true);
+  });
+
+  it('blocks submission (503 identity_unknown) when the DO identity is unknown', async () => {
+    const env = { GATEWAY_OP_LOCK: makeDOBinding({ identityEnv: 'unknown' }), DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
+    const res = await onTransferPost({ request: makeRequest(), env });
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toBe('identity_unknown');
+  });
+
+  it('does NOT run the identity check when no DO binding is present (KV fallback path)', async () => {
+    // No GATEWAY_OP_LOCK → the identity gate is skipped; flow reaches reserve.
+    // With a KV binding + non-prod, reserve goes to KV (no DO), then forwards.
+    const kv = { _m: new Map(), async get(k, o) { return this._m.has(k) ? (o && o.type === 'json' ? JSON.parse(this._m.get(k)) : this._m.get(k)) : null; }, async put(k, v) { this._m.set(k, String(v)); }, async delete(k) { this._m.delete(k); } };
+    const env = { GATEWAY_OPS_KV: kv, DO_INTERNAL_SECRET: SECRET };
+    globalThis.fetch = async () => new Response(JSON.stringify([{ attestation: { payload: '0xab', signature: '0xcd' } }]), { status: 200 });
+    const res = await onTransferPost({ request: makeRequest(), env });
+    // Identity gate skipped (no DO); the request is NOT blocked by an identity 503.
+    expect(res.status).not.toBe(503);
+    delete globalThis.fetch;
   });
 });
 
@@ -156,8 +279,7 @@ function stripJsonComments(text) {
 }
 
 describe('wrangler.jsonc — environment-specific DO isolation (GATE C)', () => {
-  const raw = readFileSync('wrangler.jsonc', 'utf8');
-  const cfg = JSON.parse(stripJsonComments(raw));
+  const cfg = JSON.parse(stripJsonComments(readFileSync('wrangler.jsonc', 'utf8')));
 
   it('env.production binds the PRODUCTION worker', () => {
     expect(cfg.env.production.durable_objects.bindings[0].script_name).toBe('elligentt-gateway-op-lock-prod');
@@ -167,14 +289,16 @@ describe('wrangler.jsonc — environment-specific DO isolation (GATE C)', () => 
     expect(cfg.env.preview.durable_objects.bindings[0].script_name).toBe('elligentt-gateway-op-lock');
   });
 
-  it('production and preview DO workers are DIFFERENT (financial isolation)', () => {
-    const prod = cfg.env.production.durable_objects.bindings[0].script_name;
-    const prev = cfg.env.preview.durable_objects.bindings[0].script_name;
-    expect(prod).not.toBe(prev);
+  it('production and preview DO workers are DIFFERENT', () => {
+    expect(cfg.env.production.durable_objects.bindings[0].script_name).not.toBe(cfg.env.preview.durable_objects.bindings[0].script_name);
   });
 
-  it('only supported Pages env names are used (preview/production)', () => {
-    expect(Object.keys(cfg.env).sort()).toEqual(['preview', 'production']);
+  it('env sections include the not-inheritable fields (kv_namespaces + vars)', () => {
+    for (const env of ['preview', 'production']) {
+      expect(cfg.env[env].kv_namespaces.map((k) => k.binding).sort()).toEqual(['AUTH_KV', 'PAYMENT_LINKS', 'RATE_LIMIT_KV']);
+      expect(cfg.env[env].vars.GATEWAY_RPC_URLS).toBeTruthy();
+      expect(cfg.env[env].vars.CORE_ALLOWED_ORIGINS).toContain('https://elligentt.com');
+    }
   });
 });
 
@@ -191,7 +315,7 @@ describe('package.json — deploy scripts (GATE C)', () => {
     expect(pkg.scripts['deploy:preview']).toContain('preview');
   });
 
-  it('the generic "deploy" script is fail-safe (defaults to preview, never production)', () => {
+  it('generic "deploy" defaults to preview (never production)', () => {
     expect(pkg.scripts.deploy).toContain('preview');
     expect(pkg.scripts.deploy).not.toContain('production');
   });

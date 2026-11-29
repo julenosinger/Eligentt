@@ -185,14 +185,15 @@ function makeCoordinatorNamespace(secret = SECRET) {
 }
 
 // Mock GatewayOpLock namespace (GATE E: recovery nonce + record persistence use the DO).
-function makeOpLockNamespace(secret = SECRET) {
+// `gatewayEnv` sets the DO's GATEWAY_ENV so the /identity route reports a known env.
+function makeOpLockNamespace(secret = SECRET, gatewayEnv) {
   const instances = new Map();
   return {
     idFromName(name) { return { name, toString: () => name }; },
     get(doId) {
       const name = doId.name;
       if (!instances.has(name)) {
-        instances.set(name, new GatewayOpLock(makeDOState(), { DO_INTERNAL_SECRET: secret }));
+        instances.set(name, new GatewayOpLock(makeDOState(), { DO_INTERNAL_SECRET: secret, GATEWAY_ENV: gatewayEnv }));
       }
       const lock = instances.get(name);
       return { fetch: (url, opts) => lock.fetch(new Request(url, opts)) };
@@ -236,9 +237,17 @@ function makeEnv(coordinator, enabled) {
 }
 
 // Recovery env: provides the GatewayOpLock DO (atomic nonce + record persistence),
-// matching production where the DO is the only nonce authority (GATE E).
+// matching production where the DO is the only nonce authority (GATE E). The DO carries
+// GATEWAY_ENV=production and the env carries CF_PAGES_ENV_NAME=production so the strict
+// identity gate (GATE B, 1.0.1D.4.0.4) passes.
 function makeRecoveryEnv() {
-  return { GATEWAY_OP_LOCK: makeOpLockNamespace(), GATEWAY_OPS_KV: makeKV(), RATE_LIMIT_KV: makeKV(), DO_INTERNAL_SECRET: SECRET };
+  return {
+    GATEWAY_OP_LOCK: makeOpLockNamespace(SECRET, 'production'),
+    GATEWAY_OPS_KV: makeKV(),
+    RATE_LIMIT_KV: makeKV(),
+    DO_INTERNAL_SECRET: SECRET,
+    CF_PAGES_ENV_NAME: 'production',
+  };
 }
 
 // A fetch mock that serves both the balance fetch (/v1/balances) and the transfer
@@ -831,13 +840,23 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
   });
 
   it('health endpoint reports persistence: do when GATEWAY_OP_LOCK is bound and reachable', async () => {
-    const ns = makeCoordinatorNamespace();
-    const env = { GATEWAY_OP_LOCK: ns, DO_INTERNAL_SECRET: SECRET };
+    const ns = makeOpLockNamespace(SECRET, 'production'); // the real GatewayOpLock DO with identity
+    const env = { GATEWAY_OP_LOCK: ns, DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
     const res = await onRequestGetHealth({ request: new Request('https://x/api/gateway/health'), env });
-    // The DO probe reads a non-existent salt → 404 = reachable.
+    // The DO probe reads a non-existent salt → 404 = reachable; strict identity matches.
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.persistence).toBe('do');
+    expect(body.environment).toBe('production');
+  });
+
+  it('health endpoint FAILS (503) when the DO identity is unknown/mismatched (strict)', async () => {
+    // A GatewayOpLock DO with no GATEWAY_ENV → /identity returns 'unknown' → fail-closed.
+    const ns = makeOpLockNamespace(SECRET); // no GATEWAY_ENV on the DO
+    const env = { GATEWAY_OP_LOCK: ns, DO_INTERNAL_SECRET: SECRET, CF_PAGES_ENV_NAME: 'production' };
+    const res = await onRequestGetHealth({ request: new Request('https://x/api/gateway/health'), env });
+    expect(res.status).toBe(503);
+    expect((await res.json()).ok).toBe(false);
   });
 
   it('enabled + missing idempotencyKey → 400', async () => {

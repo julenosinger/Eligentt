@@ -79,6 +79,7 @@ import {
   decimalToAtomic,
   isValidIdempotencyKey,
 } from './coordinator-util.js';
+import { verifyGatewayIdentity } from './gateway-identity.js';
 import { ethers } from 'ethers';
 
 const GATEWAY_API  = 'https://gateway-api.circle.com';
@@ -680,6 +681,22 @@ export async function onRequestPost(ctx) {
 
   if (!Array.isArray(body) || body.length === 0) {
     return jsonResp({ error: 'requests_required' }, 400);
+  }
+
+  // ── GATE B: strict environment identity BEFORE any mutation/submission ─────
+  // The GATEWAY_OP_LOCK binding must resolve to a Worker whose authenticated
+  // identity matches this environment. Fails closed (503) on unbound/unknown/
+  // mismatched identity, so a wrongly-bound environment can never forward a
+  // financial operation. (Skipped when no DO binding exists — non-prod KV fallback.)
+  if (env && env.GATEWAY_OP_LOCK) {
+    const identity = await verifyGatewayIdentity(env);
+    if (!identity.ok) {
+      return jsonResp({
+        error:   identity.error,
+        blocked: true,
+        detail:  'Gateway environment identity could not be verified; refusing to submit.',
+      }, 503);
+    }
   }
 
   // ── Coordinator configuration check (fail-closed) — Phase 1.0.1C.3 ────────
