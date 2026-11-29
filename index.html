@@ -32652,24 +32652,19 @@ window.CapitalHubCharge = {
     return /[1-9]/.test(s); // at least one non-zero digit
   },
 
-  // GATE C: deterministic idempotency key (SHA-256 of wallet + canonical payload).
+  // GATE B: idempotency key = persistent identity of a single intent (NOT derived
+  // from the payload). Prefer a caller-provided key (reused across retries); else
+  // generate a fresh unique key so two legitimate identical charges stay distinct.
   _idemKey: async function (opts) {
-    var w = (typeof walletAddress !== 'undefined' ? walletAddress : 'anon').toLowerCase();
-    var canonical = [
-      opts.type, String(opts.amount || '').trim(), (opts.recipient || '').toLowerCase(),
-      (opts.token || 'USDC').toUpperCase(), opts.chain || '', opts.expiry || 'never',
-      opts.desc || '', opts.label || '', opts.customerName || '', opts.num || ''
-    ].join('|');
-    try {
-      var data = new TextEncoder().encode(w + '|' + canonical);
-      var digest = await crypto.subtle.digest('SHA-256', data);
-      var hex = Array.from(new Uint8Array(digest)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
-      return 'chg.' + hex;
-    } catch (_) {
-      // Fallback (no secure crypto): a reversible sanitized key (still deterministic).
-      var fallback = ('chg.' + w + '.' + canonical).replace(/[^A-Za-z0-9._-]/g, '_');
-      return fallback.length > 128 ? fallback.slice(0, 128) : fallback;
+    if (opts && typeof opts.idempotencyKey === 'string' && opts.idempotencyKey) {
+      return opts.idempotencyKey;
     }
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return 'chg.' + crypto.randomUUID().replace(/-/g, '');
+      }
+    } catch (_) {}
+    return 'chg.' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
   },
 
   // opts: { type:'link'|'invoice', amount, recipient, label, desc, token, chain, expiry, customerName, num }

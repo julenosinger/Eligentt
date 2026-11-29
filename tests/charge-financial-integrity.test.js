@@ -45,6 +45,7 @@ function makeEnv(kvOverride = {}) {
 
 const { onRequestPost: invoicePost } = await import('../functions/api/invoice.js');
 const { onRequestPost: paylinksPost } = await import('../functions/api/payment-links.js');
+const { GatewayChargeLock } = await import('../functions/api/gateway/gateway-charge-lock.do.js');
 
 const RECIPIENT = '0x1234567890123456789012345678901234567890';
 const KEY_A = 'chg.idem_key_alpha_000001';
@@ -161,5 +162,66 @@ describe('CapitalHubCharge client — exact amount validation (GATE B)', () => {
     // The invoice creator no longer computes the fee client-side.
     const chc = html.slice(html.indexOf('window.CapitalHubCharge = {'));
     expect(chc).not.toContain("parseFloat((amount * feeBps / 10000)");
+  });
+
+  it('_idemKey is a unique per-intent key (not derived from the payload)', () => {
+    expect(html).toContain('crypto.randomUUID');
+    expect(html).toContain('opts.idempotencyKey');
+  });
+});
+
+describe('GatewayChargeLock — atomic one-creation-per-intent (GATE C/J)', () => {
+  const SECRET = 'charge-lock-secret-1234567890abcdef';
+
+  function makeState() {
+    const store = new Map();
+    let q = Promise.resolve();
+    function enqueue(fn) {
+      const run = q.then(fn);
+      q = run.then(() => {}, () => {});
+      return run;
+    }
+    return {
+      storage: {
+        get: async (k) => store.has(k) ? store.get(k) : undefined,
+        put: async (k, v) => { store.set(k, v); },
+        delete: async (k) => { store.delete(k); },
+        list: async () => ({ keys: [...store.keys()].map((k) => ({ name: k })) }),
+        getAlarm: async () => null, setAlarm: async () => {}, deleteAlarm: async () => {},
+      },
+      _store: store,
+      _enqueue: enqueue,
+    };
+  }
+
+  function reserve(lock, key, hash, owner, chargeId) {
+    return lock.fetch(new Request('https://do/reserve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DO-Internal-Secret': SECRET },
+      body: JSON.stringify({ idempotencyKey: key, payloadHash: hash, ownerId: owner, chargeId }),
+    }));
+  }
+
+  it('50 concurrent reserves of the SAME intent → exactly one created', async () => {
+    const st = makeState();
+    const lock = new GatewayChargeLock(st, { DO_INTERNAL_SECRET: SECRET });
+    const key = 'chg.intent_0001', hash = 'hashA', owner = 'user-a', chargeId = 'pl_fixed_id';
+    const results = await Promise.all(Array.from({ length: 50 }, (_, i) =>
+      st._enqueue(() => reserve(lock, key, hash, owner, chargeId))
+    ));
+    const bodies = await Promise.all(results.map((r) => r.json()));
+    const createdCount = bodies.filter((b) => b.created).length;
+    const notCreated = bodies.filter((b) => b.created === false);
+    expect(createdCount).toBe(1);
+    expect(notCreated.length).toBe(49);
+    expect(new Set(bodies.map((b) => b.chargeId)).size).toBe(1); // all return the same canonical chargeId
+  });
+
+  it('same key + different payload → 409 conflict', async () => {
+    const st = makeState();
+    const lock = new GatewayChargeLock(st, { DO_INTERNAL_SECRET: SECRET });
+    await st._enqueue(() => reserve(lock, 'chg.intent_0002', 'hashA', 'user-a', 'pl_a'));
+    const r2 = await st._enqueue(() => reserve(lock, 'chg.intent_0002', 'hashB', 'user-a', 'pl_b'));
+    expect(r2.status).toBe(409);
   });
 });

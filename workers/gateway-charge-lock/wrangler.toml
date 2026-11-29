@@ -1,0 +1,16 @@
+# GatewayChargeLock — standalone Worker (Charge intent atomic reservation).
+# Phase 1.0.1D.4.2.1 — PREVIEW-ONLY. A dedicated, SQLite-backed Durable Object
+# for atomic charge idempotency (separate from the Gateway Operation Lock).
+
+name = "elligentt-gateway-charge-lock"
+main = "worker.js"
+compatibility_date = "2024-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[durable_objects.bindings]]
+name = "GATEWAY_CHARGE_LOCK"
+class_name = "GatewayChargeLock"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GatewayChargeLock"]

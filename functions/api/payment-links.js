@@ -33,6 +33,56 @@ function atomicToDecimal(atomic, dec) {
   return dec > 0 ? intPart + '.' + fracPart : intPart;
 }
 
+// Atomic charge-intent reservation via the dedicated DO (when bound), else a
+// KV-based idempotent check. The DO enforces "one effective creation per intent".
+async function reserveCharge(env, kv, idempotencyKey, payloadHash, ownerId, chargeId) {
+  const doBinding = env && env.GATEWAY_CHARGE_LOCK;
+  if (doBinding && typeof doBinding.idFromName === 'function' && typeof doBinding.get === 'function') {
+    const headers = { 'Content-Type': 'application/json' };
+    if (env && env.DO_INTERNAL_SECRET) headers['X-DO-Internal-Secret'] = env.DO_INTERNAL_SECRET;
+    try {
+      const doId = doBinding.idFromName(idempotencyKey);
+      const stub = doBinding.get(doId);
+      const res = await stub.fetch('https://internal/reserve', {
+        method: 'POST', headers,
+        body: JSON.stringify({ idempotencyKey, payloadHash, ownerId, chargeId }),
+      });
+      if (res.status === 409) return { ok: false, conflict: true };
+      if (res.status === 401) return { ok: false, error: 'charge_lock_auth_failed' };
+      if (!res.ok) return { ok: false, error: 'charge_lock_unavailable' };
+      const body = await res.json();
+      return { ok: true, chargeId: body.chargeId, created: body.created, state: body.state };
+    } catch (_) {
+      return { ok: false, error: 'charge_lock_unavailable' };
+    }
+  }
+  // No DO binding → KV-based idempotency (non-atomic fallback).
+  const existingRaw = await kv.get(chargeId);
+  if (existingRaw) {
+    let existing = null;
+    try { existing = JSON.parse(existingRaw); } catch (_) {}
+    if (existing && existing.payloadHash === payloadHash) {
+      return { ok: true, chargeId, created: false };
+    }
+    return { ok: false, conflict: true };
+  }
+  return { ok: true, chargeId, created: true };
+}
+
+// Mark the reserved intent as created (best-effort; the DO state is advisory for recovery).
+async function markChargeCreated(env, idempotencyKey, state) {
+  const doBinding = env && env.GATEWAY_CHARGE_LOCK;
+  if (!doBinding || typeof doBinding.get !== 'function') return;
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (env && env.DO_INTERNAL_SECRET) headers['X-DO-Internal-Secret'] = env.DO_INTERNAL_SECRET;
+    const stub = doBinding.get(doBinding.idFromName(idempotencyKey));
+    await stub.fetch('https://internal/update', {
+      method: 'POST', headers, body: JSON.stringify({ state }),
+    });
+  } catch (_) {}
+}
+
 function getCorsHeaders(request, env) {
   const allowed = (env.ALLOWED_ORIGINS || 'https://elligente.pages.dev').split(',').map(s => s.trim());
   const origin = request.headers.get('Origin') || '';
@@ -151,24 +201,34 @@ export async function onRequestPost(context) {
       totalAmount = Number(atomicToDecimal(totalRaw, _plDecimals));
     }
 
-    // Step 4 — idempotency: same intent → same id; same key + different payload → 409.
+    // Step 4 — atomic idempotency via the Charge DO (same intent → same id; same key + different payload → 409).
     const _idemKey     = (typeof idempotencyKey === 'string' && isValidIdempotencyKey(idempotencyKey)) ? idempotencyKey : null;
     const _payloadHash = _idemKey ? await sha256Hex(canonicalPayload({ label, amount, type, desc, recipient, token, chain, expiry }, feeBps)) : null;
+    const _ownerId     = auth.user ? auth.user.userId : null;
     const id = _idemKey ? ('pl_' + (await sha256Hex('pl-idem:' + _idemKey)).slice(0, 28)) : ('pl_' + crypto.randomUUID());
 
     const KV = context.env.PAYMENT_LINKS;
     if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
-    // Idempotency: recover the original charge (same payload) or conflict (different payload).
-    if (_idemKey) {
-      const existingRaw = await KV.get(id);
+    // Atomic reserve (DO) or deterministic-id fallback (KV).
+    const reserve = _idemKey ? await reserveCharge(context.env, KV, _idemKey, _payloadHash, _ownerId, id) : { ok: true, chargeId: id, created: true };
+    if (reserve.conflict) {
+      return new Response(JSON.stringify({ error: 'Idempotency key conflict' }), { status: 409, headers });
+    }
+    if (!reserve.ok) {
+      return new Response(JSON.stringify({ error: reserve.error || 'Charge reservation failed' }), { status: 503, headers });
+    }
+    const _chargeId = reserve.chargeId;
+
+    // Idempotent retry → recover the original charge from KV (canonical projection).
+    if (reserve.created === false) {
+      const existingRaw = await KV.get(_chargeId);
       if (existingRaw) {
         let existing = null;
         try { existing = JSON.parse(existingRaw); } catch (_) {}
-        if (existing && existing.payloadHash === _payloadHash) {
+        if (existing) {
           return new Response(JSON.stringify({ ok: true, link: _publicView(existing), existed: true }), { status: 200, headers });
         }
-        return new Response(JSON.stringify({ error: 'Idempotency key conflict' }), { status: 409, headers });
       }
     }
 
@@ -179,7 +239,7 @@ export async function onRequestPost(context) {
     }
 
     const link = {
-      id,
+      id: _chargeId,
       // OWNERSHIP fields — server-side only, never from client body.
       userId:      auth.user ? auth.user.userId    : null,
       ownerEmail:  auth.user ? auth.user.email     : null,
@@ -207,15 +267,21 @@ export async function onRequestPost(context) {
       paidTx:      null,
       paidBy:      null,
       paidAt:      null,
-      // EXACT authoritative fields (atomic string + idempotency fingerprint).
+      // EXACT authoritative fields (atomic strings — amountAtomic + feeAtomic + totalAtomic).
       amountAtomic,
+      feeAtomic:   ((BigInt(amountAtomic) * BigInt(feeBps)) / 10000n).toString(),
+      totalAtomic: (BigInt(amountAtomic) + (BigInt(amountAtomic) * BigInt(feeBps)) / 10000n).toString(),
+      assetDecimals: _plDecimals,
       payloadHash: _payloadHash,
     };
 
     const ttl = expiresAt
       ? Math.max(Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000) + 86400, 86400)
       : undefined;
-    await KV.put(id, JSON.stringify(link), ttl ? { expirationTtl: ttl } : undefined);
+    await KV.put(_chargeId, JSON.stringify(link), ttl ? { expirationTtl: ttl } : undefined);
+
+    // Mark the intent as created (durable lifecycle: reserved → creating → created).
+    if (_idemKey) { try { await markChargeCreated(context.env, _idemKey, 'created'); } catch (_) {} }
 
     return new Response(JSON.stringify({ ok: true, link: _publicView(link) }), { status: 201, headers });
   } catch (e) {

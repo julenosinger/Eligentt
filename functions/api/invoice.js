@@ -28,6 +28,53 @@ function invoiceCanonicalPayload(body, feeBps) {
   ]);
 }
 
+async function reserveCharge(env, kv, idempotencyKey, payloadHash, ownerId, chargeId) {
+  const doBinding = env && env.GATEWAY_CHARGE_LOCK;
+  if (doBinding && typeof doBinding.idFromName === 'function' && typeof doBinding.get === 'function') {
+    const headers = { 'Content-Type': 'application/json' };
+    if (env && env.DO_INTERNAL_SECRET) headers['X-DO-Internal-Secret'] = env.DO_INTERNAL_SECRET;
+    try {
+      const doId = doBinding.idFromName(idempotencyKey);
+      const stub = doBinding.get(doId);
+      const res = await stub.fetch('https://internal/reserve', {
+        method: 'POST', headers,
+        body: JSON.stringify({ idempotencyKey, payloadHash, ownerId, chargeId }),
+      });
+      if (res.status === 409) return { ok: false, conflict: true };
+      if (res.status === 401) return { ok: false, error: 'charge_lock_auth_failed' };
+      if (!res.ok) return { ok: false, error: 'charge_lock_unavailable' };
+      const body = await res.json();
+      return { ok: true, chargeId: body.chargeId, created: body.created, state: body.state };
+    } catch (_) {
+      return { ok: false, error: 'charge_lock_unavailable' };
+    }
+  }
+  // No DO binding → KV-based idempotency (non-atomic fallback).
+  const existingRaw = await kv.get(chargeId);
+  if (existingRaw) {
+    let existing = null;
+    try { existing = JSON.parse(existingRaw); } catch (_) {}
+    if (existing && existing.payloadHash === payloadHash) {
+      return { ok: true, chargeId, created: false };
+    }
+    return { ok: false, conflict: true };
+  }
+  return { ok: true, chargeId, created: true };
+}
+
+async function markChargeCreated(env, idempotencyKey, state) {
+  const doBinding = env && env.GATEWAY_CHARGE_LOCK;
+  if (!doBinding || typeof doBinding.get !== 'function') return;
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (env && env.DO_INTERNAL_SECRET) headers['X-DO-Internal-Secret'] = env.DO_INTERNAL_SECRET;
+    const stub = doBinding.get(doBinding.idFromName(idempotencyKey));
+    await stub.fetch('https://internal/update', {
+      method: 'POST', headers, body: JSON.stringify({ state }),
+    });
+  } catch (_) {}
+}
+
 function getCorsHeaders(request, env) {
   const allowed = (env.ALLOWED_ORIGINS || 'https://elligente.pages.dev').split(',').map(s => s.trim());
   const origin = request.headers.get('Origin') || '';
@@ -147,6 +194,7 @@ export async function onRequestPost(context) {
     // Idempotency: deterministic id from the key, or accept a valid client id (backward compat).
     const _idemKey     = (typeof idempotencyKey === 'string' && isValidIdempotencyKey(idempotencyKey)) ? idempotencyKey : null;
     const _payloadHash = _idemKey ? await sha256Hex(invoiceCanonicalPayload({ amount, recipient, recipientName, desc, token, chain, expiresAt, number }, feeBps)) : null;
+    const _ownerId     = auth.user ? auth.user.userId : null;
     const id = _idemKey
       ? ('inv_' + (await sha256Hex('inv-idem:' + _idemKey)).slice(0, 24))
       : ((clientId && TOKEN_RE.test(clientId)) ? clientId : ('inv_' + crypto.randomUUID()));
@@ -154,24 +202,41 @@ export async function onRequestPost(context) {
     const KV = context.env.PAYMENT_LINKS;
     if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
-    // Idempotency + ownership: same key + same payload → recover; different owner/payload → 409.
-    const existingRaw = await KV.get(id);
-    if (existingRaw) {
-      let existing = null;
-      try { existing = JSON.parse(existingRaw); } catch (_) {}
-      const ownerId = auth.user ? auth.user.userId : null;
-      const recordOwner = existing && existing.userId ? existing.userId : null;
-      if (recordOwner !== ownerId) {
-        return new Response(JSON.stringify({ error: 'Invoice ID conflict' }), { status: 409, headers });
+    // Atomic reserve (DO) or deterministic-id fallback (KV); ownership + payload conflict enforced by the DO.
+    const reserve = _idemKey ? await reserveCharge(context.env, KV, _idemKey, _payloadHash, _ownerId, id) : { ok: true, chargeId: id, created: true };
+    if (reserve.conflict) {
+      return new Response(JSON.stringify({ error: 'Idempotency key conflict' }), { status: 409, headers });
+    }
+    if (!reserve.ok) {
+      return new Response(JSON.stringify({ error: reserve.error || 'Charge reservation failed' }), { status: 503, headers });
+    }
+    const _chargeId = reserve.chargeId;
+
+    // Idempotent retry → recover the original invoice from KV (canonical projection).
+    if (reserve.created === false) {
+      const existingRaw = await KV.get(_chargeId);
+      if (existingRaw) {
+        let existing = null;
+        try { existing = JSON.parse(existingRaw); } catch (_) {}
+        if (existing) {
+          return new Response(JSON.stringify({ ok: true, link: _publicView(existing), existed: true }), { status: 200, headers });
+        }
       }
-      if (_idemKey && existing && existing.payloadHash && existing.payloadHash !== _payloadHash) {
-        return new Response(JSON.stringify({ error: 'Idempotency key conflict' }), { status: 409, headers });
-      }
-      if (_idemKey && existing && existing.payloadHash === _payloadHash) {
-        return new Response(JSON.stringify({ ok: true, link: _publicView(existing), existed: true }), { status: 200, headers });
-      }
-      if (existing && existing.status === 'Paid') {
-        return new Response(JSON.stringify({ ok: true, link: _publicView(existing), existed: true }), { status: 200, headers });
+    }
+
+    // Legacy backward compat: non-idempotent creation by client id — ownership check only.
+    if (!_idemKey) {
+      const legacyRaw = await KV.get(_chargeId);
+      if (legacyRaw) {
+        let legacy = null;
+        try { legacy = JSON.parse(legacyRaw); } catch (_) {}
+        const recordOwner = legacy && legacy.userId ? legacy.userId : null;
+        if (recordOwner !== _ownerId) {
+          return new Response(JSON.stringify({ error: 'Invoice ID conflict' }), { status: 409, headers });
+        }
+        if (legacy && legacy.status === 'Paid') {
+          return new Response(JSON.stringify({ ok: true, link: _publicView(legacy), existed: true }), { status: 200, headers });
+        }
       }
     }
 
@@ -183,7 +248,7 @@ export async function onRequestPost(context) {
     }
 
     const link = {
-      id,
+      id: _chargeId,
       kind: 'invoice',
       type: 'fixed',
       // OWNERSHIP fields — server-side, never from client body.
@@ -214,15 +279,21 @@ export async function onRequestPost(context) {
       paidTx:      null,
       paidBy:      null,
       paidAt:      null,
-      // EXACT authoritative fields (atomic string + idempotency fingerprint).
+      // EXACT authoritative fields (atomic strings).
       amountAtomic,
+      feeAtomic:   feeRaw.toString(),
+      totalAtomic: totalRaw.toString(),
+      assetDecimals: _decimals,
       payloadHash: _payloadHash,
     };
 
     const ttl = expiresAtIso
       ? Math.max(Math.ceil((new Date(expiresAtIso).getTime() - Date.now()) / 1000) + 86400, 86400)
       : undefined;
-    await KV.put(id, JSON.stringify(link), ttl ? { expirationTtl: ttl } : undefined);
+    await KV.put(_chargeId, JSON.stringify(link), ttl ? { expirationTtl: ttl } : undefined);
+
+    // Mark the intent as created (durable lifecycle: reserved → creating → created).
+    if (_idemKey) { try { await markChargeCreated(context.env, _idemKey, 'created'); } catch (_) {} }
 
     return new Response(JSON.stringify({ ok: true, link: _publicView(link) }), { status: 201, headers });
   } catch (e) {
