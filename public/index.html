@@ -218,13 +218,13 @@
 
 
 
-<link rel="stylesheet" href="/app.css?h=45d6c5c0">
+<link rel="stylesheet" href="/app.css?h=13213c9c">
 <!-- Bridge Kit vendor bundle (Circle CCTP) -->
 <script defer src="/vendor/bridge-kit.js"></script>
 <!-- Core Bundle: 25 modules (synchronous) -->
 <script src="/bundles/core.e52ee35e.js"></script>
 <!-- App Bundle: 120 modules (deferred) -->
-<script defer src="/bundles/app.2acbd5f7.js"></script>
+<script defer src="/bundles/app.bd8b770d.js"></script>
 <!-- Dormant modules skipped: 10 (oracle + unused) -->
 <!-- Inline scripts extracted: 7 files -->
 </head>
@@ -829,6 +829,7 @@
       <div class="nav-item" id="nav-batch" onclick="showPage('batch')" title="Batch Payments"><i class="ti ti-stack"></i>Batch Payments</div>
       <div class="nav-item" id="nav-invoices" onclick="showPage('invoices')" title="Billing"><i class="ti ti-file-invoice"></i>Billing</div>
       <div class="nav-item" id="nav-unified-balance" onclick="showPage('unified-balance')" title="Unified Balance"><i class="ti ti-chart-donut-3"></i>Balance<span class="nav-kit" style="background:rgba(6,247,233,.12);color:#06F7E9;border:1px solid rgba(6,247,233,.25)">Unified</span></div>
+      <div class="nav-item" id="nav-capital-hub" onclick="showPage('capital-hub')" title="Capital Hub"><i class="ti ti-world"></i>Capital Hub<span class="nav-kit" style="background:rgba(45,212,191,.12);color:#2dd4bf;border:1px solid rgba(45,212,191,.28)">Unified</span></div>
       <div class="nav-group" style="margin-top:4px">App Kit</div>
       <div class="nav-item" id="nav-schedule" onclick="showPage('schedule')" title="Schedule"><i class="ti ti-calendar-event"></i>Schedule<span class="nav-new">New</span></div>
       <div class="nav-item" id="nav-queue" onclick="showPage('queue')" title="Payment Queue"><i class="ti ti-list-check"></i>Queue<span class="nav-kit" style="background:rgba(34,197,94,.12);color:var(--green);border:1px solid rgba(34,197,94,.25)">PG</span></div>
@@ -3719,6 +3720,11 @@
     </div>
 
     
+    <!-- PAGE: CAPITAL HUB (standalone — unified Gateway capital management) -->
+    <div class="page" id="page-capital-hub">
+      <div id="trs-capital-hub"><div id="ch-root"></div></div>
+    </div>
+
     <!-- PAGE: TREASURY -->
     <div class="page" id="page-treasury">
       <div class="page-header">
@@ -3758,9 +3764,6 @@
           </div>
           <div class="trs-nav-item" id="trs-nav-vault" onclick="showTrsSection('vault')">
             <i class="ti ti-vault"></i><span>Vault</span>
-          </div>
-          <div class="trs-nav-item" id="trs-nav-capital-hub" onclick="showTrsSection('capital-hub')">
-            <i class="ti ti-world"></i><span>Capital Hub</span><span class="nav-kit" style="margin-left:auto;background:rgba(45,212,191,.12);color:#2dd4bf;border:1px solid rgba(45,212,191,.28)">Unified</span>
           </div>
           <div class="trs-nav-item" id="trs-nav-liquidity" onclick="showTrsSection('liquidity')">
             <i class="ti ti-droplet"></i><span>Liquidity</span>
@@ -4014,9 +4017,6 @@
           </div>
 
           <!-- ── LIQUIDITY ── -->
-          <!-- Capital Hub: unified Gateway capital management (rendered by shared/capitalHub*.js) -->
-          <div class="trs-section" id="trs-capital-hub"><div id="ch-root"></div></div>
-
           <div class="trs-section" id="trs-liquidity">
             <div class="trs-section-title"><i class="ti ti-droplet"></i>Liquidity Manager
               <span class="trs-section-sub">Monitor · Manage · Auto-rebalance</span>
@@ -7110,7 +7110,7 @@ window.__ARC_PAY_CONFIG__ = window.__ARC_PAY_CONFIG__ || {
 };
 </script>
 
-<script defer src="/bundles/inline-1.54cd1aaa.js"></script>
+<script defer src="/bundles/inline-1.e11a716a.js"></script>
 
   <!-- ═══ SMART PAYMENT LANDING MODAL ═══ -->
   <div class="pay-modal-overlay" id="pay-landing-overlay" style="display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important;">

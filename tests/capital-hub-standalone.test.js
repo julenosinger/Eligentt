@@ -1,0 +1,85 @@
+/**
+ * capital-hub-standalone.test.js
+ * ═══════════════════════════════════════════════════════════════════════════
+ * Phase 1.0.1D.4.1 — Capital Hub Standalone Architecture (GATE B/C).
+ *
+ * Verifies (source-level — no browser):
+ *   1. Capital Hub is a FIRST-LEVEL nav item (id="nav-capital-hub") and a
+ *      first-level page (#page-capital-hub) — no longer embedded in Treasury.
+ *   2. The six internal sections map to their URL routes (/capital-hub/<section>).
+ *   3. Routing: showPage handles 'capital-hub', direct-URL sub-route parsing,
+ *      and the tab↔URL sync helpers are exposed on CapitalHubUI.
+ *   4. The old Treasury entrypoint (showTrsSection('capital-hub')) redirects to
+ *      the standalone page (backward compatibility).
+ *   5. The visibility contract is scoped to #page-capital-hub (not Treasury).
+ *   6. No duplicate #ch-root / #trs-capital-hub; scripts unchanged.
+ */
+import { describe, it, expect } from 'vitest';
+import fs from 'fs';
+import path from 'path';
+
+const root = path.resolve(__dirname, '..');
+const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const ui = fs.readFileSync(path.join(root, 'shared/capitalHubUI.js'), 'utf8');
+const count = (s, needle) => s.split(needle).length - 1;
+
+describe('Capital Hub — standalone first-level navigation (GATE B)', () => {
+  it('is a first-level nav item that opens the capital-hub route', () => {
+    expect(html).toContain('id="nav-capital-hub"');
+    expect(html).toContain('onclick="showPage(\'capital-hub\')"');
+  });
+
+  it('has exactly one standalone page container and one render root', () => {
+    expect(count(html, 'id="page-capital-hub"')).toBe(1);
+    expect(count(html, 'id="ch-root"')).toBe(1);
+  });
+
+  it('is no longer a Treasury sub-section (no trs-nav-capital-hub)', () => {
+    expect(html).not.toContain('id="trs-nav-capital-hub"');
+    const ids = [...html.matchAll(/id="trs-nav-([a-z-]+)"/g)].map((m) => m[1]);
+    expect(ids).not.toContain('capital-hub');
+  });
+
+  it('still ships the four capitalHub scripts in load order', () => {
+    ['capitalHub.js', 'capitalHubUI.js', 'capitalHubTabs.js', 'capitalHubManage.js'].forEach((f) =>
+      expect(html).toContain('<script src="/shared/' + f + '"></script>')
+    );
+  });
+});
+
+describe('Capital Hub — routing & state persistence (GATE C)', () => {
+  it('showPage initialises Capital Hub (onShow + sub-route tab)', () => {
+    expect(html).toContain("if (id === 'capital-hub') {");
+    expect(html).toContain('window.CapitalHubUI.onShow()');
+    expect(html).toContain('window.__chRouteTab');
+  });
+
+  it('parses the /capital-hub/<section> sub-route on load', () => {
+    expect(html).toContain("const _routeSegs = _routePath.replace(/^\\/+/");
+    expect(html).toContain("window.__chRouteTab = _routeSub");
+  });
+
+  it('the old Treasury entrypoint redirects to the standalone page', () => {
+    expect(html).toContain("else if (name === 'capital-hub') { if (typeof showPage === 'function') showPage('capital-hub'); }");
+  });
+
+  it('CapitalHubUI exposes tab↔route helpers and syncs the URL', () => {
+    expect(ui).toContain('tabFromSection');
+    expect(ui).toContain('sectionFromTab');
+    expect(ui).toContain('setTab');
+    expect(ui).toContain("history.replaceState(null, '', target)");
+    expect(ui).toContain("'/capital-hub/' + section");
+  });
+
+  it('maps all six sections to their internal tab keys', () => {
+    for (const s of ['overview', 'manage-funds', 'networks', 'transactions', 'analytics', 'security']) {
+      expect(ui).toContain("'" + s + "'");
+    }
+    expect(ui).toContain("'manage-funds': 'manage'");
+  });
+
+  it('the visibility guard is scoped to the standalone page (not Treasury)', () => {
+    expect(ui).toContain("document.getElementById('page-capital-hub')");
+    expect(ui).toContain("classList.contains('active')");
+  });
+});

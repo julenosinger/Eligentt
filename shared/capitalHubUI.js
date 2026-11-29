@@ -16,7 +16,7 @@
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function short(h) { h = String(h || ''); return h.length > 14 ? h.slice(0, 6) + '…' + h.slice(-4) : (h || '—'); }
   function root() { return document.getElementById('ch-root'); }
-  function visible() { var s = document.getElementById('trs-capital-hub'); return !!(s && s.classList.contains('active') && document.getElementById('page-treasury') && document.getElementById('page-treasury').classList.contains('active')); }
+  function visible() { var p = document.getElementById('page-capital-hub'); return !!(p && p.classList.contains('active')); }
 
   // ── shared pieces ───────────────────────────────────────────────────────────
   function logo(n) {
@@ -242,6 +242,20 @@
 
   // ── shell ───────────────────────────────────────────────────────────────────
   var TABS = [['overview', 'layout-dashboard', 'Overview'], ['manage', 'wallet', 'Manage Funds'], ['networks', 'topology-star-3', 'Networks'], ['transactions', 'arrows-exchange', 'Transactions'], ['analytics', 'chart-bar', 'Analytics'], ['security', 'shield-check', 'Security']];
+  // Route mapping (Phase 1.0.1D.4.1): /capital-hub/<section> ↔ internal tab key.
+  var CH_SECTIONS = { 'overview': 'overview', 'manage-funds': 'manage', 'networks': 'networks', 'transactions': 'transactions', 'analytics': 'analytics', 'security': 'security' };
+  var CH_TABS = { 'overview': 'overview', 'manage': 'manage-funds', 'networks': 'networks', 'transactions': 'transactions', 'analytics': 'analytics', 'security': 'security' };
+  function syncTabUrl() {
+    try {
+      if (window.location.pathname.indexOf('/pay/') === 0) return;
+      var section = CH_TABS[S.tab] || 'overview';
+      var target = section === 'overview' ? '/capital-hub' : '/capital-hub/' + section;
+      if (window.location.pathname !== target) history.replaceState(null, '', target);
+    } catch (_) {}
+  }
+  UI.tabFromSection = function (s) { return CH_SECTIONS[s] || 'overview'; };
+  UI.sectionFromTab = function (t) { return CH_TABS[t] || 'overview'; };
+  UI.setTab = function (t) { if (t && (CH_TABS[t] || t === 'overview')) S.tab = t; };
   function header() {
     var e = CH.env();
     return '<div class="ch-head"><div class="ch-head-ic"><i class="ti ti-world"></i></div><div class="ch-head-t"><h2>Capital Hub</h2><p>Unified Capital &amp; Cross-Chain Liquidity Management</p></div>' +
@@ -308,7 +322,7 @@
     sec.addEventListener('click', function (ev) {
       var t = ev.target.closest('[data-ch-tab],[data-ch-asset],[data-ch-flow],[data-ch-act],[data-ch-refresh],[data-ch-copy],[data-ch-launch],[data-ch-qa],[data-ch-max],[data-ch-qa-open],[data-ch-exec],[data-ch-page],[data-ch-open],[data-ch-export],[data-ch-clear],[data-ch-recover],[data-ch-verify]');
       if (!t || t.disabled) return;
-      if (t.hasAttribute('data-ch-tab')) { S.tab = t.getAttribute('data-ch-tab'); render(); }
+      if (t.hasAttribute('data-ch-tab')) { S.tab = t.getAttribute('data-ch-tab'); render(); syncTabUrl(); }
       else if (t.hasAttribute('data-ch-asset')) { S.asset = t.getAttribute('data-ch-asset'); render(); }
       else if (t.hasAttribute('data-ch-flow')) { S.flow = Number(t.getAttribute('data-ch-flow')); render(); }
       else if (t.hasAttribute('data-ch-qa') && UI.qaSelect) UI.qaSelect(t.getAttribute('data-ch-qa'));

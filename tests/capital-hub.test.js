@@ -130,16 +130,16 @@ describe('operation journal', () => {
 });
 
 describe('Treasury integration (index.html)', () => {
-  it('menu order: Overview, Vault, Capital Hub, Liquidity ... and no new main tab', () => {
+  it('menu order: Overview, Vault, Liquidity ... and Capital Hub is now a first-level nav item', () => {
     const ids = [...html.matchAll(/id="trs-nav-([a-z-]+)"/g)].map((m) => m[1]);
-    expect(ids.slice(0, 4)).toEqual(['overview', 'vault', 'capital-hub', 'liquidity']);
-    expect(ids).toEqual(['overview', 'vault', 'capital-hub', 'liquidity', 'fast-bridge', 'rebalancing', 'analytics', 'settlements', 'mint', 'fee-revenue']);
-    expect(html).not.toContain('id="nav-capital-hub"');
+    expect(ids.slice(0, 4)).toEqual(['overview', 'vault', 'liquidity', 'fast-bridge']);
+    expect(ids).toEqual(['overview', 'vault', 'liquidity', 'fast-bridge', 'rebalancing', 'analytics', 'settlements', 'mint', 'fee-revenue']);
+    expect(html).toContain('id="nav-capital-hub"');
   });
-  it('has one section, the scripts, and the lazy show hook', () => {
+  it('has one section, the scripts, and the standalone show hook', () => {
     expect((html.match(/id="trs-capital-hub"/g) || []).length).toBe(1);
     ['capitalHub.js', 'capitalHubUI.js', 'capitalHubTabs.js', 'capitalHubManage.js'].forEach((f) => expect(html).toContain('<script src="/shared/' + f + '"></script>'));
-    expect(html).toContain("else if (name === 'capital-hub') { if (window.CapitalHubUI) window.CapitalHubUI.onShow(); }");
+    expect(html).toContain("else if (name === 'capital-hub') { if (typeof showPage === 'function') showPage('capital-hub'); }");
   });
   it('the deposit hook is observer-only and wrapped so it can never affect the deposit', () => {
     const i = html.indexOf('window.CapitalHub.noteDeposit');
