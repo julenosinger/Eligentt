@@ -272,11 +272,11 @@
   }
   UI.refresh = refresh;
 
-  function launch(kind, asset) {
+  function launch(kind, asset, net, amount) {
     var w = CH.wallet(); if (!w) { try { toast('Connect your wallet first', 'warning'); } catch (_) {} return; }
     asset = asset || 'USDC';
     if (kind === 'deposit') {
-      if (typeof ubGwDepOpen === 'function') ubGwDepOpen(asset); else try { toast('Gateway deposit is not available in this build', 'error'); } catch (_) {}
+      if (typeof ubGwDepOpen === 'function') ubGwDepOpen(asset, net, amount); else try { toast('Gateway deposit is not available in this build', 'error'); } catch (_) {}
       return;
     }
     if (kind === 'charge') {

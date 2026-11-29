@@ -322,6 +322,15 @@
       .then(function (r) { return r.json().catch(function () { return null; }); });
   }
 
+  // Non-financial RPC preflight (GATE F): verify the destination chain's RPC is
+  // reachable and on the right chain before the BurnIntent signature.
+  function rpcReady(chainId) {
+    if (chainId == null || typeof fetch !== 'function') return Promise.resolve({ ok: false, error: 'preflight_unavailable' });
+    return fetch('/api/gateway/rpc-ready?chainId=' + encodeURIComponent(chainId))
+      .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'preflight_invalid' }; }); })
+      .catch(function () { return { ok: false, error: 'preflight_unreachable' }; });
+  }
+
   // GATE E: build + sign a recovery-specific wallet-control challenge (personal_sign
   // over salt + nonce + timestamp). Returns { nonce, timestamp, signature } or null
   // if the wallet is unavailable or the user declines.
@@ -367,6 +376,10 @@
         return { status: 'error', error: (claim && claim.error) || 'mint_already_claimed' };
       }
       var claimToken = claim.claimToken || null;
+      // GATE C: `ok:true` without a real claim token is not an authorised claim — block.
+      if (!claimToken || typeof claimToken !== 'string') {
+        return { status: 'error', error: 'claim_token_missing' };
+      }
 
       return fn({ attestation: att, signature: sig, destChainId: chainId }).then(function (mr) {
         if (!mr || !mr.txHash) {
@@ -496,10 +509,15 @@
         return Promise.resolve();
       }
       var ctrl = new AbortController(); var t = setTimeout(function () { ctrl.abort(); }, 15000);
-      var q = 'salt=' + encodeURIComponent(op.salt) + '&depositor=' + encodeURIComponent(w) + '&recover=1' +
-        (op.transferId ? '&transferId=' + encodeURIComponent(op.transferId) : '') +
-        '&nonce=' + encodeURIComponent(auth.nonce) + '&timestamp=' + encodeURIComponent(auth.timestamp) + '&signature=' + encodeURIComponent(auth.signature);
-      return fetch('/api/gateway/transfer?' + q, { signal: ctrl.signal })
+      // GATE D: the recovery signature travels in the POST body, never a URL.
+      var recBody = { salt: op.salt, depositor: w, nonce: auth.nonce, timestamp: auth.timestamp, signature: auth.signature };
+      if (op.transferId) recBody.transferId = op.transferId;
+      return fetch('/api/gateway/transfer/recover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(recBody),
+        signal: ctrl.signal,
+      })
         .then(function (r) { clearTimeout(t); return r.ok ? r.json() : null; })
         .then(function (rec) {
           if (!rec) {
@@ -604,6 +622,6 @@
     ops: ops, record: record, noteDeposit: noteDeposit, on: on, emit: emit,
     opType: opType, isTransferLike: isTransferLike,
     reconcileDeposits: reconcileDeposits, reconcileTransfers: reconcileTransfers, installHooks: installHooks,
-    finishMint: finishMint, recoverMint: recoverMint, verifySettlement: verifySettlement
+    finishMint: finishMint, recoverMint: recoverMint, verifySettlement: verifySettlement, rpcReady: rpcReady
   };
 })();

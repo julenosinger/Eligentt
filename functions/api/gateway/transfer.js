@@ -1166,15 +1166,34 @@ async function verifyRecoveryAuth(salt, depositor, nonce, timestamp, signature, 
     return { ok: false, error: 'signature_mismatch' };
   }
 
-  // Single-use nonce (replay protection), best-effort on KV.
-  const kv = env && env.RATE_LIMIT_KV;
-  if (kv) {
+  // Single-use nonce (replay protection) — atomic via the GatewayOpLock DO (GATE B).
+  // The first /reserve of a nonce-derived salt wins; a second gets 409 (replay).
+  // Fail closed: if the DO (or the fallback KV) is unavailable, the auth is rejected.
+  const doBinding = env && env.GATEWAY_OP_LOCK;
+  if (doBinding) {
+    try {
+      const nonceSalt = '0x' + nonce.toLowerCase().padEnd(64, '0');
+      const res = await doBinding.get(doBinding.idFromName(nonceSalt)).fetch('https://internal/reserve', {
+        method: 'POST',
+        headers: doHeaders(env),
+        body: JSON.stringify({ salt: nonceSalt, depositor: String(depositor).toLowerCase() }),
+      });
+      if (res.status === 409) return { ok: false, error: 'nonce_reused' };
+      if (!res.ok) return { ok: false, error: 'nonce_persistence_failed' };
+    } catch (_) {
+      return { ok: false, error: 'nonce_persistence_unavailable' };
+    }
+  } else {
+    const kv = env && env.RATE_LIMIT_KV;
+    if (!kv) return { ok: false, error: 'nonce_persistence_unavailable' };
     try {
       const key = 'gw:rec:nonce:' + nonce.toLowerCase();
       const existing = await kv.get(key);
       if (existing !== null && existing !== undefined) return { ok: false, error: 'nonce_reused' };
       await kv.put(key, '1', { expirationTtl: 600 });
-    } catch (_) {}
+    } catch (_) {
+      return { ok: false, error: 'nonce_persistence_unavailable' };
+    }
   }
 
   return { ok: true };
@@ -1187,11 +1206,9 @@ export async function onRequestGet(ctx) {
   const origin = request.headers.get('Origin') || '';
   if (!isAllowedOrigin(origin, env, request.url)) return jsonResp({ error: 'forbidden' }, 403);
 
-  const url        = new URL(request.url);
-  const salt       = url.searchParams.get('salt');
-  const depositor  = url.searchParams.get('depositor');
-  const transferId = url.searchParams.get('transferId');
-  const recover    = url.searchParams.get('recover') === '1' || transferId != null;
+  const url       = new URL(request.url);
+  const salt      = url.searchParams.get('salt');
+  const depositor = url.searchParams.get('depositor');
 
   if (!salt || !/^0x[0-9a-fA-F]{64}$/.test(salt)) {
     return jsonResp({ error: 'salt_required' }, 400);
@@ -1206,137 +1223,150 @@ export async function onRequestGet(ctx) {
   if (!record)                                             return jsonResp({ error: 'not_found', salt }, 404);
   if (normAddr(record.depositor) !== normAddr(depositor))  return jsonResp({ error: 'not_found', salt }, 404);
 
-  // ── Recovery (Phase 1.0.1D.2.6 / 1.0.1D.3) ─────────────────────────────────
-  // Return the attestation + operator signature needed to complete a pending mint,
-  // WITHOUT re-signing or re-submitting the BurnIntent.
-  //
-  // Integrity rules (GATE C):
-  //   • transferId is NOT trusted from the client. The per-salt record's transferId
-  //     (persisted at accept time) is authoritative; a client-supplied transferId
-  //     that contradicts it is rejected (409, never used to look up another transfer).
-  //   • Reconcile-first: the on-chain truth is fetched from Circle
-  //     GET /v1/transfer/{id}. If already confirmed/finalized the endpoint reports
-  //     `minted:true` (reconcile, do NOT mint again); if failed/expired it reports
-  //     the terminal state (no mint is possible).
-  //   • Depositor isolation is enforced against the per-salt record.
-  if (recover) {
-    // GATE E: prove wallet control with a recovery-specific personal_sign challenge
-    // before returning any attestation. The salt alone is not an authentication credential.
-    const auth = await verifyRecoveryAuth(
-      salt,
-      depositor,
-      url.searchParams.get('nonce'),
-      url.searchParams.get('timestamp'),
-      url.searchParams.get('signature'),
-      env,
-    );
-    if (!auth.ok) {
-      return jsonResp({ error: auth.error, requiresAuth: true, detail: 'A wallet-control signature over the recovery challenge is required.' }, 401);
-    }
+  // Status query only — recovery is POST /api/gateway/transfer/recover (GATE D: the
+  // recovery signature never travels in a URL).
+  return jsonResp({ salt, ...record });
+}
 
-    // GATE F: never fall back to a stored attestation. The Circle query is the ONLY
-    // authoritative source for recovery; att/sig are sourced exclusively from Circle.
-    let att = null;
-    let sig = null;
-    let exp = record.expirationBlock || null;
+// ── Recovery (Phase 1.0.1D.2.6 / 1.0.1D.3) ─────────────────────────────────
+// Shared recovery routine used by POST /api/gateway/transfer/recover. Returns the
+// attestation + operator signature needed to complete a pending mint, WITHOUT
+// re-signing or re-submitting the BurnIntent.
+//
+// Integrity rules:
+//   • wallet-control proof (personal_sign challenge) is required before any attestation;
+//   • transferId is NOT trusted from the client (the per-salt record's transferId is
+//     authoritative; a contradicting client value is rejected);
+//   • reconcile-first: the on-chain truth is fetched from Circle; already finalized →
+//     `minted:true`; failed/expired → terminal;
+//   • the attestation comes exclusively from Circle (never the stored record).
+async function recoverOperation(env, { salt, depositor, transferId, nonce, timestamp, signature }) {
+  const record = await tryRead(salt, env);
+  if (!record)                                             return jsonResp({ error: 'not_found', salt }, 404);
+  if (normAddr(record.depositor) !== normAddr(depositor))  return jsonResp({ error: 'not_found', salt }, 404);
 
-    // transferId binding (the record wins; a contradicting client value is rejected).
-    const clientTid = (transferId && /^[0-9a-fA-F-]{8,64}$/.test(transferId)) ? transferId : null;
-    let tid = record.transferId || null;
-    if (tid && clientTid && String(tid).toLowerCase() !== String(clientTid).toLowerCase()) {
-      return jsonResp({ error: 'transfer_id_mismatch', salt, transferId: tid }, 409);
-    }
-    let tidBound = !!record.transferId;                       // bound at accept time (authoritative)
-    if (!tid && clientTid) { tid = clientTid; }               // pre-fix: pending salt proof below
-
-    // Reconcile-first: the Circle query is mandatory. Without a transferId (or a failed
-    // Circle query) there is no authoritative state to reconcile against → fail closed.
-    if (!tid) {
-      return jsonResp({ error: 'reconciliation_unavailable', salt, requiresReview: true, detail: 'No transfer id is available to verify the on-chain state. The operation stays Requires Review — nothing was re-signed or re-submitted.' }, 502);
-    }
-
-    let circle = null;
-    {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 15000);
-      try {
-        const r = await fetch(GATEWAY_API + '/v1/transfer/' + encodeURIComponent(tid), {
-          headers: { 'Content-Type': 'application/json' },
-          signal: ctrl.signal,
-        });
-        if (r.ok) circle = await r.json();
-      } catch(_) {}
-      clearTimeout(timer);
-    }
-    if (!circle) {
-      return jsonResp({ error: 'reconciliation_unavailable', salt, transferId: tid, requiresReview: true, detail: 'Could not verify the transfer state with Circle. The operation stays Requires Review — nothing was re-signed or re-submitted.' }, 502);
-    }
-
-    const cStatus = circle ? (circle.status || null) : null;
-    const cTxHash = circle ? (circle.transactionHash || null) : null;
-    const cAttestation = circle ? (circle.attestation || null) : null;
-
-    // GATE B: a client-supplied transferId is never sufficient evidence on its own.
-    // For a pre-fix record (no persisted transferId), prove the Circle attestation's
-    // salt matches this operation's salt before trusting ANY Circle-derived state.
-    if (!tidBound && tid) {
-      const cPayload = cAttestation ? (cAttestation.payload || cAttestation.attestationPayload || null) : null;
-      const cSalt = cPayload ? extractSaltFromAttestation(cPayload) : null;
-      if (!cSalt || cSalt.toLowerCase() !== String(record.salt || '').toLowerCase()) {
-        return jsonResp({
-          error: 'transfer_id_unverifiable',
-          salt,
-          transferId: tid,
-          requiresReview: true,
-          detail: 'The provided transfer id could not be proven to belong to this operation. The operation stays Requires Review — nothing was re-signed or re-submitted.',
-        }, 409);
-      }
-      tidBound = true;
-    }
-
-    // Already minted on-chain → reconcile, never re-mint.
-    if (cStatus === 'confirmed' || cStatus === 'finalized') {
-      return jsonResp({ salt, transferId: tid, status: 'confirmed', circleStatus: cStatus, transactionHash: cTxHash || null, minted: true, bound: tidBound });
-    }
-    // Terminal failure/expiry → no mint is possible.
-    if (cStatus === 'failed' || cStatus === 'expired') {
-      return jsonResp({ salt, transferId: tid, status: cStatus, circleStatus: cStatus, transactionHash: cTxHash || null, minted: false, bound: tidBound });
-    }
-
-    // The attestation comes exclusively from Circle (GATE F) — never the stored record.
-    if (cAttestation) {
-      if (cAttestation.payload || cAttestation.attestationPayload) {
-        att = cAttestation.payload || cAttestation.attestationPayload || null;
-        sig = cAttestation.signature || cAttestation.attestationSignature || null;
-      }
-      if (cAttestation.expirationBlock != null) exp = String(cAttestation.expirationBlock);
-    }
-
-    if (!att || !sig) {
-      return jsonResp({
-        error: 'attestation_not_available',
-        salt,
-        transferId: tid,
-        circleStatus: cStatus,
-        detail: 'No recoverable attestation (it may still be finalizing, or it has expired). Nothing was re-signed or re-submitted.',
-      }, 404);
-    }
-
-    return jsonResp({
-      salt,
-      transferId: tid,
-      attestation: att,
-      signature: sig,
-      dstDomain: record.dstDomain || (circle ? (circle.destinationDomain != null ? circle.destinationDomain : null) : null) || null,
-      status: record.status,
-      circleStatus: cStatus,
-      expirationBlock: exp,
-      transactionHash: cTxHash || null,
-      bound: tidBound,
-    });
+  // GATE E: prove wallet control with a recovery-specific personal_sign challenge.
+  const auth = await verifyRecoveryAuth(salt, depositor, nonce, timestamp, signature, env);
+  if (!auth.ok) {
+    return jsonResp({ error: auth.error, requiresAuth: true, detail: 'A wallet-control signature over the recovery challenge is required.' }, 401);
   }
 
-  return jsonResp({ salt, ...record });
+  // GATE F: never fall back to a stored attestation. The Circle query is the ONLY
+  // authoritative source for recovery; att/sig are sourced exclusively from Circle.
+  let att = null;
+  let sig = null;
+  let exp = record.expirationBlock || null;
+
+  // transferId binding (the record wins; a contradicting client value is rejected).
+  const clientTid = (transferId && /^[0-9a-fA-F-]{8,64}$/.test(transferId)) ? transferId : null;
+  let tid = record.transferId || null;
+  if (tid && clientTid && String(tid).toLowerCase() !== String(clientTid).toLowerCase()) {
+    return jsonResp({ error: 'transfer_id_mismatch', salt, transferId: tid }, 409);
+  }
+  let tidBound = !!record.transferId;                       // bound at accept time (authoritative)
+  if (!tid && clientTid) { tid = clientTid; }               // pre-fix: pending salt proof below
+
+  // Reconcile-first: the Circle query is mandatory.
+  if (!tid) {
+    return jsonResp({ error: 'reconciliation_unavailable', salt, requiresReview: true, detail: 'No transfer id is available to verify the on-chain state. The operation stays Requires Review — nothing was re-signed or re-submitted.' }, 502);
+  }
+
+  let circle = null;
+  {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const r = await fetch(GATEWAY_API + '/v1/transfer/' + encodeURIComponent(tid), {
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
+      });
+      if (r.ok) circle = await r.json();
+    } catch(_) {}
+    clearTimeout(timer);
+  }
+  if (!circle) {
+    return jsonResp({ error: 'reconciliation_unavailable', salt, transferId: tid, requiresReview: true, detail: 'Could not verify the transfer state with Circle. The operation stays Requires Review — nothing was re-signed or re-submitted.' }, 502);
+  }
+
+  const cStatus = circle.status || null;
+  const cTxHash = circle.transactionHash || null;
+  const cAttestation = circle.attestation || null;
+
+  // GATE B: a client-supplied transferId is never sufficient evidence on its own.
+  if (!tidBound && tid) {
+    const cPayload = cAttestation ? (cAttestation.payload || cAttestation.attestationPayload || null) : null;
+    const cSalt = cPayload ? extractSaltFromAttestation(cPayload) : null;
+    if (!cSalt || cSalt.toLowerCase() !== String(record.salt || '').toLowerCase()) {
+      return jsonResp({
+        error: 'transfer_id_unverifiable',
+        salt,
+        transferId: tid,
+        requiresReview: true,
+        detail: 'The provided transfer id could not be proven to belong to this operation. The operation stays Requires Review — nothing was re-signed or re-submitted.',
+      }, 409);
+    }
+    tidBound = true;
+  }
+
+  // Already minted on-chain → reconcile, never re-mint.
+  if (cStatus === 'confirmed' || cStatus === 'finalized') {
+    return jsonResp({ salt, transferId: tid, status: 'confirmed', circleStatus: cStatus, transactionHash: cTxHash || null, minted: true, bound: tidBound });
+  }
+  // Terminal failure/expiry → no mint is possible.
+  if (cStatus === 'failed' || cStatus === 'expired') {
+    return jsonResp({ salt, transferId: tid, status: cStatus, circleStatus: cStatus, transactionHash: cTxHash || null, minted: false, bound: tidBound });
+  }
+
+  // The attestation comes exclusively from Circle (GATE F) — never the stored record.
+  if (cAttestation) {
+    if (cAttestation.payload || cAttestation.attestationPayload) {
+      att = cAttestation.payload || cAttestation.attestationPayload || null;
+      sig = cAttestation.signature || cAttestation.attestationSignature || null;
+    }
+    if (cAttestation.expirationBlock != null) exp = String(cAttestation.expirationBlock);
+  }
+
+  if (!att || !sig) {
+    return jsonResp({
+      error: 'attestation_not_available',
+      salt,
+      transferId: tid,
+      circleStatus: cStatus,
+      detail: 'No recoverable attestation (it may still be finalizing, or it has expired). Nothing was re-signed or re-submitted.',
+    }, 404);
+  }
+
+  return jsonResp({
+    salt,
+    transferId: tid,
+    attestation: att,
+    signature: sig,
+    dstDomain: record.dstDomain || (circle.destinationDomain != null ? circle.destinationDomain : null) || null,
+    status: record.status,
+    circleStatus: cStatus,
+    expirationBlock: exp,
+    transactionHash: cTxHash || null,
+    bound: tidBound,
+  });
+}
+
+// ── POST /api/gateway/transfer/recover ────────────────────────────────────────
+// Recovery (GATE D): the recovery signature travels in the POST body, never a URL.
+export async function onRequestPostRecover(ctx) {
+  const { request, env } = ctx;
+
+  const origin = request.headers.get('Origin') || '';
+  if (!isAllowedOrigin(origin, env, request.url)) return jsonResp({ error: 'forbidden' }, 403);
+
+  const rawBody = await request.text().catch(() => '{}');
+  let body;
+  try { body = JSON.parse(rawBody); } catch(_) { return jsonResp({ error: 'invalid_json' }, 400); }
+
+  const { salt, depositor, transferId, nonce, timestamp, signature } = body || {};
+  if (!salt || !/^0x[0-9a-fA-F]{64}$/.test(salt)) return jsonResp({ error: 'salt_required' }, 400);
+  if (!depositor || !/^0x[0-9a-fA-F]{40}$/.test(depositor)) return jsonResp({ error: 'depositor_required' }, 400);
+
+  return recoverOperation(env, { salt, depositor, transferId, nonce, timestamp, signature });
 }
 
 // ── PATCH /api/gateway/transfer?salt=...&depositor=... ────────────────────────

@@ -41,10 +41,10 @@ describe('Capital Hub — native execution wiring (Phase 1.0.1D.2)', () => {
     expect(manage).toContain("res.status === 'ambiguous'");
   });
 
-  it('native quick-actions (send/crosschain/withdraw) use data-ch-exec; deposit stays a launcher', () => {
-    expect(manage).toContain("var native = (k === 'send' || k === 'crosschain' || k === 'withdraw')");
+  it('native quick-actions (deposit/send/crosschain/withdraw) use data-ch-exec', () => {
+    expect(manage).toContain("var native = (k === 'deposit' || k === 'send' || k === 'crosschain' || k === 'withdraw')");
     expect(manage).toContain('data-ch-exec="\' + k + \'"');
-    expect(manage).toContain('data-ch-qa-open="\' + k + \'"'); // deposit/charge launcher preserved
+    expect(manage).toContain('data-ch-qa-open="\' + k + \'"'); // charge launcher preserved
   });
 
   it('the delegated listener dispatches data-ch-exec to UI.qaExec', () => {
@@ -52,10 +52,23 @@ describe('Capital Hub — native execution wiring (Phase 1.0.1D.2)', () => {
     expect(ui).toContain("else if (t.hasAttribute('data-ch-exec') && UI.qaExec) UI.qaExec(t.getAttribute('data-ch-exec'))");
   });
 
-  it('Deposit is preserved (still opens the existing deposit window, not native execution)', () => {
-    expect(manage).toContain("k === 'deposit' ? 'deposit'");
-    // Deposit is NOT in the native set.
-    expect(manage).toContain("var native = (k === 'send' || k === 'crosschain' || k === 'withdraw')");
+  it('Deposit executes natively via the existing engine (no redirect out of Manage Funds)', () => {
+    expect(manage).toContain("if (k === 'deposit')");
+    expect(manage).toContain("UI.launch('deposit', f.asset, pickNet(f, f.asset), f.amount)");
+  });
+
+  it('Deposit readiness requires wallet + valid amount + source-network wallet balance', () => {
+    expect(manage).toContain("k !== 'deposit'");
+    expect(manage).toContain("if (k === 'deposit')");
+    expect(manage).toContain('var wb = walletBal(asset, pickNet(f, asset));');
+    expect(manage).toContain('if (wb == null) return false;');
+  });
+
+  it('the deposit engine accepts an explicit chainId + amount (pre-filled review)', () => {
+    const fn = fnOf(html, 'function ubGwDepOpen(');
+    expect(fn).toContain('function ubGwDepOpen(token, chainId, amount)');
+    expect(fn).toContain('cSel.value = String(chainId)');
+    expect(fn).toContain('amtEl.value = String(amount)');
   });
 
   it('withdraw executes a Gateway transfer to the connected wallet (never reported as trustless)', () => {
@@ -91,9 +104,10 @@ describe('Capital Hub — mint completion + recovery (Phase 1.0.1D.2.6)', () => 
     expect(hub).toContain('finishMint: finishMint, recoverMint: recoverMint');
   });
 
-  it('recovers a pending mint without re-signing or re-submitting (salt + recover=1)', () => {
-    expect(hub).toContain('&recover=1');
-    expect(hub).toContain("'salt=' + encodeURIComponent(op.salt)");
+  it('recovers a pending mint without re-signing or re-submitting (POST body, no signature in URL)', () => {
+    expect(hub).toContain('/api/gateway/transfer/recover');
+    expect(hub).toContain("method: 'POST'");
+    expect(hub).toContain('JSON.stringify(recBody)');
     expect(hub).toContain('No valid attestation is available yet');
   });
 
@@ -210,5 +224,17 @@ describe('Capital Hub — settlement hardening (Phase 1.0.1D.3.2)', () => {
     expect(hub).toContain("method: 'personal_sign'");
     expect(hub).toContain('Elligentt Gateway Recovery');
     expect(hub).toContain('Recovery requires a wallet signature');
+  });
+
+  it('a claim with ok:true but no token is rejected (GATE C)', () => {
+    expect(hub).toContain('claim_token_missing');
+    expect(hub).toContain('if (!claimToken || typeof claimToken !== \'string\')');
+  });
+
+  it('a non-financial RPC preflight gates the transfer before signing (GATE F)', () => {
+    expect(hub).toContain('function rpcReady(');
+    expect(hub).toContain('/api/gateway/rpc-ready?chainId=');
+    expect(manage).toContain('Destination network is not ready for server-side confirmation');
+    expect(manage).toContain('await CH.rpcReady(destChainId)');
   });
 });

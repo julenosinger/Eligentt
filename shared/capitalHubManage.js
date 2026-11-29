@@ -122,13 +122,22 @@
     return (f.to === null || String(f.to).trim() === '') ? w : String(f.to).trim();
   }
   function isReady(k, g) {
-    if (k !== 'send' && k !== 'crosschain' && k !== 'withdraw') return false;
+    if (k !== 'send' && k !== 'crosschain' && k !== 'withdraw' && k !== 'deposit') return false;
     if (!CH.wallet()) return false;
     var f = M.f[k], asset = f.asset, dec = CH.DEC[asset] || 6;
     if (!f.amount) return false;
     var a = CH.toAtomic(f.amount, dec);
     if (a == null || a === 0n) return false;
     if (k === 'send' || k === 'crosschain') { var r = recipientOf(k); if (!isAddr(r)) return false; }
+    if (k === 'deposit') {
+      // Deposit spends the connected wallet balance on the selected source network
+      // (never the Gateway balance). The wallet must be on that network to proceed.
+      var wb = walletBal(asset, pickNet(f, asset));
+      if (wb == null) return false;
+      var wbA = CH.toAtomic(floorStr(wb, dec), dec);
+      if (wbA == null || a > wbA) return false;
+      return true;
+    }
     var av = gwAvail(g, asset);
     if (av != null && a > av) return false;
     return true;
@@ -147,15 +156,32 @@
   // Idempotent op id (matches the installHooks recorder so the two merge, never duplicate).
   function gwOpId(res) { return 'gw:' + (res && (res.salt || res.transferId) ? (res.salt || res.transferId) : ('t' + Date.now())); }
 
-  // Execute a native Gateway transfer (send / cross-chain / withdraw) inside the
-  // Capital Hub, reusing the existing saExecGateway engine with explicit parameters.
+  // Execute a native Gateway operation (deposit / send / cross-chain / withdraw)
+  // inside the Capital Hub. Deposit reuses the existing Gateway deposit engine (modal);
+  // send / cross-chain / withdraw reuse the existing saExecGateway engine.
   UI.qaExec = async function (k) {
     var f = M.f[k]; if (!f) return;
     var g = CH.gateway();
     if (!isReady(k, g)) return;
+    if (k === 'deposit') {
+      // Native deposit: open the existing Gateway deposit engine pre-filled with the
+      // selected asset + source network + amount. No redirect out of Manage Funds.
+      try { if (typeof UI.launch === 'function') UI.launch('deposit', f.asset, pickNet(f, f.asset), f.amount); } catch (_) {}
+      return;
+    }
     var w = CH.wallet(), asset = f.asset;
     var recipient = recipientOf(k);
     var srcChainId = activeId(), destChainId = f.net;
+
+    // GATE F: non-financial RPC preflight — verify the destination chain's RPC and
+    // server-side confirmation capability BEFORE the BurnIntent signature.
+    if (typeof CH.rpcReady === 'function') {
+      var pf = await CH.rpcReady(destChainId);
+      if (pf && pf.ok !== true) {
+        showExecState(k, 'err', 'Destination network is not ready for server-side confirmation (' + (pf.error || 'unavailable') + '). Try another network or retry shortly.');
+        return;
+      }
+    }
 
     var btn = document.querySelector('[data-ch-exec="' + k + '"]');
     if (btn) { btn.disabled = true; var _c = btn.innerHTML; btn.innerHTML = '<i class="ti ti-loader-2" style="animation:spin 1s linear infinite"></i> Processing…'; }
@@ -259,7 +285,7 @@
         else out += fld('Recipient address', '<input class="ch-in ch-in-b" id="ch-qf-' + k + '-to" autocomplete="off" spellcheck="false" placeholder="0x…" value="' + esc(f.to === null ? (w || '') : f.to) + '" aria-label="Recipient address">', 'full');
       }
     }
-    var native = (k === 'send' || k === 'crosschain' || k === 'withdraw');
+    var native = (k === 'deposit' || k === 'send' || k === 'crosschain' || k === 'withdraw');
     var ready = native && isReady(k, g);
     out += '</div><div class="ch-hint" id="ch-qf-hint" aria-live="polite">' + hint(k, g) + '</div>';
     if (native) {

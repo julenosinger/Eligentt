@@ -34,7 +34,7 @@ const {
 
 const { GatewayExecutionCoordinator } = await import('../functions/api/gateway/gateway-execution-coordinator.do.js');
 const transfer = await import('../functions/api/gateway/transfer.js');
-const { onRequestPost, onRequestGet } = transfer;
+const { onRequestPost, onRequestGet, onRequestPostRecover } = transfer;
 const { onRequestPost: onRequestPostIntent } = await import('../functions/api/gateway/intent.js');
 const { onRequestGet: onRequestGetHealth } = await import('../functions/api/gateway/health.js');
 
@@ -63,13 +63,20 @@ const RECOVERY_ADDR   = RECOVERY_WALLET.address.toLowerCase();
 function makeRecoveryItem(salt, idempotencyKey = null) {
   return makeTransferItem(makeBurnIntent({ spec: { salt, sourceSigner: pad32(RECOVERY_ADDR), sourceDepositor: pad32(RECOVERY_ADDR) } }), idempotencyKey);
 }
-// Sign the recovery challenge and return the `&nonce=…&timestamp=…&signature=…` suffix.
-function recoveryAuthSuffix(salt) {
-  const nonce = 'aabbccdd11223344';
+// Build a recovery POST request whose body carries a genuine signed challenge.
+let _nonceSeq = 0;
+function makeRecoverRequest(salt, depositor, transferId) {
+  const nonce = (_nonceSeq++).toString(16).padStart(8, '0') + Date.now().toString(16).slice(-8);
   const timestamp = String(Date.now());
   const message = 'Elligentt Gateway Recovery\nsalt:' + salt + '\nnonce:' + nonce + '\ntimestamp:' + timestamp;
   const signature = RECOVERY_WALLET.signMessageSync(message);
-  return '&nonce=' + nonce + '&timestamp=' + timestamp + '&signature=' + signature;
+  const body = { salt, depositor, nonce, timestamp, signature };
+  if (transferId) body.transferId = transferId;
+  return new Request('https://elligentttest.pages.dev/api/gateway/transfer/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Origin': 'https://elligentttest.pages.dev' },
+    body: JSON.stringify(body),
+  });
 }
 
 function makeBurnIntent(over = {}) {
@@ -204,7 +211,7 @@ function makePostRequest(items) {
 }
 
 function makeEnv(coordinator, enabled) {
-  const env = { GATEWAY_OPS_KV: makeKV(), DO_INTERNAL_SECRET: SECRET };
+  const env = { GATEWAY_OPS_KV: makeKV(), RATE_LIMIT_KV: makeKV(), DO_INTERNAL_SECRET: SECRET };
   if (coordinator) env.GATEWAY_EXECUTION_COORDINATOR = coordinator;
   if (enabled) env.GATEWAY_EXECUTION_COORDINATOR_ENABLED = 'true';
   return env;
@@ -931,12 +938,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
       }
       return new Response('{}', { status: 404 });
     };
-    const get = await onRequestGet({
-      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=' + RECOVERY_ADDR + '&recover=1' + recoveryAuthSuffix(salt), {
-        headers: { 'Origin': 'https://elligentttest.pages.dev' },
-      }),
-      env,
-    });
+    const get = await onRequestPostRecover({ request: makeRecoverRequest(salt, RECOVERY_ADDR), env });
     expect(get.status).toBe(200);
     const body = await get.json();
     expect(body.attestation).toBe('0xdeadbeef');
@@ -956,12 +958,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
 
     // Circle is unreachable during recovery → fail closed, never return the stored attestation.
     globalThis.fetch = async () => { throw new Error('circle unreachable'); };
-    const get = await onRequestGet({
-      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=' + RECOVERY_ADDR + '&recover=1' + recoveryAuthSuffix(salt), {
-        headers: { 'Origin': 'https://elligentttest.pages.dev' },
-      }),
-      env,
-    });
+    const get = await onRequestPostRecover({ request: makeRecoverRequest(salt, RECOVERY_ADDR), env });
     expect(get.status).toBe(502);
     const body = await get.json();
     expect(body.error).toBe('reconciliation_unavailable');
@@ -987,12 +984,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
       }
       return new Response('{}', { status: 404 });
     };
-    const get = await onRequestGet({
-      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=' + RECOVERY_ADDR + '&recover=1' + recoveryAuthSuffix(salt) + '&transferId=' + TID, {
-        headers: { 'Origin': 'https://elligentttest.pages.dev' },
-      }),
-      env,
-    });
+    const get = await onRequestPostRecover({ request: makeRecoverRequest(salt, RECOVERY_ADDR, TID), env });
     expect(get.status).toBe(200);
     const body = await get.json();
     expect(body.attestation).toBe(payload);
@@ -1006,12 +998,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
     globalThis.fetch = async () => new Response(JSON.stringify([{ burnIntent: { spec: { salt } }, attestation: { payload: '0xab', signature: '0xcd' } }]), { status: 200 });
     await onRequestPost({ request: makePostRequest([makeRecoveryItem(salt)]), env });
 
-    const get = await onRequestGet({
-      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=0x9999999999999999999999999999999999999999&recover=1', {
-        headers: { 'Origin': 'https://elligentttest.pages.dev' },
-      }),
-      env,
-    });
+    const get = await onRequestPostRecover({ request: makeRecoverRequest(salt, '0x9999999999999999999999999999999999999999'), env });
     expect(get.status).toBe(404);
   });
 
@@ -1025,9 +1012,11 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
     await onRequestPost({ request: makePostRequest([makeRecoveryItem(salt)]), env });
 
     // No nonce/timestamp/signature → 401 (recovery requires wallet-control proof).
-    const get = await onRequestGet({
-      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=' + RECOVERY_ADDR + '&recover=1', {
-        headers: { 'Origin': 'https://elligentttest.pages.dev' },
+    const get = await onRequestPostRecover({
+      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer/recover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Origin': 'https://elligentttest.pages.dev' },
+        body: JSON.stringify({ salt, depositor: RECOVERY_ADDR }),
       }),
       env,
     });
@@ -1044,12 +1033,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
     ]), { status: 200 });
     await onRequestPost({ request: makePostRequest([makeRecoveryItem(salt)]), env });
 
-    const get = await onRequestGet({
-      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=' + RECOVERY_ADDR + '&recover=1' + recoveryAuthSuffix(salt) + '&transferId=22222222-2222-2222-2222-222222222222', {
-        headers: { 'Origin': 'https://elligentttest.pages.dev' },
-      }),
-      env,
-    });
+    const get = await onRequestPostRecover({ request: makeRecoverRequest(salt, RECOVERY_ADDR, '22222222-2222-2222-2222-222222222222'), env });
     expect(get.status).toBe(409);
     expect((await get.json()).error).toBe('transfer_id_mismatch');
   });
@@ -1069,12 +1053,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
       }
       return new Response('{}', { status: 404 });
     };
-    const get = await onRequestGet({
-      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=' + RECOVERY_ADDR + '&recover=1' + recoveryAuthSuffix(salt), {
-        headers: { 'Origin': 'https://elligentttest.pages.dev' },
-      }),
-      env,
-    });
+    const get = await onRequestPostRecover({ request: makeRecoverRequest(salt, RECOVERY_ADDR), env });
     expect(get.status).toBe(200);
     const body = await get.json();
     expect(body.minted).toBe(true);
@@ -1096,12 +1075,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
       if (String(url).includes('/v1/transfer/' + TID)) return new Response(JSON.stringify({ status: 'expired' }), { status: 200 });
       return new Response('{}', { status: 404 });
     };
-    const get = await onRequestGet({
-      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=' + RECOVERY_ADDR + '&recover=1' + recoveryAuthSuffix(salt), {
-        headers: { 'Origin': 'https://elligentttest.pages.dev' },
-      }),
-      env,
-    });
+    const get = await onRequestPostRecover({ request: makeRecoverRequest(salt, RECOVERY_ADDR), env });
     expect(get.status).toBe(200);
     const body = await get.json();
     expect(body.status).toBe('expired');
@@ -1123,12 +1097,7 @@ describe('transfer.js — flag-gated coordinator integration (real handler)', ()
       }
       return new Response('{}', { status: 404 });
     };
-    const get = await onRequestGet({
-      request: new Request('https://elligentttest.pages.dev/api/gateway/transfer?salt=' + salt + '&depositor=' + RECOVERY_ADDR + '&recover=1' + recoveryAuthSuffix(salt) + '&transferId=' + TID, {
-        headers: { 'Origin': 'https://elligentttest.pages.dev' },
-      }),
-      env,
-    });
+    const get = await onRequestPostRecover({ request: makeRecoverRequest(salt, RECOVERY_ADDR, TID), env });
     expect(get.status).toBe(409);
     const body = await get.json();
     expect(body.error).toBe('transfer_id_unverifiable');

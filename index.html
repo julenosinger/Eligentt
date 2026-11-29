@@ -54342,7 +54342,7 @@ var _GW_WALLET_ABI = [
   'function deposit(address token, uint256 value)',
 ];
 
-function ubGwDepOpen(token) {
+function ubGwDepOpen(token, chainId, amount) {
   var overlay = document.getElementById('ub-gw-dep-overlay');
   if (!overlay) return;
 
@@ -54355,6 +54355,19 @@ function ubGwDepOpen(token) {
   if (sel) sel.value = _ubGwDep.token;
 
   ubGwDepOnTokenChange();
+
+  // Pre-select the source chain (Manage Funds native deposit passes it explicitly).
+  if (chainId != null) {
+    var cSel = document.getElementById('ub-gw-dep-chain');
+    if (cSel) { cSel.value = String(chainId); ubGwDepOnChainChange(); }
+  }
+
+  // Pre-fill the amount (Manage Funds native deposit passes it explicitly).
+  if (amount != null && String(amount) !== '') {
+    var amtEl = document.getElementById('ub-gw-dep-amt');
+    if (amtEl) { amtEl.value = String(amount); ubGwDepOnAmtChange(); }
+  }
+
   overlay.classList.add('open');
   document.body.style.overflow = 'hidden';
 }
