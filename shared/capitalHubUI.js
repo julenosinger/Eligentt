@@ -9,7 +9,7 @@
   var CH = window.CapitalHub;
   if (!CH) return;
 
-  var S = { tab: 'overview', asset: 'USDC', flow: 7, shown: false, tx: { q: '', net: '', asset: '', op: '', status: '', period: '', page: 1, open: null } };
+  var S = { tab: 'overview', asset: 'USDC', flow: 7, shown: false, tx: { q: '', net: '', asset: '', op: '', status: '', period: '', page: 1, open: null }, rec: { filter: 'all' } };
   var UI = { S: S, tabs: {}, esc: esc, short: short, css: '' };
   var PALETTE = ['#4f8ef7', '#a78bfa', '#2563eb', '#2dd4bf', '#f43f5e', '#f59e0b', '#22c55e', '#38bdf8', '#e879f9', '#94a3b8', '#fb7185', '#34d399'];
 
@@ -97,6 +97,7 @@
   // ── Overview ────────────────────────────────────────────────────────────────
   function sum(list, sym, fn) { var t = 0n; list.forEach(function (o) { if (o.asset === sym) { var a = CH.toAtomic(o.amount, CH.DEC[sym]); if (a != null && fn(o)) t += a; } }); return t; }
   function pendingOps() { return CH.ops().filter(function (o) { return o.status === 'Pending' || o.status === 'Processing' || o.status === 'Requires Review'; }); }
+  function findOp(id) { return CH.ops().filter(function (o) { return String(o.id) === String(id); })[0]; }
   UI.pendingOps = pendingOps;
 
   function cards(g) {
@@ -210,32 +211,90 @@
       '<div class="ch-flow-t"><span><i class="ch-dot" style="background:#2dd4bf"></i>Inflow <b>' + esc(CH.fmt(d.tin, dec, 6)) + '</b></span><span><i class="ch-dot" style="background:#a78bfa"></i>Outflow <b>' + esc(CH.fmt(d.tout, dec, 6)) + '</b></span></div></div>';
   }
 
+  function recType(o) { return (typeof CH.opType === 'function') ? CH.opType(o) : (o.type || ''); }
+  function recDir(t) { return t === 'Deposit' || t === 'Charge' ? 'in' : (t === 'Withdraw' || t === 'Send' || t === 'Cross-chain' ? 'out' : 'neutral'); }
+  function recIcon(t) { var m = { 'Deposit': 'download', 'Send': 'send', 'Cross-chain': 'arrows-left-right', 'Withdraw': 'upload', 'Charge': 'receipt' }; return m[t] || 'arrows-exchange'; }
+  function recRow(o) {
+    var t = recType(o), amt = CH.toAtomic(o.amount, CH.DEC[o.asset]), dir = recDir(t);
+    var amtTxt = amt == null ? '—' : (dir === 'in' ? '+' : '−') + (o.asset === 'USDC' ? '$' + CH.fmtMin2(amt, 6) : CH.fmt(amt, CH.DEC[o.asset], 8));
+    var route = [o.srcName, o.dstName].filter(function (x) { return x; }).join(' → ') || '—';
+    return '<button type="button" class="chp-op" data-ch-rec="' + esc(o.id) + '" aria-expanded="false">' +
+      '<span class="chp-op-ic chp-' + dir + '"><i class="ti ti-' + recIcon(t) + '"></i></span>' +
+      '<span class="chp-op-main"><b>' + esc(t) + '</b><small>' + esc(route) + '</small></span>' +
+      '<span class="chp-op-amt chp-' + dir + '">' + esc(amtTxt) + '<small>' + esc(o.asset) + '</small></span>' +
+      '<span class="chp-op-meta">' + statusPill(o.status) + '<small>' + esc(dt(o.ts)) + '</small></span>' +
+      '<i class="ti ti-chevron-down chp-op-chev"></i>' +
+      '</button><div class="chp-op-det" hidden></div>';
+  }
+  function recDetail(o) {
+    var amt = CH.toAtomic(o.amount, CH.DEC[o.asset]);
+    var rows = [
+      ['Amount', amt == null ? '—' : (o.asset === 'USDC' ? '$' + CH.fmtMin2(amt, 6) : CH.fmt(amt, CH.DEC[o.asset], 8)) + ' ' + esc(o.asset)],
+      ['Source', esc(o.srcName || '—')],
+      ['Destination', esc(o.dstName || '—')],
+      ['Status', statusPill(o.status)],
+      ['Transfer ID', o.transferId ? '<span class="ch-mono">' + esc(o.transferId) + '</span>' : '—'],
+      ['Tx Hash', hashCell(o)]
+    ];
+    return rows.map(function (r) { return '<div class="chp-det-row"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>'; }).join('') + '<div class="chp-det-act">' + recoverBtn(o) + verifyBtn(o) + '</div>';
+  }
   function recentOps() {
-    var list = CH.ops().slice().sort(function (a, b) { return b.ts - a.ts; }).slice(0, 5);
-    var head = '<div class="ch-panel-h"><div class="ch-panel-t">Recent Operations</div><button class="ch-link" data-ch-tab="transactions">View all</button></div>';
-    if (!list.length) return '<div class="ch-panel">' + head + '<div class="ch-empty"><i class="ti ti-receipt-off"></i><span>No Gateway operations recorded for this wallet yet.</span></div></div>';
-    return '<div class="ch-panel">' + head + '<div class="ch-scroll"><table class="ch-table">' + OPS_HEAD + '<tbody>' + list.map(opRow).join('') + '</tbody></table></div></div>';
+    var all = CH.ops().slice().sort(function (a, b) { return b.ts - a.ts; });
+    var f = S.rec.filter;
+    var list = f === 'all' ? all : all.filter(function (o) {
+      if (f === 'pending') return o.status === 'Pending' || o.status === 'Processing' || o.status === 'Requires Review';
+      if (f === 'confirmed') return o.status === 'Confirmed';
+      if (f === 'failed') return o.status === 'Failed' || o.status === 'Rejected';
+      return true;
+    });
+    var head = '<div class="ch-panel-h"><div class="chp-rec-t"><span class="chp-rec-ic"><i class="ti ti-history"></i></span><div><div class="ch-panel-t">Recent Operations</div><div class="ch-panel-s">Latest activity from this wallet</div></div></div><button class="ch-link" data-ch-tab="transactions">View all</button></div>';
+    var filters = '<div class="chp-op-filters" role="tablist" aria-label="Filter">' + ['all', 'pending', 'confirmed', 'failed'].map(function (x) {
+      return '<button type="button" role="tab" class="chp-op-filter' + (f === x ? ' on' : '') + '" aria-selected="' + (f === x) + '" data-ch-rec-filter="' + x + '">' + x.charAt(0).toUpperCase() + x.slice(1) + '</button>';
+    }).join('') + '</div>';
+    var body;
+    if (!all.length) {
+      var g = CH.gateway(), st = g.state;
+      var ic = 'activity', ti = 'No recent activity', ds = 'Your deposits, transfers and withdrawals will appear here.';
+      if (st === 'loading') { ic = 'loader-2'; ti = 'Loading activity…'; ds = 'Reading your Gateway history.'; }
+      else if (st === 'error' || st === 'unavailable') { ic = 'alert-triangle'; ti = 'History unavailable'; ds = 'Gateway is not reachable right now.'; }
+      body = '<div class="chp-empty"><i class="ti ti-' + ic + '"></i><b>' + ti + '</b><span>' + ds + '</span><button class="ch-btn" data-ch-open-manage="deposit">Manage Funds</button><small>History shown is for the connected wallet and this browser only.</small></div>';
+    } else if (!list.length) {
+      body = '<div class="chp-empty"><i class="ti ti-filter-off"></i><b>No ' + f + ' operations</b><span>Try a different filter.</span></div>';
+    } else {
+      body = list.map(recRow).join('');
+    }
+    var foot = all.length ? '<div class="chp-op-foot">Showing <b>' + list.length + '</b> of ' + all.length + ' · local history only</div>' : '';
+    return '<div class="ch-panel chp-rec">' + head + filters + '<div class="chp-op-list">' + body + '</div>' + foot + '</div>';
   }
 
   function networkBalances(g) {
-    var head = '<div class="ch-panel-h"><div class="ch-panel-t">Network Balances</div><button class="ch-link" data-ch-tab="networks">Details</button></div>';
+    var head = '<div class="ch-panel-h"><div><div class="ch-panel-t">Network Balances</div><div class="ch-panel-s">Gateway balances by network</div></div><button class="ch-link" data-ch-tab="networks">Details</button></div>';
     if (!usable(g)) return '<div class="ch-panel">' + head + '<div class="ch-empty"><i class="ti ti-plug-off"></i><span>' + (g.state === 'loading' ? 'Loading…' : 'Network balances are not available yet.') + '</span></div></div>';
-    return '<div class="ch-panel">' + head + '<div class="ch-scroll">' + networksTable(g) + '</div></div>';
+    return '<div class="ch-panel chp-nb-panel">' + head + networksTable(g) + '</div>';
   }
   function networksTable(g) {
-    var pend = pendingOps(), rows = CH.networks(g).map(function (n) {
+    var pend = pendingOps();
+    var rows = CH.networks(g).map(function (n) {
       var cells = CH.ASSETS.filter(function (s) { return n.assets[s]; });
-      var sup = cells.map(function (s) { return pill(s, n.assets[s].error ? 'red' : 'muted'); }).join(' ') || '<span class="ch-dim">—</span>';
-      var bal = cells.map(function (s) { var a = n.assets[s]; return '<div>' + (a.error ? '<span class="ch-err">Unavailable</span>' : a.atomic == null ? '<span class="ch-err">Unreadable</span>' : esc(CH.fmt(a.atomic, CH.DEC[s], CH.DEC[s])) + ' <small>' + s + '</small>') + '</div>'; }).join('') || '—';
-      var pn = cells.map(function (s) {
-        var t = 0n; pend.forEach(function (o) { if (o.type === 'Deposit' && o.asset === s && o.domain === n.domain) { var x = CH.toAtomic(o.amount, CH.DEC[s]); if (x != null) t += x; } });
-        return '<div>' + (t > 0n ? esc(CH.fmt(t, CH.DEC[s], 6)) + ' <small>' + s + '</small>' : '<span class="ch-dim">0</span>') + '</div>';
-      }).join('') || '—';
+      var balLines = cells.map(function (s) { var a = n.assets[s]; return (!a.error && a.atomic != null) ? { s: s, a: a.atomic } : null; }).filter(Boolean);
+      var sumTxt = balLines.length ? balLines.map(function (b) { return esc(b.s === 'USDC' ? '$' + CH.fmtMin2(b.a, 6) : CH.fmt(b.a, CH.DEC[b.s], 8)); }).join(' · ') : '—';
+      var detRows = cells.map(function (s) {
+        var a = n.assets[s];
+        var bal = a.error ? '<span class="ch-err">Unavailable</span>' : (a.atomic == null ? '<span class="ch-err">Unreadable</span>' : esc(CH.fmt(a.atomic, CH.DEC[s], CH.DEC[s])) + ' ' + esc(s));
+        var pn = 0n; pend.forEach(function (o) { if (o.type === 'Deposit' && o.asset === s && o.domain === n.domain) { var x = CH.toAtomic(o.amount, CH.DEC[s]); if (x != null) pn += x; } });
+        return '<span>' + esc(s) + '</span><span class="ch-num">' + bal + '</span><span class="ch-num">' + (pn > 0n ? esc(CH.fmt(pn, CH.DEC[s], 6)) : '0') + '</span>';
+      }).join('');
       var err = !!(g.errAssets && g.errAssets.length);
-      return '<tr><td><span class="ch-net">' + logo(n) + esc(n.name) + (n.domain === 26 ? ' ' + pill('Primary', 'blue') : '') + '</span></td><td>' + sup + '</td><td class="ch-num">' + bal + '</td><td class="ch-num">' + pn + '</td><td class="ch-num">' + bal + '</td><td>' + (err ? pill('Partial', 'amber') : pill('Active', 'green')) + '</td></tr>';
+      return '<div class="chp-nb"><button type="button" class="chp-nb-row" aria-expanded="false">' +
+        '<span class="chp-nb-name">' + logo(n) + '<b>' + esc(n.name) + '</b>' + (n.domain === 26 ? ' ' + pill('Primary', 'blue') : '') + '</span>' +
+        '<span class="chp-nb-assets">' + (cells.length ? cells.length + ' assets' : '—') + '</span>' +
+        '<span class="chp-nb-bal">' + sumTxt + '</span>' +
+        '<span class="chp-nb-status">' + (err ? pill('Partial', 'amber') : pill('Active', 'green')) + '</span>' +
+        '<i class="ti ti-chevron-down chp-nb-chev"></i>' +
+        '</button><div class="chp-nb-detail" hidden><div class="chp-nb-detail-grid"><span class="chp-nb-h">Asset</span><span class="chp-nb-h">Gateway Balance</span><span class="chp-nb-h">Pending</span>' + detRows + '</div></div></div>';
     }).join('');
-    return '<table class="ch-table"><thead><tr><th>Network</th><th>Supported Assets</th><th class="ch-num">Gateway Balance</th><th class="ch-num">Pending Amount</th><th class="ch-num">Available Balance</th><th>Status</th></tr></thead><tbody>' + rows + '</tbody></table>' +
-      '<div class="ch-note">Pending = deposits confirmed on the source chain but not yet credited by Gateway. Transfers are debited by Gateway immediately, so Available equals the Gateway balance.</div>';
+    return '<div class="chp-nb-list">' + rows + '</div>' +
+      '<div class="ch-note">Pending = deposits confirmed on the source chain but not yet credited by Gateway. Transfers are debited immediately, so Available equals the Gateway balance.</div>';
   }
   UI.networksTable = networksTable;
 
@@ -335,7 +394,7 @@
     if (!sec || sec.__chBound) return;
     sec.__chBound = true;
     sec.addEventListener('click', function (ev) {
-      var t = ev.target.closest('[data-ch-tab],[data-ch-asset],[data-ch-flow],[data-ch-act],[data-ch-open-manage],[data-ch-refresh],[data-ch-copy],[data-ch-launch],[data-ch-qa],[data-ch-max],[data-ch-qa-open],[data-ch-exec],[data-ch-page],[data-ch-open],[data-ch-export],[data-ch-clear],[data-ch-recover],[data-ch-verify]');
+      var t = ev.target.closest('[data-ch-tab],[data-ch-asset],[data-ch-flow],[data-ch-act],[data-ch-open-manage],[data-ch-refresh],[data-ch-copy],[data-ch-launch],[data-ch-qa],[data-ch-max],[data-ch-qa-open],[data-ch-exec],[data-ch-page],[data-ch-open],[data-ch-export],[data-ch-clear],[data-ch-recover],[data-ch-verify],[data-ch-rec],[data-ch-rec-filter],[data-ch-net]');
       if (!t || t.disabled) return;
       if (t.hasAttribute('data-ch-tab')) { S.tab = t.getAttribute('data-ch-tab'); render(); syncTabUrl(); }
       else if (t.hasAttribute('data-ch-asset')) { S.asset = t.getAttribute('data-ch-asset'); render(); }
@@ -355,6 +414,21 @@
       else if (t.hasAttribute('data-ch-clear') && UI.txClear) UI.txClear();
       else if (t.hasAttribute('data-ch-recover') && UI.recoverMint) UI.recoverMint(t.getAttribute('data-ch-recover'));
       else if (t.hasAttribute('data-ch-verify') && UI.verifySettlement) UI.verifySettlement(t.getAttribute('data-ch-verify'));
+      else if (t.hasAttribute('data-ch-rec-filter')) { S.rec.filter = t.getAttribute('data-ch-rec-filter'); render(); }
+      else if (t.hasAttribute('data-ch-rec')) {
+        var det = t.nextElementSibling;
+        if (det && det.classList.contains('chp-op-det')) {
+          var wasHidden = det.hidden;
+          if (wasHidden) { var op = findOp(t.getAttribute('data-ch-rec')); if (op) det.innerHTML = recDetail(op); }
+          det.hidden = !wasHidden;
+          t.setAttribute('aria-expanded', String(!wasHidden));
+          var chev = t.querySelector('.chp-op-chev'); if (chev) chev.style.transform = wasHidden ? 'rotate(180deg)' : '';
+        }
+      }
+      else if (t.hasAttribute('data-ch-net')) {
+        var nd = t.nextElementSibling;
+        if (nd && nd.classList.contains('chp-nb-detail')) { nd.hidden = !nd.hidden; t.setAttribute('aria-expanded', String(!nd.hidden)); var nc = t.querySelector('.chp-nb-chev'); if (nc) nc.style.transform = nd.hidden ? '' : 'rotate(180deg)'; }
+      }
     });
     sec.addEventListener('input', function (ev) { var id = ev.target.id || ''; if (id === 'ch-q' && UI.txFilter) UI.txFilter('q', ev.target.value); else if (id.indexOf('ch-qf-') === 0 && UI.qaInput) UI.qaInput(id, ev.target.value); });
     sec.addEventListener('change', function (ev) { var id = ev.target.id || ''; if (id.indexOf('ch-f-') === 0 && UI.txFilter) UI.txFilter(id.slice(5), ev.target.value); else if (id.indexOf('ch-qf-') === 0 && UI.qaChange) UI.qaChange(id, ev.target.value); });

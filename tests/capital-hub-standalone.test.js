@@ -121,3 +121,32 @@ describe('Capital Hub — premium financial UI (1.0.1D.4.1.1)', () => {
     expect(html).toContain('--outflow:#A78BFA');
   });
 });
+
+describe('Capital Hub — activity panel & network balances (1.0.1D.4.1.3)', () => {
+  it('Recent Operations is an activity panel with filters + internal scroll + footer', () => {
+    expect(ui).toContain('data-ch-rec-filter');
+    for (const f of ['all', 'pending', 'confirmed', 'failed']) expect(ui).toContain("'" + f + "'");
+    expect(ui).toContain('chp-op-list');
+    expect(ui).toContain('chp-op-foot');
+    expect(html).toContain('.chp-op-list{');
+    expect(html).toContain('overflow-y:auto');
+  });
+
+  it('has a premium empty state that navigates to Manage Funds internally', () => {
+    expect(ui).toContain('No recent activity');
+    expect(ui).toContain('Manage Funds');
+    expect(ui).toContain('data-ch-open-manage="deposit"');
+  });
+
+  it('Network Balances uses compact expandable rows (no wide table, no horizontal cutoff)', () => {
+    expect(ui).toContain('chp-nb-row');
+    expect(ui).toContain('chp-nb-detail');
+    expect(ui).toContain('chp-nb-detail-grid');
+    expect(ui).toContain('UI.networksTable = networksTable');
+  });
+
+  it('the two bottom cards align to equal height (align-items:stretch)', () => {
+    expect(html).toContain('.chp-bottom{align-items:stretch}');
+    expect(html).toContain('.chp-bottom>.ch-panel{display:flex;flex-direction:column;min-height:0');
+  });
+});
