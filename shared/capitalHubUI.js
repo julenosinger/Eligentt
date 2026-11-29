@@ -114,13 +114,15 @@
     var pendTxt = Object.keys(pendAmt).map(function (s) { return CH.fmt(pendAmt[s], CH.DEC[s], 6) + ' ' + s; }).join(' · ');
     var usdc = ok ? CH.total(g, 'USDC') : null;
     return '<div class="ch-cards">' +
-      '<div class="ch-card"><div class="ch-card-h"><i class="ti ti-wallet"></i>Unified Balance</div>' + uni + '<div class="ch-card-f">' + (ok ? 'Funded on ' + funded + ' of ' + nets.length + ' networks' : 'Per asset, from Circle Gateway') + '</div></div>' +
+      '<div class="ch-card"><div class="ch-card-h"><i class="ti ti-pig-money"></i>Unified Capital Balance</div>' +
+        '<div class="ch-kpi-main">' + (ld ? skel(160) : ok && usdc != null ? '$' + esc(CH.fmtMin2(usdc, 6)) : '<span class="ch-dim">—</span>') + '</div>' + uni +
+        '<div class="ch-card-f"><span class="chp-gw"><i class="ti ti-circle-dot"></i>Circle Gateway</span>' + (ok ? ' · ' + funded + '/' + nets.length + ' networks funded' : '') + '</div></div>' +
       '<div class="ch-card"><div class="ch-card-h"><i class="ti ti-stack-2"></i>Available Liquidity</div>' +
         '<div class="ch-big">' + (ld ? skel(120) : ok && usdc != null ? '$' + esc(CH.fmtMin2(usdc, 6)) : '<span class="ch-dim">—</span>') + '</div>' +
-        '<div class="ch-card-f">USDC spendable on Gateway now. Transfers already debited are not counted twice.</div></div>' +
+        '<div class="ch-card-f">USDC spendable on Gateway now.</div></div>' +
       '<div class="ch-card"><div class="ch-card-h"><i class="ti ti-clock-hour-4"></i>Pending Operations</div>' +
         '<div class="ch-big">' + pend.length + '</div>' +
-        '<div class="ch-card-f">' + (pend.length ? esc(pendTxt) + ' awaiting confirmation' : 'None in progress (operations started from this browser)') + '</div></div>' +
+        '<div class="ch-card-f">' + (pend.length ? esc(pendTxt) + ' awaiting confirmation' : 'None in progress') + '</div></div>' +
       '<div class="ch-card"><div class="ch-card-h"><i class="ti ti-topology-star-3"></i>Supported Networks</div>' +
         '<div class="ch-big">' + (ld ? skel(40) : ok ? nets.length : '<span class="ch-dim">—</span>') + '</div>' +
         '<div class="ch-card-f">' + (ok ? esc(nets.slice(0, 5).map(function (n) { return n.name; }).join(' · ')) + (nets.length > 5 ? ' +' + (nets.length - 5) : '') : 'Reported by Circle Gateway') + '</div></div>' +
@@ -132,8 +134,10 @@
     var dis = w ? '' : ' disabled title="Connect a wallet first"';
     return '<div class="ch-actions">' +
       '<button class="ch-act ch-act-primary" data-ch-act="deposit"' + dis + '><i class="ti ti-download"></i>Deposit</button>' +
-      '<button class="ch-act" data-ch-act="transfer"' + dis + '><i class="ti ti-arrows-exchange"></i>Transfer</button>' +
-      '<button class="ch-act" data-ch-act="withdraw"' + dis + '><i class="ti ti-upload"></i>Withdraw</button></div>';
+      '<button class="ch-act" data-ch-act="send"' + dis + '><i class="ti ti-send"></i>Send</button>' +
+      '<button class="ch-act" data-ch-act="crosschain"' + dis + '><i class="ti ti-arrows-left-right"></i>Cross-chain</button>' +
+      '<button class="ch-act" data-ch-act="withdraw"' + dis + '><i class="ti ti-upload"></i>Withdraw</button>' +
+      '<button class="ch-act" data-ch-act="charge"' + dis + '><i class="ti ti-receipt"></i>Charge in USDC</button></div>';
   }
 
   function assetTabs() {
@@ -151,14 +155,23 @@
     if (bad) return '<div class="ch-panel">' + head + '<div class="ch-empty"><i class="ti ti-alert-triangle"></i><span>A balance could not be read exactly, so no distribution is shown.</span></div></div>';
     if (tot === 0n) return '<div class="ch-panel">' + head + '<div class="ch-empty"><i class="ti ti-database-off"></i><span>No ' + esc(sym) + ' deposited in Circle Gateway.</span></div></div>';
     rows.sort(function (x, y) { return x.n.domain === 26 ? -1 : y.n.domain === 26 ? 1 : (y.a > x.a ? 1 : y.a < x.a ? -1 : 0); });
-    var segs = '', list = '';
-    rows.forEach(function (r, i) {
-      var bp = Number((r.a * 10000n) / tot), col = PALETTE[i % PALETTE.length];
-      if (r.a > 0n) segs += '<span style="flex:' + Math.max(bp, 1) + ' 1 0;background:' + col + '" title="' + esc(r.n.name) + ' ' + (bp / 100).toFixed(1) + '%"></span>';
-      list += '<div class="ch-leg' + (r.n.domain === 26 ? ' main' : '') + '"><span class="ch-dot" style="background:' + col + '"></span>' + logo(r.n) + '<span class="ch-leg-n">' + esc(r.n.name) + (r.n.domain === 26 ? ' ' + pill('Primary', 'blue') : '') + '</span>' +
-        '<span class="ch-num">' + esc(CH.fmt(r.a, dec, dec)) + ' ' + esc(sym) + (sym === 'USDC' ? '<small>≈ $' + esc(CH.fmtMin2(r.a, 6)) + '</small>' : '') + '</span><span class="ch-share">' + (bp / 100).toFixed(1) + '%</span></div>';
+    var funded = rows.filter(function (r) { return r.a > 0n; });
+    var R = 70, C = 2 * Math.PI * R, acc = 0, arcs = '';
+    funded.forEach(function (r, i) {
+      var len = (Number(r.a) / Number(tot)) * C;
+      arcs += '<circle r="' + R + '" cx="90" cy="90" fill="none" stroke="' + PALETTE[i % PALETTE.length] + '" stroke-width="16" stroke-dasharray="' + len.toFixed(2) + ' ' + (C - len).toFixed(2) + '" stroke-dashoffset="' + (-acc).toFixed(2) + '"></circle>';
+      acc += len;
     });
-    return '<div class="ch-panel">' + head + '<div class="ch-bar">' + segs + '</div><div class="ch-legend">' + list + '</div></div>';
+    var top = funded[0], topPct = (Number((top.a * 10000n) / tot) / 100).toFixed(1);
+    var legend = '';
+    funded.forEach(function (r, i) {
+      var bp = (Number((r.a * 10000n) / tot) / 100).toFixed(1);
+      legend += '<div class="ch-leg' + (r.n.domain === 26 ? ' main' : '') + '"><span class="ch-dot" style="background:' + PALETTE[i % PALETTE.length] + '"></span>' + logo(r.n) + '<span class="ch-leg-n">' + esc(r.n.name) + (r.n.domain === 26 ? ' ' + pill('Primary', 'blue') : '') + '</span><span class="ch-num">' + esc(CH.fmt(r.a, dec, dec)) + ' ' + esc(sym) + (sym === 'USDC' ? '<small>≈ $' + esc(CH.fmtMin2(r.a, 6)) + '</small>' : '') + '</span><span class="ch-share">' + bp + '%</span></div>';
+    });
+    var zero = rows.length - funded.length;
+    if (zero > 0) legend += '<div class="ch-leg"><span class="ch-dot" style="background:rgba(100,116,139,.4)"></span><span class="ch-leg-n">' + zero + ' network' + (zero > 1 ? 's' : '') + ' without balance</span><span class="ch-num">—</span><span class="ch-share">0%</span></div>';
+    var donut = '<div class="chp-donut"><div class="chp-donut-ring"><svg viewBox="0 0 180 180" role="img" aria-label="Liquidity distribution"><circle r="' + R + '" cx="90" cy="90" fill="none" stroke="var(--ch-line)" stroke-width="16"></circle>' + arcs + '</svg><div class="chp-donut-center"><b>' + topPct + '%</b><span>' + esc(top.n.name) + '</span></div></div><div class="chp-donut-legend">' + legend + '</div></div>';
+    return '<div class="ch-panel">' + head + donut + '<div style="margin-top:10px"><button class="ch-link" data-ch-tab="networks"><i class="ti ti-topology-star-3"></i>View all networks</button></div></div>';
   }
 
   function flowData(sym, days) {
@@ -237,7 +250,7 @@
   function overview(g) {
     return stateBanner(g) + cards(g) + actions() + sources(g) +
       '<div class="ch-grid2">' + distribution(g) + flowPanel() + '</div>' +
-      recentOps() + networkBalances(g);
+      '<div class="chp-bottom">' + recentOps() + networkBalances(g) + '</div>';
   }
 
   // ── shell ───────────────────────────────────────────────────────────────────

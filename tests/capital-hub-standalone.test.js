@@ -83,3 +83,28 @@ describe('Capital Hub — routing & state persistence (GATE C)', () => {
     expect(ui).toContain("classList.contains('active')");
   });
 });
+
+describe('Capital Hub — premium financial UI (1.0.1D.4.1.1)', () => {
+  it('renders five Quick Actions (Deposit, Send, Cross-chain, Withdraw, Charge)', () => {
+    for (const k of ['deposit', 'send', 'crosschain', 'withdraw', 'charge']) {
+      expect(ui).toContain('data-ch-act="' + k + '"');
+    }
+  });
+
+  it('renders the donut chart for Liquidity Distribution (SVG arcs)', () => {
+    expect(ui).toContain('chp-donut-ring');
+    expect(ui).toContain('stroke-dasharray');
+    expect(ui).toContain('chp-donut-center');
+  });
+
+  it('uses a 2-column bottom layout for Recent Operations + Network Balances', () => {
+    expect(ui).toContain('chp-bottom');
+  });
+
+  it('uses premium scoped design tokens (teal/surface/inflow/outflow)', () => {
+    expect(html).toContain('--teal:#00E5D0');
+    expect(html).toContain('--ch-surf:#101827');
+    expect(html).toContain('--inflow:#00D9B5');
+    expect(html).toContain('--outflow:#A78BFA');
+  });
+});
