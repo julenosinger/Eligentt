@@ -74,6 +74,7 @@
         "CIRCUIT_BREAKER": "on",
         "OBSERVABILITY": "on",
         "AUDIT": "on",
+        "GATEWAY_ENV": "preview",
         "CORE_ALLOWED_ORIGINS": "https://elligentt.com,https://execdaat.xyz,https://elligentt.xyz,https://elligente.pages.dev,https://elligentttest.pages.dev",
         "GATEWAY_RPC_URLS": "{\"5042\":\"https://rpc.mainnet.arc.io\",\"1\":\"https://eth.llamarpc.com\",\"10\":\"https://mainnet.optimism.io\",\"137\":\"https://polygon-rpc.com\",\"8453\":\"https://mainnet.base.org\",\"42161\":\"https://arb1.arbitrum.io/rpc\",\"43114\":\"https://api.avax.network/ext/bc/C/rpc\"}"
       }
@@ -95,6 +96,7 @@
         "CIRCUIT_BREAKER": "on",
         "OBSERVABILITY": "on",
         "AUDIT": "on",
+        "GATEWAY_ENV": "production",
         "CORE_ALLOWED_ORIGINS": "https://elligentt.com,https://execdaat.xyz,https://elligentt.xyz,https://elligente.pages.dev,https://elligentttest.pages.dev",
         "GATEWAY_RPC_URLS": "{\"5042\":\"https://rpc.mainnet.arc.io\",\"1\":\"https://eth.llamarpc.com\",\"10\":\"https://mainnet.optimism.io\",\"137\":\"https://polygon-rpc.com\",\"8453\":\"https://mainnet.base.org\",\"42161\":\"https://arb1.arbitrum.io/rpc\",\"43114\":\"https://api.avax.network/ext/bc/C/rpc\"}"
       }
@@ -193,6 +195,7 @@
     "CIRCUIT_BREAKER": "on",
     "OBSERVABILITY": "on",
     "AUDIT": "on",
+    "GATEWAY_ENV": "preview",
     "CORE_ALLOWED_ORIGINS": "https://elligentt.com,https://execdaat.xyz,https://elligentt.xyz,https://elligente.pages.dev,https://elligentttest.pages.dev",
     "GATEWAY_RPC_URLS": "{\"5042\":\"https://rpc.mainnet.arc.io\",\"1\":\"https://eth.llamarpc.com\",\"10\":\"https://mainnet.optimism.io\",\"137\":\"https://polygon-rpc.com\",\"8453\":\"https://mainnet.base.org\",\"42161\":\"https://arb1.arbitrum.io/rpc\",\"43114\":\"https://api.avax.network/ext/bc/C/rpc\"}"
   }

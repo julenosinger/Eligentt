@@ -300,6 +300,11 @@ describe('wrangler.jsonc — environment-specific DO isolation (GATE C)', () => 
       expect(cfg.env[env].vars.CORE_ALLOWED_ORIGINS).toContain('https://elligentt.com');
     }
   });
+
+  it('GATEWAY_ENV is explicit per environment (production/preview)', () => {
+    expect(cfg.env.production.vars.GATEWAY_ENV).toBe('production');
+    expect(cfg.env.preview.vars.GATEWAY_ENV).toBe('preview');
+  });
 });
 
 describe('package.json — deploy scripts (GATE C)', () => {
