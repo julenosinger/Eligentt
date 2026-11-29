@@ -29,7 +29,9 @@ const root = resolve(__dirname, '..');
 
 const TARGETS = {
   production: {
-    project: 'elligente',
+    // Real production: the `elligentttest` project serves https://elligentt.com
+    // (custom domain) from its `main` branch, bound to the PRODUCTION DO worker.
+    project: 'elligentttest',
     worker: 'elligentt-gateway-op-lock-prod',
     branch: 'main',
     requireBranch: 'main',
