@@ -68,6 +68,7 @@
 <script src="/shared/logger.js"></script>
 <script src="/shared/eventIndexer.js"></script>
 <script src="/shared/treasuryGuard.js"></script>
+<script src="/shared/pageHeader.js"></script>
 <script src="/shared/capitalHub.js"></script>
 <script src="/shared/capitalHubUI.js"></script>
 <script src="/shared/capitalHubTabs.js"></script>
@@ -7039,9 +7040,9 @@ select.cinput option { background: #161a24; color: #dde2f0; }
   .main{width:100%;min-width:0}
 
   .topbar{height:auto;min-height:44px;flex-wrap:wrap;padding:6px 10px;gap:6px}
-  .topbar .step{display:none}
-  .topbar .step-ln{display:none}
-  .topbar #wf-live{display:none!important}
+  .topbar .step,.ph-bar .step{display:none}
+  .topbar .step-ln,.ph-bar .step-ln{display:none}
+  .topbar #wf-live,.ph-bar #wf-live{display:none!important}
   .tb-right{margin-left:auto;gap:6px}
   .net-pill{font-size:8px;padding:2px 7px}
   .wchip{font-size:9px;padding:3px 8px}
@@ -7051,8 +7052,8 @@ select.cinput option { background: #161a24; color: #dde2f0; }
   .st-val{font-size:14px!important}
   .st-lbl{font-size:7.5px!important}
 
-  .page-header{flex-wrap:wrap;padding:10px 14px;gap:8px}
-  .page-header>div:last-child{width:100%;display:flex;justify-content:flex-start;gap:6px;flex-wrap:wrap}
+  .page-header:not([data-ph]){flex-wrap:wrap;padding:10px 14px;gap:8px}
+  .page-header:not([data-ph])>div:last-child{width:100%;display:flex;justify-content:flex-start;gap:6px;flex-wrap:wrap}
   .page-title{font-size:13px}
   .page-sub{font-size:9px}
   .page-icon{width:30px;height:30px;font-size:14px}
@@ -8242,6 +8243,108 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
 @media(max-width:900px){#trs-capital-hub .chp-op{grid-template-columns:32px minmax(0,1fr) auto 16px}#trs-capital-hub .chp-op-meta{display:none}#trs-capital-hub .chp-nb-row{grid-template-columns:minmax(0,1fr) auto auto 16px}}
 @media(max-width:560px){#trs-capital-hub .chp-op{grid-template-columns:32px minmax(0,1fr) 16px}#trs-capital-hub .chp-op-amt{text-align:left}#trs-capital-hub .chp-nb-row{grid-template-columns:minmax(0,1fr) auto 16px}#trs-capital-hub .chp-nb-assets{display:none}}
 </style>
+<style id="ph-unified-header">
+/* ═══════════════════════════════════════════════════════════════════════════
+   UNIFIED DYNAMIC PAGE HEADER (UI-1.0.1)
+   ONE top bar per page: the page's own header hosts the global controls (theme,
+   network, wallet) which PageHeaderRegistry (shared/pageHeader.js) moves in on
+   navigation. Layout/geometry only — no behaviour, no financial code.
+   Reference height: --ph-h. Swap Standard keeps its original header untouched.
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root{--ph-h:56px}
+.topbar.ph-empty{display:none}                       /* nothing left in it: no residual space */
+
+/* new-style header used by pages that had no .page-header (same tokens as .page-header) */
+.ph-hdr{padding:10px 16px;background:var(--surface);border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px;flex-shrink:0}
+
+/* the bar */
+.ph-bar{box-sizing:border-box;min-height:var(--ph-h);position:relative;flex-wrap:nowrap;align-items:center}
+.page .ph-bar,#page-send .sa-header.ph-bar{padding-top:8px;padding-bottom:8px}    /* one geometry for every page bar (page-level rules are lower specificity) */
+.ph-bar .btn,.ph-bar .kit-badge,.ph-bar .ph-actions button{white-space:nowrap}
+.page-header.ph-bar{padding-left:16px;padding-right:16px}
+.ph-bar > .ph-id{min-width:0;flex:0 1 auto}
+.ph-bar .page-title,.ph-bar .page-sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ph-bar > .ph-actions,.ph-bar > .ph-primary{margin-left:auto;display:flex;align-items:center;gap:8px;min-width:0}
+.ph-status{display:flex;align-items:center;gap:6px;border-radius:20px;padding:4px 12px}
+.ph-bar > .ph-status{flex-shrink:0}
+
+/* global controls, hosted by the bar */
+.ph-bar > .tb-right{margin-left:auto;flex-shrink:0;order:90;gap:8px}
+.ph-bar > .ph-actions ~ .tb-right,.ph-bar > .ph-primary ~ .tb-right,.ph-bar > .ph-more ~ .tb-right{margin-left:12px}
+.ph-bar > .mobile-hamburger{order:-1;flex-shrink:0}
+.ph-bar > .wf-stepper{order:80;margin-left:auto;align-self:stretch;min-width:0}
+.ph-bar > .wf-stepper ~ .tb-right{margin-left:12px}
+.ph-bar > .ph-more{order:89}
+
+/* overflow (secondary actions) */
+.ph-more{display:none;align-items:center;justify-content:center;width:30px;height:30px;border-radius:7px;border:1px solid var(--border2);background:transparent;color:var(--muted2);cursor:pointer;font-size:15px;flex-shrink:0;margin-left:auto}
+.ph-more:hover,.ph-bar.ph-more-open .ph-more{border-color:var(--blue);color:var(--blue)}
+.ph-more:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+
+/* Capital Hub header content (labels adapt, controls stay) */
+.ph-bar .chp-gwby{margin-right:2px}
+
+/* ≤1280: secondary actions collapse behind the overflow button (same DOM nodes, popover) */
+@media (max-width:1280px){
+  .ph-more{display:inline-flex}
+  .ph-bar > .ph-actions{display:none;position:absolute;top:calc(100% + 6px);right:12px;z-index:60;flex-wrap:wrap;justify-content:flex-start;gap:6px;margin:0;padding:10px;max-width:min(560px,calc(100% - 24px));background:var(--surface);border:1px solid var(--border2);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.35)}
+  .ph-bar.ph-more-open > .ph-actions{display:flex}
+  .ph-bar > .ph-more ~ .tb-right{margin-left:8px}
+  .ph-bar .chp-gwby{display:none}
+}
+@media (max-width:1000px){
+  .ph-bar .ph-primary .btn .ph-lbl{display:none}
+}
+
+/* identity text of the pages that keep their own title classes: single line, ellipsis */
+.ph-bar .sa-header-sub,.ph-bar .rwa-header-sub,.ph-bar .a2-header-sub,.ph-bar .tax-header .page-sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ph-bar .sa-header-title,.ph-bar .rwa-header-title,.ph-bar .aut-workspace-title{white-space:nowrap}
+
+/* ≤1280: the Batch workflow keeps only the active step's label (text adapts, steps stay reachable) */
+@media (max-width:1280px){
+  .ph-bar .step{padding:0 8px;gap:5px}
+  .ph-bar .step-ln{width:12px}
+  .ph-bar .step:not(.active) .wf-label,.ph-bar .wf-detail{display:none}
+  #page-rwa .rwa-header.ph-bar{flex-wrap:nowrap}
+  #page-rwa .rwa-header.ph-bar .rwa-policy-bar{order:3;flex:0 1 auto;min-width:0}
+  #page-rwa .rwa-header.ph-bar #rwa-policy-msg{display:inline-block;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+}
+
+/* ≤768 (hamburger layout): compact bar, textual identity adapts */
+@media (max-width:768px){
+  .ph-bar{min-height:48px;padding:6px 10px;gap:8px}
+  .page-header.ph-bar{padding-left:10px;padding-right:10px}
+  .ph-bar .page-sub,.ph-bar .sa-header-sub,.ph-bar .rwa-header-sub,.ph-bar .a2-header-sub,.ph-bar .aut-workspace-status{display:none}
+  .ph-bar .page-title,.ph-bar .sa-header-title,.ph-bar .rwa-header-title,.ph-bar .aut-workspace-title{font-size:13px}
+  .ph-bar .rwa-policy-bar,.ph-bar .rwa-header-badge{display:none}
+  .ph-bar > .tb-right{gap:6px;margin-left:auto}
+  .ph-bar > .ph-actions ~ .tb-right,.ph-bar > .ph-primary ~ .tb-right,.ph-bar > .ph-more ~ .tb-right,.ph-bar > .wf-stepper ~ .tb-right{margin-left:6px}
+  .ph-bar > .ph-primary{margin-left:auto}
+  .ph-bar > .ph-actions{right:8px}
+  .ph-bar .ph-status{display:none}
+}
+@media (max-width:480px){
+  .ph-bar .sa-network-badge{display:none}
+  .ph-bar .chp-env{font-size:0;padding:5px;min-width:0}                     /* Mainnet badge stays, shown as its coloured status dot */
+  .ph-bar{gap:6px}
+  .ph-bar .ph-primary ~ .tb-right{margin-left:4px}
+  .ph-bar > .ph-id{flex:1 1 auto}
+  .ph-bar .net-pill{font-size:0;padding:5px}
+  .ph-bar #chip-lbl{max-width:74px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ph-bar .wchip{padding:3px 7px}
+  .ph-bar .page-icon{width:28px;height:28px;font-size:13px}
+}
+@media (max-width:430px){
+  .ph-bar .page-icon,.ph-bar .sa-header-icon,.ph-bar .rwa-header-icon,.ph-bar .tax-header-icon,.ph-bar .a2-header-icon{display:none}
+}
+@media (max-width:360px){
+  .ph-bar{padding-left:8px;padding-right:8px;gap:4px}
+  .ph-bar > .tb-right{gap:4px}
+  .ph-bar .mobile-hamburger{width:30px;height:30px}
+  .ph-bar #chip-lbl{max-width:52px}
+}
+@media (prefers-reduced-motion:reduce){.ph-more{transition:none}}
+</style>
 </head>
 <body>
 
@@ -8916,6 +9019,13 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
          PAGE: BATCH PAYMENTS
     ══════════════════════════════════════ -->
     <div class="page" id="page-batch">
+      <div class="ph-hdr" data-ph>
+        <div class="page-icon" style="background:rgba(79,142,247,.12);color:var(--blue)"><i class="ti ti-stack"></i></div>
+        <div class="ph-id">
+          <div class="page-title">Batch Payments</div>
+          <div class="page-sub">Multi-recipient payments · Arc Mainnet</div>
+        </div>
+      </div>
       <!-- Stats Row -->
       <div class="stats-row" style="padding:8px 14px;gap:1px">
         <div class="stat-box" style="flex:1.2;min-width:0">
@@ -9524,13 +9634,13 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
          PAGE: BRIDGE  (LI.FI cross-chain bridge)
     ══════════════════════════════════════ -->
     <div class="page" id="page-bridge">
-      <div class="page-header">
+      <div class="page-header" data-ph>
         <div class="page-icon" style="background:rgba(45,212,191,.1);color:var(--teal)"><i class="ti ti-topology-star-3"></i></div>
-        <div>
+        <div class="ph-id">
           <div class="page-title">Bridge Tokens</div>
           <div class="page-sub" id="bridge-page-sub">Cross-chain bridge · LI.FI · Arc Mainnet</div>
         </div>
-        <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+        <div class="ph-actions">
           <button class="brg-hist-btn brg-help-btn" id="brg-help-btn" type="button" onclick="brgOpenHelp()" aria-haspopup="dialog" aria-label="Help" title="Bridge help &amp; CCTP recovery"><i class="ti ti-help-circle"></i><span class="brg-hist-btn-label">Help</span></button>
           <button class="brg-hist-btn" id="brg-hist-btn" onclick="brgOpenHistory()" title="View bridge history"><i class="ti ti-history"></i><span class="brg-hist-btn-label">History</span></button>
           <div class="kit-badge" style="background:rgba(45,212,191,.1);border-color:rgba(45,212,191,.25);color:var(--teal)"><i class="ti ti-world" style="font-size:9px"></i>LI.FI</div>
@@ -9701,26 +9811,20 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
       <!-- ── Liquidity Page ──────────────────────────────────────────────────── -->
       <div style="display:flex;flex-direction:column;height:100%;overflow:hidden">
 
-        <!-- Header -->
-        <div style="padding:16px 20px 0;flex-shrink:0">
-          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
-            <div style="display:flex;align-items:center;gap:12px">
-              <div style="width:40px;height:40px;border-radius:12px;background:rgba(45,212,191,.12);border:1px solid rgba(45,212,191,.2);display:flex;align-items:center;justify-content:center;flex-shrink:0">
-                <i class="ti ti-droplet" style="font-size:18px;color:#2dd4bf"></i>
-              </div>
-              <div>
-                <div style="font-size:16px;font-weight:800;color:var(--text)">Liquidity</div>
-                <div style="font-size:10px;color:var(--muted2)">AMM pools on Arc Mainnet · Read-only</div>
-              </div>
-            </div>
-            <!-- Network badge -->
-            <div style="display:flex;align-items:center;gap:6px;background:rgba(45,212,191,.06);border:1px solid rgba(45,212,191,.18);border-radius:20px;padding:5px 12px">
-              <div style="width:7px;height:7px;border-radius:50%;background:#2dd4bf;flex-shrink:0"></div>
-              <span style="font-size:9.5px;font-weight:600;color:#2dd4bf">Arc Mainnet</span>
-              <span style="font-size:9px;color:var(--muted2)">Chain 5042</span>
-            </div>
+        <!-- Header (unified bar: identity + status; global controls are mounted here by PageHeaderRegistry) -->
+        <div class="ph-hdr" data-ph>
+          <div class="page-icon" style="background:rgba(45,212,191,.12);border:1px solid rgba(45,212,191,.2);color:#2dd4bf"><i class="ti ti-droplet"></i></div>
+          <div class="ph-id">
+            <div class="page-title">Liquidity</div>
+            <div class="page-sub">AMM pools on Arc Mainnet · Read-only</div>
           </div>
-
+          <div class="ph-status" style="background:rgba(45,212,191,.06);border:1px solid rgba(45,212,191,.18)">
+            <div style="width:7px;height:7px;border-radius:50%;background:#2dd4bf;flex-shrink:0"></div>
+            <span style="font-size:10px;font-weight:600;color:#2dd4bf">Arc Mainnet</span>
+            <span style="font-size:10px;color:var(--muted2)">Chain 5042</span>
+          </div>
+        </div>
+        <div style="padding:12px 20px 0;flex-shrink:0">
           <!-- Notice banner -->
           <div style="margin-top:12px;background:rgba(245,158,11,.06);border:1px solid rgba(245,158,11,.2);border-radius:8px;padding:9px 13px;display:flex;align-items:flex-start;gap:9px">
             <i class="ti ti-info-circle" style="color:#f59e0b;font-size:13px;margin-top:1px;flex-shrink:0"></i>
@@ -9815,9 +9919,9 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
       <div class="sa-page">
 
         <!-- Header -->
-        <div class="sa-header">
+        <div class="sa-header" data-ph>
           <div class="sa-header-icon"><i class="ti ti-send"></i></div>
-          <div class="sa-header-text">
+          <div class="sa-header-text ph-id">
             <div class="sa-header-title">Send Assets</div>
             <div class="sa-header-sub">Transfer assets to any wallet on supported networks</div>
           </div>
@@ -10248,13 +10352,13 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
          PAGE: SCHEDULE  (Multi Schedule Engine — Global Automation Center)
     ══════════════════════════════════════ -->
     <div class="page" id="page-schedule">
-      <div class="page-header">
+      <div class="page-header" data-ph>
         <div class="page-icon" style="background:rgba(245,158,11,.12);color:var(--yellow)"><i class="ti ti-calendar-event"></i></div>
-        <div>
+        <div class="ph-id">
           <div class="page-title">Multi Schedule Engine</div>
           <div class="page-sub">Universal automation center — payments, bridges, swaps, cross-chain, multisend, links</div>
         </div>
-        <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+        <div class="ph-actions">
           <div class="kit-badge" style="background:rgba(245,158,11,.1);color:var(--yellow);border-color:rgba(245,158,11,.2)"><i class="ti ti-calendar-event" style="font-size:9px"></i>Smart Scheduler</div>
           <button class="sch-hist-btn" id="sch-hist-btn" onclick="schOpenHistory()" title="View execution history"><i class="ti ti-history"></i><span class="sch-hist-btn-label">History</span></button>
           <button class="btn" onclick="scheduleFilterView('scheduled')"><i class="ti ti-calendar-check"></i>Scheduled</button>
@@ -10486,10 +10590,10 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
 
     <!-- PAGE: QUEUE — Payment Queue -->
     <div class="page" id="page-queue">
-      <div class="page-header">
+      <div class="page-header" data-ph>
         <div class="page-icon" style="background:rgba(34,197,94,.12);color:var(--green)"><i class="ti ti-list-check"></i></div>
-        <div><div class="page-title">Payment Queue</div><div class="page-sub">Track in-progress and pending payments across all modules</div></div>
-        <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+        <div class="ph-id"><div class="page-title">Payment Queue</div><div class="page-sub">Track in-progress and pending payments across all modules</div></div>
+        <div class="ph-actions">
           <button class="btn" onclick="queueRefreshAll()"><i class="ti ti-refresh"></i>Refresh</button>
           <button class="btn" style="color:var(--red)" onclick="queueClearCompleted()"><i class="ti ti-trash"></i>Clear Done</button>
         </div>
@@ -10526,13 +10630,13 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
          PAGE: XCHAIN  (Cross-Chain Payments) — Premium v2
     ══════════════════════════════════════ -->
     <div class="page" id="page-xchain">
-      <div class="page-header xc-page-header">
+      <div class="page-header xc-page-header" data-ph>
         <div class="page-icon" style="background:rgba(245,158,11,.12);color:var(--yellow)"><i class="ti ti-world-share"></i></div>
-        <div>
+        <div class="ph-id">
           <div class="page-title">Cross-Chain Payments</div>
           <div class="page-sub">Send USDC to any chain in one click · Arc Mainnet</div>
         </div>
-        <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+        <div class="ph-primary">
           <div class="chip chip-b"><i class="ti ti-circle-dot" style="font-size:8px"></i>Arc Mainnet</div>
         </div>
       </div>
@@ -10876,13 +10980,13 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
 
     <!-- PAGE: BILLING (Invoices + Payment Links) -->
     <div class="page" id="page-invoices">
-      <div class="page-header">
+      <div class="page-header" data-ph>
         <div class="page-icon" style="background:rgba(79,142,247,.12);color:var(--text)"><i class="ti ti-file-invoice"></i></div>
-        <div>
+        <div class="ph-id">
           <div class="page-title">Billing</div>
           <div class="page-sub">Invoices &amp; payment links · Arc Mainnet</div>
         </div>
-        <div style="margin-left:auto;display:flex;gap:6px;align-items:center">
+        <div class="ph-primary">
           <div style="display:flex;background:var(--surface2);border-radius:8px;padding:2px;gap:2px">
             <button class="btn billing-seg-btn" data-mode="invoices" onclick="billingSetMode('invoices')" style="font-size:9.5px;padding:5px 12px;border-radius:6px"><i class="ti ti-file-invoice" style="font-size:10px"></i> Invoices</button>
             <button class="btn billing-seg-btn" data-mode="links" onclick="billingSetMode('links')" style="font-size:9.5px;padding:5px 12px;border-radius:6px"><i class="ti ti-link" style="font-size:10px"></i> Payment Links</button>
@@ -11462,18 +11566,14 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
     </div>
 
 <div class="page" id="page-recipients">
-      <!-- ── Recipients Premium Header ── -->
-      <div style="padding:20px 20px 0;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
-        <div style="display:flex;align-items:center;gap:14px">
-          <div style="width:46px;height:46px;border-radius:14px;background:linear-gradient(135deg,rgba(167,139,250,.2),rgba(79,142,247,.15));border:1px solid rgba(167,139,250,.25);display:flex;align-items:center;justify-content:center;flex-shrink:0">
-            <i class="ti ti-users" style="font-size:22px;color:var(--purple)"></i>
-          </div>
-          <div>
-            <div style="font-size:20px;font-weight:800;color:var(--text);letter-spacing:-.02em">Recipients</div>
-            <div style="font-size:11px;color:var(--muted2);margin-top:2px">Your trusted contacts across supported networks</div>
-          </div>
+      <!-- ── Recipients header (unified bar) ── -->
+      <div class="ph-hdr" data-ph>
+        <div class="page-icon" style="background:linear-gradient(135deg,rgba(167,139,250,.2),rgba(79,142,247,.15));border:1px solid rgba(167,139,250,.25);color:var(--purple)"><i class="ti ti-users"></i></div>
+        <div class="ph-id">
+          <div class="page-title">Recipients</div>
+          <div class="page-sub">Your trusted contacts across supported networks</div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <div class="ph-actions">
           <button class="btn" onclick="document.getElementById('rcp-csv-in').click()" style="font-size:10.5px;padding:7px 13px"><i class="ti ti-upload"></i>Import CSV</button>
           <input type="file" id="rcp-csv-in" accept=".csv" style="display:none" onchange="importContactCSV(this)"/>
           <button class="btn" onclick="exportContactsCSV()" style="font-size:10.5px;padding:7px 13px"><i class="ti ti-download"></i>Export</button>
@@ -11664,10 +11764,10 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
 
     <!-- PAGE: TEMPLATES -->
     <div class="page" id="page-templates">
-      <div class="page-header">
+      <div class="page-header" data-ph>
         <div class="page-icon" style="background:rgba(34,197,94,.1);color:var(--green)"><i class="ti ti-template"></i></div>
-        <div><div class="page-title">Templates</div><div class="page-sub">Save and reuse batch payment configurations</div></div>
-        <div style="margin-left:auto"><button class="btn primary" onclick="saveCurrentAsTemplate()"><i class="ti ti-plus"></i>Save Current Batch</button></div>
+        <div class="ph-id"><div class="page-title">Templates</div><div class="page-sub">Save and reuse batch payment configurations</div></div>
+        <div class="ph-actions"><button class="btn primary" onclick="saveCurrentAsTemplate()"><i class="ti ti-plus"></i>Save Current Batch</button></div>
       </div>
       <div style="flex:1;overflow-y:auto;padding:14px">
         <div id="templates-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px"></div>
@@ -11680,10 +11780,10 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
 
     <!-- PAGE: REPORTS -->
     <div class="page" id="page-reports">
-      <div class="page-header">
+      <div class="page-header" data-ph>
         <div class="page-icon" style="background:rgba(79,142,247,.12);color:var(--blue)"><i class="ti ti-chart-bar"></i></div>
-        <div><div class="page-title">Reports &amp; Analytics</div><div class="page-sub">Volume metrics, transaction history and on-chain insights</div></div>
-        <div style="margin-left:auto;display:flex;gap:8px">
+        <div class="ph-id"><div class="page-title">Reports &amp; Analytics</div><div class="page-sub">Volume metrics, transaction history and on-chain insights</div></div>
+        <div class="ph-actions">
           <select id="report-type" class="btn" style="cursor:pointer;font-family:inherit" onchange="renderReports()">
             <option value="">All Types</option>
             <option>Batch</option><option>Single Send</option><option>Cross-Chain</option>
@@ -11737,16 +11837,16 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
     
     <!-- PAGE: CAPITAL HUB (standalone — unified Gateway capital management) -->
     <div class="page" id="page-capital-hub">
-      <div class="page-header">
+      <div class="page-header" data-ph>
         <div class="page-icon" style="background:rgba(45,212,191,.12);color:var(--teal)"><i class="ti ti-world"></i></div>
-        <div>
+        <div class="ph-id">
           <div class="page-title">Capital Hub</div>
           <div class="page-sub">Unified Capital &amp; Cross-Chain Liquidity Management</div>
         </div>
-        <div style="margin-left:auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <div class="ph-primary">
           <span class="chp-gwby">Powered by <i class="ti ti-circle-dot"></i> <b>Circle Gateway</b></span>
           <span class="chp-env" id="ch-header-env">Mainnet</span>
-          <button class="btn" id="ch-header-refresh" onclick="if(window.CapitalHubUI) CapitalHubUI.refresh()"><i class="ti ti-refresh"></i>Refresh</button>
+          <button class="btn" id="ch-header-refresh" onclick="if(window.CapitalHubUI) CapitalHubUI.refresh()" title="Refresh" aria-label="Refresh"><i class="ti ti-refresh"></i><span class="ph-lbl">Refresh</span></button>
         </div>
       </div>
       <div id="trs-capital-hub"><div id="ch-root"></div></div>
@@ -11754,13 +11854,13 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
 
     <!-- PAGE: TREASURY -->
     <div class="page" id="page-treasury">
-      <div class="page-header">
+      <div class="page-header" data-ph>
         <div class="page-icon" style="background:linear-gradient(135deg,rgba(79,142,247,.18),rgba(139,92,246,.18));color:#7b9ef7"><i class="ti ti-building-bank"></i></div>
-        <div>
+        <div class="ph-id">
           <div class="page-title">Treasury <span style="font-size:9px;background:rgba(79,142,247,.15);color:#7b9ef7;border:1px solid rgba(79,142,247,.3);border-radius:4px;padding:2px 7px;margin-left:6px;font-weight:700;vertical-align:middle">PROTOCOL</span> <span style="font-size:9px;background:rgba(245,158,11,.12);color:var(--yellow);border:1px solid rgba(245,158,11,.25);border-radius:4px;padding:2px 7px;margin-left:2px;font-weight:700;vertical-align:middle">BETA</span></div>
           <div class="page-sub">Vault · Liquidity · Fulfiller Engine · CCTP Settlement</div>
         </div>
-        <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+        <div class="ph-actions">
           <div id="vault-live-dot" style="width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 6px var(--green);animation:vault-pulse 2s infinite"></div>
           <span style="font-size:9px;color:var(--green)">Live</span>
           <button class="btn" onclick="vaultRefreshAll()" style="padding:5px 10px"><i class="ti ti-refresh"></i>Refresh</button>
@@ -12785,7 +12885,10 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
 
     <!-- PAGE: CROSSCHAIN DASHBOARD -->
     <div class="page" id="page-xcdashboard">
-      <div class="page-header"><div class="page-title">MultiSend CrossChain</div><div class="page-sub">E2E Bridge Lifecycle · CCTP Message Inspector · Mint Execution</div></div>
+      <div class="page-header" data-ph>
+        <div class="page-icon" style="background:rgba(79,142,247,.12);color:var(--blue)"><i class="ti ti-topology-star-3"></i></div>
+        <div class="ph-id"><div class="page-title">MultiSend CrossChain</div><div class="page-sub">E2E Bridge Lifecycle · CCTP Message Inspector · Mint Execution</div></div>
+      </div>
       <div class="xd-layout" style="flex:1;overflow-y:auto;min-height:0;display:flex;flex-direction:column;gap:14px;padding:0 16px 32px">
 
         <!-- Row 1: E2E Metric Cards -->
@@ -12887,10 +12990,10 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
 
     <!-- PAGE: SETTINGS -->
     <div class="page" id="page-settings">
-      <div class="page-header">
+      <div class="page-header" data-ph>
         <div class="page-icon" style="background:rgba(123,130,160,.1);color:var(--muted2)"><i class="ti ti-settings"></i></div>
-        <div><div class="page-title">Configuration Center</div><div class="page-sub">Enterprise Settings · Per-user · Encrypted</div></div>
-        <div style="margin-left:auto;display:flex;gap:6px">
+        <div class="ph-id"><div class="page-title">Configuration Center</div><div class="page-sub">Enterprise Settings · Per-user · Encrypted</div></div>
+        <div class="ph-actions">
           <button class="btn" onclick="SettingsService.exportBackup()" style="font-size:9px;padding:3px 8px"><i class="ti ti-download"></i>Export</button>
           <button class="btn" onclick="document.getElementById('stg-import-file').click()" style="font-size:9px;padding:3px 8px"><i class="ti ti-upload"></i>Import</button>
           <input type="file" id="stg-import-file" accept=".json" style="display:none" onchange="SettingsService.importBackup(this)">
@@ -13531,10 +13634,10 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
          PAGE: UNIFIED BALANCE
     ══════════════════════════════════════ -->
     <div class="page" id="page-unified-balance">
-      <div class="page-header">
+      <div class="page-header" data-ph>
         <div class="page-icon" style="background:rgba(6,247,233,.1);color:#06F7E9"><i class="ti ti-chart-donut-3"></i></div>
-        <div><div class="page-title">Unified Balance</div><div class="page-sub">Multi-chain portfolio, analytics and smart actions</div></div>
-        <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+        <div class="ph-id"><div class="page-title">Unified Balance</div><div class="page-sub">Multi-chain portfolio, analytics and smart actions</div></div>
+        <div class="ph-actions">
           <button class="btn" onclick="ubExportCSV()"><i class="ti ti-table-export"></i>Export</button>
           <button class="btn" onclick="ubRefresh()"><i class="ti ti-refresh"></i>Refresh</button>
         </div>
@@ -13788,9 +13891,9 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
         </div>
         <!-- Main chat area -->
         <div class="a2-main">
-          <div class="a2-header">
+          <div class="a2-header" data-ph>
             <div class="a2-header-icon"><i class="ti ti-sparkles"></i></div>
-            <div>
+            <div class="ph-id">
               <div class="a2-header-title">Autonoma 2</div>
               <div class="a2-header-sub" id="a2-header-sub">AI Financial Agent · Arc Mainnet</div>
             </div>
@@ -13862,10 +13965,10 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
         </div>
         <div class="aut-main">
           <!-- Agent workspace top bar -->
-          <div class="aut-workspace-bar">
+          <div class="aut-workspace-bar" data-ph>
             <span class="aut-workspace-title">✦ Autonoma</span>
             <span class="aut-workspace-status"><span class="aut-online-dot"></span> Circle Agent · Arc Mainnet</span>
-            <span style="margin-left:auto;display:flex;align-items:center;gap:6px">
+            <span class="ph-actions">
               <i class="ti ti-brain" style="font-size:12px;color:var(--muted2)"></i>
               <select id="aut-ai-provider" onchange="autSetAiProvider(this.value)" title="AI provider"
                 style="background:var(--card);border:1px solid var(--border2);border-radius:6px;color:var(--text);font-size:9.5px;padding:4px 8px;cursor:pointer;outline:none;font-family:inherit">
@@ -14393,9 +14496,9 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
     <div class="page" id="page-rwa">
       <div class="rwa-shell">
         <!-- Header -->
-        <div class="rwa-header">
+        <div class="rwa-header" data-ph>
           <div class="rwa-header-icon"><i class="ti ti-chart-candle"></i></div>
-          <div>
+          <div class="ph-id">
             <div class="rwa-header-title">RWA Advanced Trading</div>
             <div class="rwa-header-sub">Tokenized real-world assets · onchain stocks · permissioned assets · powered by LI.FI</div>
           </div>
@@ -14616,13 +14719,13 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
     <div class="page" id="page-tax">
       <div class="tax-shell">
         <!-- Header -->
-        <div class="tax-header">
+        <div class="tax-header" data-ph>
           <div class="tax-header-icon"><i class="ti ti-receipt-tax"></i></div>
-          <div>
+          <div class="ph-id">
             <div class="page-title">Tax Reports <span class="nav-new" style="font-size:9px;vertical-align:middle;margin-left:6px">New</span></div>
             <div class="page-sub">On-chain tax analysis · multi-chain · USDC payment · PDF &amp; CSV export</div>
           </div>
-          <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+          <div class="ph-actions">
             <button class="btn" onclick="taxOpenHistory()"><i class="ti ti-history"></i>History</button>
             <button class="btn" id="tax-btn-new" onclick="taxNewReport()"><i class="ti ti-plus"></i>New Report</button>
           </div>
@@ -14826,13 +14929,13 @@ html[data-theme="light"] #trs-capital-hub{--ch-line:#DCE4ED;--ch-surf:#FFFFFF;--
     </div><!-- end #page-tax -->
 
     <div class="page" id="page-aiwallet" lang="en-US" translate="no">
-      <div class="page-header">
+      <div class="page-header" data-ph>
         <div class="page-icon" style="background:rgba(167,139,250,.12);color:var(--purple)"><i class="ti ti-wallet"></i></div>
-        <div>
+        <div class="ph-id">
           <div class="page-title">Circle Agent <span style="font-size:10px;color:var(--muted2);font-weight:400;margin-left:6px">Wallet &amp; Execution Layer</span></div>
           <div class="page-sub">Independent financial execution layer · validates AI intents · executes via Circle AI Smart Wallet · Arc Mainnet</div>
         </div>
-        <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+        <div class="ph-actions">
           <select class="cinput" id="aiw-mode" style="width:150px;cursor:pointer" onchange="AIWallet.setMode(this.value)" title="Wallet mode">
             <option value="hybrid">Hybrid Mode (recommended)</option>
             <option value="ai">Circle Agent (AI Mode)</option>
@@ -18926,6 +19029,8 @@ function showPage(id) {
   document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));
   var navEl = document.getElementById('nav-'+id);
   if (navEl) navEl.classList.add('active');
+  // Unified header: mount the global controls into the active page's header (same tick, no flicker).
+  if (window.PageHeaderRegistry) { try { PageHeaderRegistry.activate(id); } catch (_phErr) {} }
   updateMobileNav(id);
   // Defer heavy ops to let the UI paint first
   setTimeout(function() {
