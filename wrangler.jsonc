@@ -48,6 +48,59 @@
     ]
   },
 
+  // ── Environment-specific Durable Object isolation (Phase 1.0.1D.4.0.3) ──
+  // `wrangler pages deploy` derives the Pages environment from the branch
+  // (production_branch → "production", otherwise → "preview") and applies the
+  // matching `env.<name>` section. This guarantees the GATEWAY_OP_LOCK binding
+  // ALWAYS resolves to the correct Worker:
+  //   production → `elligentt-gateway-op-lock-prod`
+  //   preview    → `elligentt-gateway-op-lock`
+  // No manual PATCH and no cross-environment binding is ever possible.
+  "env": {
+    "preview": {
+      "kv_namespaces": [
+        { "binding": "AUTH_KV", "id": "beae285652be47c993a4113359f22898" },
+        { "binding": "PAYMENT_LINKS", "id": "a7a400f24ad441d29c3ab9e36f62069f" },
+        { "binding": "RATE_LIMIT_KV", "id": "fb9584b52abe49618e4835836c8ec453" }
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "GATEWAY_OP_LOCK", "class_name": "GatewayOpLock", "script_name": "elligentt-gateway-op-lock" }
+        ]
+      },
+      "vars": {
+        "AUTH_MODE": "strict",
+        "RATE_LIMIT_MODE": "enforce",
+        "CIRCUIT_BREAKER": "on",
+        "OBSERVABILITY": "on",
+        "AUDIT": "on",
+        "CORE_ALLOWED_ORIGINS": "https://execdaat.xyz,https://elligentt.xyz,https://elligente.pages.dev,https://elligentttest.pages.dev",
+        "GATEWAY_RPC_URLS": "{\"5042\":\"https://rpc.mainnet.arc.io\",\"1\":\"https://eth.llamarpc.com\",\"10\":\"https://mainnet.optimism.io\",\"137\":\"https://polygon-rpc.com\",\"8453\":\"https://mainnet.base.org\",\"42161\":\"https://arb1.arbitrum.io/rpc\",\"43114\":\"https://api.avax.network/ext/bc/C/rpc\"}"
+      }
+    },
+    "production": {
+      "kv_namespaces": [
+        { "binding": "AUTH_KV", "id": "beae285652be47c993a4113359f22898" },
+        { "binding": "PAYMENT_LINKS", "id": "a7a400f24ad441d29c3ab9e36f62069f" },
+        { "binding": "RATE_LIMIT_KV", "id": "fb9584b52abe49618e4835836c8ec453" }
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "GATEWAY_OP_LOCK", "class_name": "GatewayOpLock", "script_name": "elligentt-gateway-op-lock-prod" }
+        ]
+      },
+      "vars": {
+        "AUTH_MODE": "strict",
+        "RATE_LIMIT_MODE": "enforce",
+        "CIRCUIT_BREAKER": "on",
+        "OBSERVABILITY": "on",
+        "AUDIT": "on",
+        "CORE_ALLOWED_ORIGINS": "https://execdaat.xyz,https://elligentt.xyz,https://elligente.pages.dev,https://elligentttest.pages.dev",
+        "GATEWAY_RPC_URLS": "{\"5042\":\"https://rpc.mainnet.arc.io\",\"1\":\"https://eth.llamarpc.com\",\"10\":\"https://mainnet.optimism.io\",\"137\":\"https://polygon-rpc.com\",\"8453\":\"https://mainnet.base.org\",\"42161\":\"https://arb1.arbitrum.io/rpc\",\"43114\":\"https://api.avax.network/ext/bc/C/rpc\"}"
+      }
+    }
+  },
+
   // ── Durable Object bindings ───────────────────────────────────────────────
   //
   // CF Pages cannot declare DO bindings inline for DOs hosted in a separate Worker.

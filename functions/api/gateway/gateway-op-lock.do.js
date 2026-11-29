@@ -133,6 +133,14 @@ export class GatewayOpLock {
       return json({ record });
     }
 
+    // ── GET /identity — environment identity (GATE D) ────────────────────────
+    // Returns this Worker's GATEWAY_ENV (never the secret). Used by
+    // /api/gateway/health to prove the Pages binding resolves to the correct
+    // environment's Worker (production → 'production', preview → 'preview').
+    if (request.method === 'GET' && action === 'identity') {
+      return json({ env: (this.env && this.env.GATEWAY_ENV) || 'unknown' });
+    }
+
     // ── POST /reserve ────────────────────────────────────────────────────────
     if (request.method === 'POST' && action === 'reserve') {
       let body;

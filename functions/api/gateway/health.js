@@ -32,6 +32,8 @@ export async function onRequestGet(ctx) {
   const doBinding = env && env.GATEWAY_OP_LOCK;
   const kvBinding = env && env.GATEWAY_OPS_KV;
   const prod = isProduction(env);
+  // Expected environment identity (GATE D): from GATEWAY_ENV or the Pages built-in.
+  const expectedEnv = ((env && (env.GATEWAY_ENV || env.CF_PAGES_ENV_NAME)) || '').toLowerCase();
 
   // ── DO probe (non-destructive) ───────────────────────────────────────────
   if (doBinding && typeof doBinding.idFromName === 'function' && typeof doBinding.get === 'function') {
@@ -44,7 +46,24 @@ export async function onRequestGet(ctx) {
       const probeSalt = '0x' + '00'.repeat(32);
       const res = await doStub.fetch('https://internal/status?salt=' + probeSalt, { headers });
       // 404 (no record) = reachable; 401 = bound but DO_INTERNAL_SECRET missing/mismatched.
-      if (res.status === 404) return jsonResp({ ok: true, persistence: 'do', detail: 'GATEWAY_OP_LOCK is reachable.' });
+      if (res.status === 404) {
+        // Reachable + authorized. Prove environment identity (GATE D): the DO must
+        // report the same environment this Pages project expects. A mismatch means
+        // the binding resolves to the other environment's Worker → fail before any
+        // signing/submission.
+        let actualEnv = '';
+        try {
+          const iRes = await doStub.fetch('https://internal/identity', { headers });
+          if (iRes.status === 200) {
+            const identity = await iRes.json();
+            actualEnv = (identity && identity.env ? String(identity.env) : '').toLowerCase();
+          }
+        } catch(_) { /* identity unavailable — fall through (backward compatible) */ }
+        if (expectedEnv && actualEnv && (actualEnv === 'production' || actualEnv === 'preview') && expectedEnv !== actualEnv) {
+          return jsonResp({ ok: false, persistence: 'do', environment: expectedEnv, detail: 'GATEWAY_OP_LOCK environment identity mismatch (expected ' + expectedEnv + ', bound to ' + actualEnv + ').' }, 503);
+        }
+        return jsonResp({ ok: true, persistence: 'do', environment: expectedEnv || actualEnv || 'unknown', detail: 'GATEWAY_OP_LOCK is reachable.' });
+      }
       if (res.status === 401) return jsonResp({ ok: false, persistence: 'do', detail: 'DO_INTERNAL_SECRET is missing or mismatched (DO returned 401).' }, 503);
       return jsonResp({ ok: false, persistence: 'do', detail: 'GATEWAY_OP_LOCK probe returned HTTP ' + res.status + '.' }, 503);
     } catch(_) {

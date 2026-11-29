@@ -8,7 +8,9 @@
     "dev": "vite",
     "sync": "node scripts/verify-shared-sync.cjs",
     "test:send-assets": "vitest run tests/send-assets-precision.test.js tests/balance-service.test.js tests/cpn-toggle-visibility.test.js",
-    "deploy": "node scripts/build.js && npx wrangler pages deploy public/"
+    "deploy": "node scripts/deploy.mjs preview",
+    "deploy:preview": "node scripts/deploy.mjs preview",
+    "deploy:production": "node scripts/deploy.mjs production"
   },
   "devDependencies": {
     "terser": "^5.49.2",
