@@ -41,10 +41,9 @@ describe('Capital Hub — native execution wiring (Phase 1.0.1D.2)', () => {
     expect(manage).toContain("res.status === 'ambiguous'");
   });
 
-  it('native quick-actions (deposit/send/crosschain/withdraw) use data-ch-exec', () => {
-    expect(manage).toContain("var native = (k === 'deposit' || k === 'send' || k === 'crosschain' || k === 'withdraw')");
+  it('native quick-actions (deposit/send/crosschain/withdraw/charge) use data-ch-exec', () => {
+    expect(manage).toContain("var native = (k === 'deposit' || k === 'send' || k === 'crosschain' || k === 'withdraw' || k === 'charge')");
     expect(manage).toContain('data-ch-exec="\' + k + \'"');
-    expect(manage).toContain('data-ch-qa-open="\' + k + \'"'); // charge launcher preserved
   });
 
   it('the delegated listener dispatches data-ch-exec to UI.qaExec', () => {
@@ -83,6 +82,34 @@ describe('Capital Hub — native execution wiring (Phase 1.0.1D.2)', () => {
     const fn = fnOf(html, 'async function _gwResolveIdemKey()');
     expect(fn).toContain('identityNotRequired');
     expect(fn).toContain('return _gwNewLocalIdemKey()');
+  });
+});
+
+describe('Capital Hub — native Charge in USDC (Phase 1.0.1D.4)', () => {
+  it('exposes a reusable CapitalHubCharge engine reusing the existing backends', () => {
+    expect(html).toContain('window.CapitalHubCharge = {');
+    expect(html).toContain('/api/payment-links');
+    expect(html).toContain('/api/invoice');
+    // The engine reuses the configured fee (ElligenteFees), never a new fee.
+    expect(html).toContain('ElligenteFees.PAYLINK_FEE_BPS');
+    expect(html).toContain('ElligenteFees.INVOICE_FEE_BPS');
+  });
+
+  it('qaExec creates a charge natively (no redirect, no signature)', () => {
+    expect(manage).toContain("if (k === 'charge')");
+    expect(manage).toContain('window.CapitalHubCharge');
+    expect(manage).toContain("CHC.create(");
+    expect(manage).toContain("kind: 'charge'");
+  });
+
+  it('charge readiness requires wallet + amount + valid beneficiary (no Gateway balance)', () => {
+    expect(manage).toContain("k === 'charge'");
+    expect(manage).toContain("if (!isAddr(recipientOf(k))) return false; return true;");
+  });
+
+  it('charge settlement is explicitly wallet settlement, never Gateway credit', () => {
+    expect(manage).toContain('not credited to Gateway');
+    expect(manage).toContain('Paid to the beneficiary wallet');
   });
 });
 

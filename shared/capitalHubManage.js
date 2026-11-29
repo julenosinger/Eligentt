@@ -28,13 +28,13 @@
     deposit:    [['Review', 'Check amount, network and fees.'], ['Sign', 'Approve and deposit in your wallet.'], ['Processing', 'The deposit confirms on the source network.'], ['Confirm', 'The credit appears in your Gateway balance.']],
     send:       [['Review', 'Check recipient, network and fees.'], ['Sign', 'Sign the transfer in your wallet.'], ['Processing', 'Circle Gateway processes the transfer.'], ['Confirm', 'Funds are minted on the destination network.']],
     crosschain: [['Review', 'Check destination, recipient and fees.'], ['Sign', 'Sign the transfer in your wallet.'], ['Processing', 'Circle Gateway processes the transfer.'], ['Confirm', 'Funds are minted on the destination network.']],
-    charge:     [['Review', 'Check amount, network and beneficiary.'], ['Sign', 'Wallet authorization, if required.'], ['Processing', 'The payment request is created.'], ['Confirm', 'A payment counts only after it is verified.']],
+    charge:     [['Review', 'Check amount, network, beneficiary and fee.'], ['Create Request', 'The payment request is created (no funds move, no signature needed).'], ['Await Payment', 'The customer pays the link or invoice.'], ['Confirm Payment', 'A payment counts only after on-chain verification.'], ['Settlement', 'Paid to the beneficiary wallet (not credited to Gateway).']],
     withdraw:   [['Review', 'Check network, wallet and fees.'], ['Sign', 'Sign the transfer in your wallet.'], ['Processing', 'Circle Gateway processes the transfer.'], ['Confirm', 'Funds arrive in your wallet.']]
   };
   var M = {
     act: 'deposit', anim: false,
     f: { deposit: { asset: 'USDC', net: 0, amount: '' }, send: { asset: 'USDC', net: 0, to: '', amount: '' }, crosschain: { asset: 'USDC', net: 0, to: null, amount: '' },
-         charge: { net: 0, to: null, desc: '', exp: '', amount: '' }, withdraw: { asset: 'USDC', net: 0, amount: '' } }
+         charge: { type: 'link', net: 0, to: null, name: '', email: '', desc: '', ref: '', exp: '', amount: '' }, withdraw: { asset: 'USDC', net: 0, amount: '' } }
   };
   var TOK = { USDC: '#2775ca', EURC: '#3b82f6', cirBTC: '#f59e0b' };
 
@@ -132,7 +132,22 @@
     var recip = recipientOf(k);
     var rows;
     if (k === 'deposit') rows = [['Estimated fee', NA], ['Estimated time', NA], ['You will deposit', amountText(k)], ['Gateway credit', 'After confirmation and finality']];
-    else if (k === 'charge') rows = [['Amount', amountText(k)], ['Receiving network', net ? esc(net) : NA], ['Beneficiary', recip ? esc(shortAddr(recip)) : NA], ['Expiration', NA], ['Settlement', 'Paid to the beneficiary wallet, not credited to Gateway']];
+    else if (k === 'charge') {
+      var feeBps = 200;
+      try { var EF = (typeof window !== 'undefined' && window.ElligenteFees) ? window.ElligenteFees : null; feeBps = EF ? (f.type === 'invoice' ? (EF.INVOICE_FEE_BPS || 200) : (EF.PAYLINK_FEE_BPS || 200)) : 200; } catch (_) {}
+      var gross = f.amount ? CH.toAtomic(f.amount, 6) : 0n;
+      var feeAmt = (gross * BigInt(feeBps)) / 10000n;
+      rows = [
+        ['Payment type', f.type === 'invoice' ? 'Invoice' : 'Payment Link'],
+        ['Amount', amountText(k)],
+        ['Settlement network', net ? esc(net) : NA],
+        ['Beneficiary', recip ? esc(shortAddr(recip)) : NA],
+        ['Platform fee', (feeBps / 100) + '% ≈ ' + esc(CH.fmt(feeAmt, 6, 6)) + ' USDC'],
+        ['Estimated net amount', esc(CH.fmt(gross - feeAmt, 6, 6)) + ' USDC'],
+        ['Expiration', f.exp && f.exp !== 'never' ? esc(f.exp) : 'Never'],
+        ['Settlement', 'Paid to the beneficiary wallet (not credited to Gateway)']
+      ];
+    }
     else {
       rows = [['Amount', amountText(k)], [k === 'withdraw' ? 'Destination network' : 'Destination', net ? esc(net) : NA]];
       if (k === 'crosschain') rows.unshift(['Source of funds', 'Unified Gateway balance']);
@@ -153,12 +168,13 @@
     return (f.to === null || String(f.to).trim() === '') ? w : String(f.to).trim();
   }
   function isReady(k, g) {
-    if (k !== 'send' && k !== 'crosschain' && k !== 'withdraw' && k !== 'deposit') return false;
+    if (k !== 'send' && k !== 'crosschain' && k !== 'withdraw' && k !== 'deposit' && k !== 'charge') return false;
     if (!CH.wallet()) return false;
-    var f = M.f[k], asset = f.asset, dec = CH.DEC[asset] || 6;
+    var f = M.f[k], asset = k === 'charge' ? 'USDC' : f.asset, dec = CH.DEC[asset] || 6;
     if (!f.amount) return false;
     var a = CH.toAtomic(f.amount, dec);
     if (a == null || a === 0n) return false;
+    if (k === 'charge') { if (!isAddr(recipientOf(k))) return false; return true; }
     if (k === 'send' || k === 'crosschain') { var r = recipientOf(k); if (!isAddr(r)) return false; }
     if (k === 'deposit') {
       // Deposit spends the connected wallet balance on the selected source network
@@ -198,6 +214,38 @@
       // Native deposit: open the existing Gateway deposit engine pre-filled with the
       // selected asset + source network + amount. No redirect out of Manage Funds.
       try { if (typeof UI.launch === 'function') UI.launch('deposit', f.asset, pickNet(f, f.asset), f.amount); } catch (_) {}
+      return;
+    }
+    if (k === 'charge') {
+      // Native Charge: reuse the existing Payment Links / Invoices engines (no redirect,
+      // no financial movement, no signature). Creating a charge only creates a request.
+      var cType = f.type === 'invoice' ? 'invoice' : 'link';
+      var cRecipient = recipientOf('charge');
+      var cNet = pickNet(f, 'USDC');
+      var cChain = chainName('USDC', cNet) || 'Arc Mainnet';
+      var CHC = (typeof window !== 'undefined' && window.CapitalHubCharge) ? window.CapitalHubCharge : null;
+      if (!CHC || typeof CHC.create !== 'function') { showExecState('charge', 'err', 'Billing engine unavailable.'); return; }
+      showExecState('charge', 'info', 'Creating payment request…');
+      try {
+        var cr = await CHC.create({ type: cType, amount: f.amount, recipient: cRecipient, label: f.ref || 'Payment', desc: f.desc, token: 'USDC', chain: cChain, expiry: f.exp || 'never', customerName: f.name, num: f.ref || null });
+        if (cr && cr.ok) {
+          try {
+            CH.record({ id: 'chg:' + cr.id, kind: 'charge', type: 'Charge', asset: 'USDC', amount: String(f.amount).trim(),
+              dstChainId: cNet, recipient: cRecipient, dstName: cChain, chargeId: cr.id, status: 'Processing', ts: Date.now() });
+          } catch (_) {}
+          var cHtml = '<div class="ch-kv"><span>Charge ID</span><span class="ch-mono">' + esc(cr.id) + '</span></div>' +
+            '<div class="ch-kv"><span>Payment link</span><span><a href="' + esc(cr.url) + '" target="_blank" rel="noopener noreferrer" style="word-break:break-all">' + esc(cr.url) + '</a></span></div>' +
+            '<div class="ch-kv"><span>Status</span><span>' + UI.pill('Awaiting Payment', 'blue') + '</span></div>';
+          var detEl = document.getElementById('ch-op-det');
+          if (detEl) detEl.innerHTML = cHtml;
+          showExecState('charge', 'info', 'Payment request created. Copy the link to share.');
+          try { if (typeof toast === 'function') toast('Payment request created', 'success'); } catch (_) {}
+        } else {
+          showExecState('charge', 'err', 'Create failed: ' + (cr && cr.error ? cr.error : 'unknown'));
+        }
+      } catch (e) {
+        showExecState('charge', 'err', 'Create failed: ' + (e && e.message ? e.message : String(e)));
+      }
       return;
     }
     var w = CH.wallet(), asset = f.asset;
@@ -302,10 +350,15 @@
     } else {
       var av = gwAvail(g, asset), avHtml = av != null ? '<b>' + esc(CH.fmt(av, CH.DEC[asset], CH.DEC[asset])) + '</b> ' + esc(asset) : (g.state === 'loading' ? UI.skel(90) : '<span class="ch-dim">Not available</span>');
       if (k === 'charge') {
-        out += fld('Amount', amountField(k, 'USDC', false)) + netSel('Receiving network') +
-          fld('Beneficiary', '<input class="ch-in ch-in-b" id="ch-qf-charge-to" autocomplete="off" spellcheck="false" placeholder="0x…" value="' + esc(f.to === null ? (w || '') : f.to) + '" aria-label="Beneficiary address">', 'full') +
-          fld('Description', '<input class="ch-in ch-in-b" id="ch-qf-charge-desc" maxlength="120" autocomplete="off" placeholder="Optional reference" value="' + esc(f.desc) + '" aria-label="Description">') +
-          fld('Expiration', '<select class="ch-sel" id="ch-qf-charge-exp" disabled aria-label="Expiration"><option>Not supported yet</option></select>');
+        out += fld('Payment type', sel('ch-qf-charge-type', [['link', 'Payment Link'], ['invoice', 'Invoice']], f.type, '')) +
+          fld('Amount', amountField(k, 'USDC', false));
+        out += netSel('Settlement network') +
+          fld('Beneficiary', '<input class="ch-in ch-in-b" id="ch-qf-charge-to" autocomplete="off" spellcheck="false" placeholder="0x…" value="' + esc(f.to === null ? (w || '') : f.to) + '" aria-label="Beneficiary address">', 'full');
+        out += fld('Customer name', '<input class="ch-in" id="ch-qf-charge-name" maxlength="120" autocomplete="off" placeholder="Optional" value="' + esc(f.name) + '" aria-label="Customer name">') +
+          fld('Customer email', '<input class="ch-in" id="ch-qf-charge-email" type="email" maxlength="120" autocomplete="off" placeholder="Optional" value="' + esc(f.email) + '" aria-label="Customer email">');
+        out += fld('Description', '<input class="ch-in ch-in-b" id="ch-qf-charge-desc" maxlength="120" autocomplete="off" placeholder="Optional reference" value="' + esc(f.desc) + '" aria-label="Description">') +
+          fld('Reference ID', '<input class="ch-in" id="ch-qf-charge-ref" maxlength="64" autocomplete="off" placeholder="Optional" value="' + esc(f.ref) + '" aria-label="Reference ID">');
+        out += fld('Expiration', '<select class="ch-sel" id="ch-qf-charge-exp" aria-label="Expiration"><option value="never">Never</option><option value="24h">24 hours</option><option value="7d">7 days</option><option value="30d">30 days</option></select>');
       } else {
         // Layout (Phase 1.0.1D.2.4): row 1 Asset | Gateway available; row 2
         // Destination network | Amount; row 3 Recipient address full-width.
@@ -315,7 +368,7 @@
         else out += fld('Recipient address', '<input class="ch-in ch-in-b" id="ch-qf-' + k + '-to" autocomplete="off" spellcheck="false" placeholder="0x…" value="' + esc(f.to === null ? (w || '') : f.to) + '" aria-label="Recipient address">', 'full');
       }
     }
-    var native = (k === 'deposit' || k === 'send' || k === 'crosschain' || k === 'withdraw');
+    var native = (k === 'deposit' || k === 'send' || k === 'crosschain' || k === 'withdraw' || k === 'charge');
     var ready = native && isReady(k, g);
     out += '</div><div class="ch-hint" id="ch-qf-hint" aria-live="polite">' + hint(k, g) + '</div>';
     if (native) {
@@ -364,7 +417,12 @@
   UI.qaInput = function (id, v) {
     var m = /^ch-qf-([a-z]+)-([a-z]+)$/.exec(id); if (!m || !M.f[m[1]]) return;
     var f = M.f[m[1]], key = m[2];
-    if (key === 'amount') f.amount = String(v).trim(); else if (key === 'to') f.to = String(v).trim(); else if (key === 'desc') f.desc = String(v).slice(0, 120);
+    if (key === 'amount') f.amount = String(v).trim();
+    else if (key === 'to') f.to = String(v).trim();
+    else if (key === 'desc') f.desc = String(v).slice(0, 120);
+    else if (key === 'name') f.name = String(v).slice(0, 120);
+    else if (key === 'email') f.email = String(v).slice(0, 120);
+    else if (key === 'ref') f.ref = String(v).slice(0, 64);
     sync();
   };
   UI.qaChange = function (id, v) {
@@ -372,6 +430,8 @@
     var f = M.f[m[1]];
     if (m[2] === 'asset' && CH.ASSETS.indexOf(v) !== -1) { f.asset = v; f.amount = ''; f.net = 0; }
     else if (m[2] === 'net') f.net = Number(v);
+    else if (m[2] === 'type') f.type = (v === 'invoice') ? 'invoice' : 'link';
+    else if (m[2] === 'exp') f.exp = String(v);
     UI.render();
   };
   UI.qaMax = function (k) {
