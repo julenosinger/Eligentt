@@ -65,6 +65,14 @@ function publicView(link) {
   return pub;
 }
 
+// GATE B — environment isolation for the shared PAYMENT_LINKS KV. The public
+// checkout reads/writes the charge record under the same prefixed key used by the
+// creator, so preview charges never resolve from (or corrupt) production records.
+function chargeStorageKey(env, chargeId) {
+  const prod = env && env.GATEWAY_ENV === 'production';
+  return prod ? chargeId : ('preview:' + chargeId);
+}
+
 export async function onRequestGet(context) {
   const headers = getCorsHeaders(context.request, context.env);
   try {
@@ -74,14 +82,16 @@ export async function onRequestGet(context) {
     const KV = context.env.PAYMENT_LINKS;
     if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
-    const raw = await KV.get(token);
+    const storageKey = chargeStorageKey(context.env, token);
+
+    const raw = await KV.get(storageKey);
     if (!raw) return new Response(JSON.stringify({ error: 'Payment link not found' }), { status: 404, headers });
 
     const link = JSON.parse(raw);
 
     if (link.expiresAt && new Date(link.expiresAt) < new Date() && link.status === 'Active') {
       link.status = 'Expired';
-      await KV.put(token, JSON.stringify(link));
+      await KV.put(storageKey, JSON.stringify(link));
       return new Response(JSON.stringify({ ok: true, link: publicView(link), expired: true }), { status: 200, headers });
     }
 
@@ -90,7 +100,7 @@ export async function onRequestGet(context) {
     }
 
     link.scans = (link.scans || 0) + 1;
-    await KV.put(token, JSON.stringify(link));
+    await KV.put(storageKey, JSON.stringify(link));
 
     link.feeReceiver = RELAYER_CONFIG.TREASURY_VAULT;
     link.feeBps = RELAYER_CONFIG.PAYLINK_FEE_BPS || 200;
@@ -117,7 +127,9 @@ export async function onRequestPost(context) {
     const KV = context.env.PAYMENT_LINKS;
     if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
-    const raw = await KV.get(token);
+    const storageKey = chargeStorageKey(context.env, token);
+
+    const raw = await KV.get(storageKey);
     if (!raw) return new Response(JSON.stringify({ error: 'Payment link not found' }), { status: 404, headers });
 
     const link = JSON.parse(raw);
@@ -128,7 +140,7 @@ export async function onRequestPost(context) {
     if (link.status === 'Expired' || (link.expiresAt && new Date(link.expiresAt) < new Date())) {
       if (link.status !== 'Expired') {
         link.status = 'Expired';
-        await KV.put(token, JSON.stringify(link));
+        await KV.put(storageKey, JSON.stringify(link));
       }
       return new Response(JSON.stringify({ error: 'Payment link expired' }), { status: 410, headers });
     }
@@ -181,7 +193,7 @@ export async function onRequestPost(context) {
       }
       if (claimBody.claimed === 'same') {
         // Same token retry — idempotent: return current state.
-        const freshRaw = await KV.get(token);
+        const freshRaw = await KV.get(storageKey);
         const fresh = freshRaw ? JSON.parse(freshRaw) : link;
         return new Response(JSON.stringify({ ok: true, link: publicView(fresh) }), { status: 200, headers });
       }
@@ -194,7 +206,7 @@ export async function onRequestPost(context) {
         return new Response(JSON.stringify({ error: 'Transaction already used for a different payment' }), { status: 409, headers });
       }
       if (existingClaim === token) {
-        const freshRaw = await KV.get(token);
+        const freshRaw = await KV.get(storageKey);
         const fresh = freshRaw ? JSON.parse(freshRaw) : link;
         return new Response(JSON.stringify({ ok: true, link: publicView(fresh) }), { status: 200, headers });
       }
@@ -323,7 +335,7 @@ export async function onRequestPost(context) {
       chainId: destChainId,
     };
 
-    await KV.put(token, JSON.stringify(link));
+    await KV.put(storageKey, JSON.stringify(link));
 
     return new Response(JSON.stringify({ ok: true, link: publicView(link) }), { status: 200, headers });
   } catch (e) {

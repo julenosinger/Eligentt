@@ -32936,7 +32936,7 @@ window.CapitalHubCharge = {
     try {
       var r = await fetch('/api/payment-links', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-        body: JSON.stringify({ label, amount: amountStr, type: 'fixed', desc, recipient: addr, token, chain, expiry, idempotencyKey: idem }),
+        body: JSON.stringify({ label, amount: amountStr, type: 'fixed', desc, recipient: addr, token, chain, expiry, idempotencyKey: idem, source: 'capital-hub' }),
       });
       var res = await r.json();
       if (r.status === 401) return { ok: false, error: 'auth_required' };
@@ -32963,7 +32963,7 @@ window.CapitalHubCharge = {
     try {
       var r = await fetch('/api/invoice', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-        body: JSON.stringify({ number: num, label: num, amount: amountStr, recipient: addr, recipientName: name, desc: desc, token: 'USDC', chain: chain, expiresAt: expiresAt, idempotencyKey: idem }),
+        body: JSON.stringify({ number: num, label: num, amount: amountStr, recipient: addr, recipientName: name, desc: desc, token: 'USDC', chain: chain, expiresAt: expiresAt, idempotencyKey: idem, source: 'capital-hub' }),
       });
       var res = await r.json();
       if (r.status === 401) return { ok: false, error: 'auth_required' };

@@ -75,6 +75,27 @@ export class GatewayChargeLock {
     this.env = env || {};
   }
 
+  // GATE E — autonomous self-healing. A non-terminal state that is left dangling
+  // (browser closed, crash, timeout) is reconciled by the alarm handler after a
+  // timeout: `reserved` → `failed` (creation never began) and `creating`/`ambiguous`
+  // → `requires_review` (insufficient conclusive evidence). The projection to KV is
+  // then re-run idempotently by the caller from the persisted outbox `result`.
+  async alarm() {
+    const record = await this.storage.get('record');
+    if (!record) return;
+    const from = record.state;
+    if (from === 'reserved') {
+      record.state = 'failed';
+    } else if (from === 'creating' || from === 'ambiguous') {
+      record.state = 'requires_review';
+    } else {
+      return; // terminal (created / failed / requires_review) — nothing to do
+    }
+    record.generation = (record.generation || 0) + 1;
+    record.updatedAt = new Date().toISOString();
+    await this.storage.put('record', record);
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     const action = url.pathname.split('/').pop();
@@ -121,6 +142,8 @@ export class GatewayChargeLock {
         updatedAt: new Date().toISOString(),
       };
       await this.storage.put('record', record);
+      // Arm the self-healing alarm for the non-terminal `reserved` state.
+      try { await this.storage.setAlarm(Date.now() + 120000); } catch (_) {}
       return json({ ok: true, chargeId: record.chargeId, created: true, state: 'reserved', generation: 0 });
     }
 
@@ -159,6 +182,11 @@ export class GatewayChargeLock {
       record.generation = (record.generation || 0) + 1;
       record.updatedAt = new Date().toISOString();
       await this.storage.put('record', record);
+      // Autonomous recovery: terminal states clear the alarm; non-terminal re-arm it.
+      try {
+        if (to === 'created' || to === 'failed') await this.storage.deleteAlarm();
+        else await this.storage.setAlarm(Date.now() + 120000);
+      } catch (_) {}
       return json({ ok: true, state: record.state, generation: record.generation });
     }
 

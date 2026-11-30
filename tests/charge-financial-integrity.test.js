@@ -37,6 +37,7 @@ function makeEnv(kvOverride = {}, chargeDO = null) {
   const env = {
     ALLOWED_ORIGINS: 'https://elligentttest.pages.dev',
     DEV_AUTH_BYPASS: 'false',
+    GATEWAY_ENV: 'production',
     AUTH_KV: makeKV({ [`session:${SID_A}`]: makeSession() }),
     PAYMENT_LINKS: makeKV(kvOverride),
     RATE_LIMIT_KV: makeKV(),
@@ -404,6 +405,25 @@ describe('GatewayChargeLock — atomic one-creation-per-intent (GATE C/D/E)', ()
     const s = await st._enqueue(() => status(lock, 'user-a'));
     expect((await s.json()).record.result).toEqual(result);
   });
+
+  it('autonomous alarm: a dangling creating state self-heals to requires_review', async () => {
+    const st = makeState();
+    const lock = new GatewayChargeLock(st, { CHARGE_DO_INTERNAL_SECRET: SECRET });
+    await st._enqueue(() => reserve(lock, 'chg.intent_alarm', 'hash', 'user-a', 'pl_a'));
+    await st._enqueue(() => update(lock, { state: 'creating', expectGeneration: 0 }));
+    await lock.alarm();   // simulate the alarm firing after a timeout
+    const s = await st._enqueue(() => status(lock, 'user-a'));
+    expect((await s.json()).record.state).toBe('requires_review');
+  });
+
+  it('autonomous alarm: a dangling reserved state self-heals to failed', async () => {
+    const st = makeState();
+    const lock = new GatewayChargeLock(st, { CHARGE_DO_INTERNAL_SECRET: SECRET });
+    await st._enqueue(() => reserve(lock, 'chg.intent_alarm2', 'hash', 'user-a', 'pl_a'));
+    await lock.alarm();
+    const s = await st._enqueue(() => status(lock, 'user-a'));
+    expect((await s.json()).record.state).toBe('failed');
+  });
 });
 
 describe('payment-links.js — outbox recovery after KV loss (GATE D)', () => {
@@ -450,5 +470,41 @@ describe('GatewayChargeLock — unavailable DO fails closed (GATE C)', () => {
     const env = makeEnv();
     const res = await paylinksPost({ request: makeRequest({ label: 'Legacy', amount: '50', type: 'fixed', recipient: RECIPIENT, token: 'USDC', chain: 'Arc Mainnet', expiry: 'never' }), env });
     expect(res.status).toBe(201);
+  });
+});
+
+describe('KV environment isolation (GATE B)', () => {
+  it('preview charge writes under a "preview:" prefix, never the production key', async () => {
+    const env = makeEnv({}, makeChargeDO());
+    env.GATEWAY_ENV = 'preview';
+    const body = { label: 'Test', amount: '50', type: 'fixed', recipient: RECIPIENT, token: 'USDC', chain: 'Arc Mainnet', expiry: 'never', idempotencyKey: 'chg.iso_key_0001', source: 'capital-hub' };
+    const res = await paylinksPost({ request: makeRequest(body), env });
+    expect(res.status).toBe(201);
+    const d = await res.json();
+    const chargeId = d.link.id;                              // canonical (unprefixed)
+    expect(env.PAYMENT_LINKS._store[chargeId]).toBeUndefined();
+    expect(env.PAYMENT_LINKS._store['preview:' + chargeId]).toBeDefined();
+  });
+
+  it('production charge writes under the unprefixed canonical key', async () => {
+    const env = makeEnv({}, makeChargeDO());                 // GATEWAY_ENV = 'production'
+    const body = { label: 'Test', amount: '50', type: 'fixed', recipient: RECIPIENT, token: 'USDC', chain: 'Arc Mainnet', expiry: 'never', idempotencyKey: 'chg.iso_key_0002', source: 'capital-hub' };
+    const res = await paylinksPost({ request: makeRequest(body), env });
+    expect(res.status).toBe(201);
+    const d = await res.json();
+    const chargeId = d.link.id;
+    expect(env.PAYMENT_LINKS._store[chargeId]).toBeDefined();
+    expect(env.PAYMENT_LINKS._store['preview:' + chargeId]).toBeUndefined();
+  });
+});
+
+describe('server-side protected flow (GATE C)', () => {
+  it('source:capital-hub without an idempotency key → 400 (server-enforced, not bypassable)', async () => {
+    const env = makeEnv({}, makeChargeDO());
+    const body = { label: 'Test', amount: '50', type: 'fixed', recipient: RECIPIENT, token: 'USDC', chain: 'Arc Mainnet', expiry: 'never', source: 'capital-hub' }; // NO idempotencyKey
+    const res = await paylinksPost({ request: makeRequest(body), env });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('Idempotency key required');
+    expect(env.PAYMENT_LINKS._store).toEqual({});            // nothing written
   });
 });

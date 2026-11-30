@@ -14,6 +14,11 @@ function atomicToDecimal(atomic, dec) {
   const fracPart = s.slice(-dec);
   return dec > 0 ? intPart + '.' + fracPart : intPart;
 }
+// GATE B — environment isolation for the shared PAYMENT_LINKS KV.
+function chargeStorageKey(env, chargeId) {
+  const prod = env && env.GATEWAY_ENV === 'production';
+  return prod ? chargeId : ('preview:' + chargeId);
+}
 function invoiceCanonicalPayload(body, feeBps) {
   return JSON.stringify([
     canon(String(body.amount || '')),
@@ -163,7 +168,7 @@ export async function onRequestPost(context) {
 
   try {
     const body = await context.request.json();
-    const { id: clientId, idempotencyKey, number, label, amount, recipient, recipientName, desc, token, chain, chainId: bodyChainId, expiresAt } = body;
+    const { id: clientId, idempotencyKey, number, label, amount, recipient, recipientName, desc, token, chain, chainId: bodyChainId, expiresAt, source } = body;
 
     if (!recipient || !ADDR_RE.test(recipient)) {
       return new Response(JSON.stringify({ error: 'Invalid recipient address' }), { status: 400, headers });
@@ -213,6 +218,11 @@ export async function onRequestPost(context) {
       ? ('inv_' + (await sha256Hex('inv-idem:' + _idemKey)).slice(0, 24))
       : ((clientId && TOKEN_RE.test(clientId)) ? clientId : ('inv_' + crypto.randomUUID()));
 
+    // GATE C — SERVER-side protected-flow identification (Capital Hub charge).
+    if (source === 'capital-hub' && !_idemKey) {
+      return new Response(JSON.stringify({ error: 'Idempotency key required' }), { status: 400, headers });
+    }
+
     const KV = context.env.PAYMENT_LINKS;
     if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
@@ -225,10 +235,11 @@ export async function onRequestPost(context) {
       return new Response(JSON.stringify({ error: reserve.error || 'Charge reservation failed' }), { status: 503, headers });
     }
     const _chargeId = reserve.chargeId;
+    const _storageKey = chargeStorageKey(context.env, _chargeId);   // GATE B — env-isolated KV key
 
     // Idempotent retry → recover the original invoice from KV (canonical projection).
     if (reserve.created === false) {
-      const existingRaw = await KV.get(_chargeId);
+      const existingRaw = await KV.get(_storageKey);
       if (existingRaw) {
         let existing = null;
         try { existing = JSON.parse(existingRaw); } catch (_) {}
@@ -248,7 +259,7 @@ export async function onRequestPost(context) {
           const ttl2 = rec.result.expiresAt
             ? Math.max(Math.ceil((new Date(rec.result.expiresAt).getTime() - Date.now()) / 1000) + 86400, 86400)
             : undefined;
-          try { await KV.put(_chargeId, JSON.stringify(rec.result), ttl2 ? { expirationTtl: ttl2 } : undefined); } catch (_) {}
+          try { await KV.put(_storageKey, JSON.stringify(rec.result), ttl2 ? { expirationTtl: ttl2 } : undefined); } catch (_) {}
           return new Response(JSON.stringify({ ok: true, link: _publicView(rec.result), existed: true }), { status: 200, headers });
         }
       }
@@ -256,7 +267,7 @@ export async function onRequestPost(context) {
 
     // Legacy backward compat: non-idempotent creation by client id — ownership check only.
     if (!_idemKey) {
-      const legacyRaw = await KV.get(_chargeId);
+      const legacyRaw = await KV.get(_storageKey);
       if (legacyRaw) {
         let legacy = null;
         try { legacy = JSON.parse(legacyRaw); } catch (_) {}
@@ -328,7 +339,7 @@ export async function onRequestPost(context) {
 
     // Canonical projection (KV). The charge record is the source of truth for Billing.
     try {
-      await KV.put(_chargeId, JSON.stringify(link), ttl ? { expirationTtl: ttl } : undefined);
+      await KV.put(_storageKey, JSON.stringify(link), ttl ? { expirationTtl: ttl } : undefined);
     } catch (_) {
       if (_idemKey) { try { await transitionCharge(context.env, _idemKey, 'failed', 1, _ownerId); } catch (_) {} }
       return new Response(JSON.stringify({ error: 'Charge persistence failed' }), { status: 503, headers });

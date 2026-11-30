@@ -25,12 +25,21 @@ function canonicalPayload(body, feeBps) {
   ]);
 }
 
-// Exact atomic → decimal string (no float). Used to persist authoritative amounts.
+// Atomic → decimal string (no float). Used to persist authoritative amounts.
 function atomicToDecimal(atomic, dec) {
   const s = String(atomic).padStart(dec + 1, '0');
   const intPart = s.slice(0, -dec) || '0';
   const fracPart = s.slice(-dec);
   return dec > 0 ? intPart + '.' + fracPart : intPart;
+}
+
+// GATE B — environment isolation. PAYMENT_LINKS is a SHARED KV across preview and
+// production. In non-production, the charge projection key is prefixed so preview
+// charges never contaminate the production Billing namespace. The canonical
+// chargeId (in URLs, the DO and responses) stays unprefixed.
+function chargeStorageKey(env, chargeId) {
+  const prod = env && env.GATEWAY_ENV === 'production';
+  return prod ? chargeId : ('preview:' + chargeId);
 }
 
 // Atomic charge-intent reservation via the dedicated DO (GATE C — NO KV fallback).
@@ -170,7 +179,7 @@ export async function onRequestPost(context) {
 
   try {
     const body = await context.request.json();
-    const { label, amount, type, desc, recipient, token, chain, chainId: bodyChainId, expiry, idempotencyKey } = body;
+    const { label, amount, type, desc, recipient, token, chain, chainId: bodyChainId, expiry, idempotencyKey, source } = body;
 
     if (!recipient || !/^0x[0-9a-fA-F]{40}$/.test(recipient)) {
       return new Response(JSON.stringify({ error: 'Invalid recipient address' }), { status: 400, headers });
@@ -225,6 +234,14 @@ export async function onRequestPost(context) {
     const _ownerId     = auth.user ? auth.user.userId : null;
     const id = _idemKey ? ('pl_' + (await sha256Hex('pl-idem:' + _idemKey)).slice(0, 28)) : ('pl_' + crypto.randomUUID());
 
+    // GATE C — SERVER-side protected-flow identification. The Capital Hub always
+    // marks its requests with source:'capital-hub'; that flow MUST carry a valid
+    // idempotency key and go through the Charge Lock. This cannot be skipped by
+    // simply omitting the key from the request.
+    if (source === 'capital-hub' && !_idemKey) {
+      return new Response(JSON.stringify({ error: 'Idempotency key required' }), { status: 400, headers });
+    }
+
     const KV = context.env.PAYMENT_LINKS;
     if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
@@ -238,10 +255,11 @@ export async function onRequestPost(context) {
       return new Response(JSON.stringify({ error: reserve.error || 'Charge reservation failed' }), { status: 503, headers });
     }
     const _chargeId = reserve.chargeId;
+    const _storageKey = chargeStorageKey(context.env, _chargeId);   // GATE B — env-isolated KV key
 
     // Idempotent retry → recover the original charge from KV (canonical projection).
     if (reserve.created === false) {
-      const existingRaw = await KV.get(_chargeId);
+      const existingRaw = await KV.get(_storageKey);
       if (existingRaw) {
         let existing = null;
         try { existing = JSON.parse(existingRaw); } catch (_) {}
@@ -263,7 +281,7 @@ export async function onRequestPost(context) {
           const ttl2 = rec.result.expiresAt
             ? Math.max(Math.ceil((new Date(rec.result.expiresAt).getTime() - Date.now()) / 1000) + 86400, 86400)
             : undefined;
-          try { await KV.put(_chargeId, JSON.stringify(rec.result), ttl2 ? { expirationTtl: ttl2 } : undefined); } catch (_) {}
+          try { await KV.put(_storageKey, JSON.stringify(rec.result), ttl2 ? { expirationTtl: ttl2 } : undefined); } catch (_) {}
           return new Response(JSON.stringify({ ok: true, link: _publicView(rec.result), existed: true }), { status: 200, headers });
         }
       }
@@ -324,7 +342,7 @@ export async function onRequestPost(context) {
 
     // Canonical projection (KV). The charge record is the source of truth for Billing.
     try {
-      await KV.put(_chargeId, JSON.stringify(link), ttl ? { expirationTtl: ttl } : undefined);
+      await KV.put(_storageKey, JSON.stringify(link), ttl ? { expirationTtl: ttl } : undefined);
     } catch (_) {
       // Persist failure — mark the intent failed and return a recoverable error.
       if (_idemKey) { try { await transitionCharge(context.env, _idemKey, 'failed', 1, _ownerId); } catch (_) {} }

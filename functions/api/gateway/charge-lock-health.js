@@ -50,7 +50,19 @@ export async function onRequestGet(ctx) {
   const base = { ok: true, bound: true, authenticated: true, detail: 'GATEWAY_CHARGE_LOCK is reachable and authenticated.' };
 
   // ── Opt-in real atomicity test (50 concurrent reserves) ───────────────────
+  // GATE D — this is a MUTATING probe, so it is NOT part of the public read-only
+  // health surface. It is gated to the non-production environment AND requires the
+  // admin internal secret (X-Elligentt-Admin). It is never available in production
+  // and never reachable by unauthenticated external users.
   if (url.searchParams.get('concurrency') === '1') {
+    if (env.GATEWAY_ENV === 'production') {
+      return jsonResp({ ok: false, detail: 'concurrency probe is not available in production.' }, 403);
+    }
+    const adminSecret = env.CHARGE_DO_INTERNAL_SECRET || '';
+    const providedAdmin = request.headers.get('X-Elligentt-Admin') || '';
+    if (!adminSecret || providedAdmin !== adminSecret) {
+      return jsonResp({ ok: false, detail: 'concurrency probe requires admin authorization.' }, 403);
+    }
     try {
       const key = 'test.concurrency.' + Date.now() + '.' + Math.random().toString(36).slice(2, 8);
       const hash = 'test-payload-hash';
