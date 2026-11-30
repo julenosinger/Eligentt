@@ -1,0 +1,82 @@
+/**
+ * CF Pages Function — GET /api/gateway/charge-lock-health
+ *
+ * Phase 1.0.1D.4.2.4 — GATEWAY_CHARGE_LOCK provisioning validation (PREVIEW).
+ *
+ * Non-destructive by default: probes a non-existent idempotency key via the
+ * Charge DO's /status endpoint. A 404 = bound + reachable + authenticated
+ * (the internal secret matched); 401 = secret missing/mismatched; 503 = unbound.
+ *
+ * Opt-in real atomicity test: `?concurrency=1` performs 50 concurrent /reserve
+ * calls against the PROVISIONED SQLite DO for a fresh test intent, and reports
+ * how many returned `created:true` (must be exactly 1) and how many distinct
+ * canonical chargeIds were returned (must be exactly 1). Test data is written
+ * only to the isolated GATEWAY_CHARGE_LOCK namespace — never to KV/Billing.
+ */
+
+function jsonResp(body, status) {
+  return new Response(JSON.stringify(body), {
+    status: status || 200,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  });
+}
+
+export async function onRequestGet(ctx) {
+  const { env, request } = ctx;
+  const doBinding = env && env.GATEWAY_CHARGE_LOCK;
+  const secret = env && env.CHARGE_DO_INTERNAL_SECRET ? env.CHARGE_DO_INTERNAL_SECRET : '';
+  const url = new URL(request.url);
+
+  if (!doBinding || typeof doBinding.idFromName !== 'function' || typeof doBinding.get !== 'function') {
+    return jsonResp({ ok: false, bound: false, detail: 'GATEWAY_CHARGE_LOCK is not bound.' }, 503);
+  }
+
+  const probeHeaders = { 'X-DO-Internal-Secret': secret };
+
+  // ── Non-destructive reachability + auth probe ─────────────────────────────
+  try {
+    const probeStub = doBinding.get(doBinding.idFromName('__charge_health_probe__'));
+    const probe = await probeStub.fetch('https://internal/status', { headers: probeHeaders });
+    if (probe.status === 401) {
+      return jsonResp({ ok: false, bound: true, authenticated: false, detail: 'CHARGE_DO_INTERNAL_SECRET is missing or mismatched (DO returned 401).' }, 503);
+    }
+    if (probe.status !== 404) {
+      return jsonResp({ ok: false, bound: true, detail: 'GATEWAY_CHARGE_LOCK probe returned HTTP ' + probe.status + '.' }, 503);
+    }
+  } catch (_) {
+    return jsonResp({ ok: false, bound: true, authenticated: false, detail: 'GATEWAY_CHARGE_LOCK is bound but unreachable.' }, 503);
+  }
+
+  const base = { ok: true, bound: true, authenticated: true, detail: 'GATEWAY_CHARGE_LOCK is reachable and authenticated.' };
+
+  // ── Opt-in real atomicity test (50 concurrent reserves) ───────────────────
+  if (url.searchParams.get('concurrency') === '1') {
+    try {
+      const key = 'test.concurrency.' + Date.now() + '.' + Math.random().toString(36).slice(2, 8);
+      const hash = 'test-payload-hash';
+      const owner = 'test-owner';
+      const chargeId = 'pl_test_' + (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36));
+      const stub = doBinding.get(doBinding.idFromName(key));
+      const headers = { 'Content-Type': 'application/json', 'X-DO-Internal-Secret': secret };
+      const results = await Promise.all(Array.from({ length: 50 }, () =>
+        stub.fetch('https://internal/reserve', {
+          method: 'POST', headers,
+          body: JSON.stringify({ idempotencyKey: key, payloadHash: hash, ownerId: owner, chargeId }),
+        })
+      ));
+      const bodies = await Promise.all(results.map((r) => r.json().catch(() => ({}))));
+      const createdCount = bodies.filter((b) => b.created === true).length;
+      const notCreated = bodies.filter((b) => b.created === false).length;
+      const distinctChargeIds = new Set(bodies.map((b) => b.chargeId).filter(Boolean)).size;
+      const states = [...new Set(bodies.map((b) => b.state).filter(Boolean))];
+      return jsonResp({
+        ...base,
+        concurrency: { total: results.length, createdCount, notCreated, distinctChargeIds, states, atomic: createdCount === 1 && distinctChargeIds === 1 },
+      });
+    } catch (e) {
+      return jsonResp({ ...base, concurrency: { error: String(e && e.message ? e.message : e) } }, 503);
+    }
+  }
+
+  return jsonResp(base);
+}

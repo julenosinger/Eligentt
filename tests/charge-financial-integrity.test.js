@@ -380,6 +380,49 @@ describe('GatewayChargeLock — atomic one-creation-per-intent (GATE C/D/E)', ()
     expect(rec.status).toBe(200);
     expect((await rec.json()).state).toBe('created');
   });
+
+  it('requires_review: creating → requires_review (insufficient evidence), then resolved', async () => {
+    const st = makeState();
+    const lock = new GatewayChargeLock(st, { CHARGE_DO_INTERNAL_SECRET: SECRET });
+    await st._enqueue(() => reserve(lock, 'chg.intent_rr', 'hash', 'user-a', 'pl_a'));
+    await st._enqueue(() => update(lock, { state: 'creating', expectGeneration: 0 }));
+    const rr = await st._enqueue(() => update(lock, { state: 'requires_review', expectGeneration: 1 }));
+    expect(rr.status).toBe(200);
+    expect((await rr.json()).state).toBe('requires_review');
+    // requires_review → created (reconciliation).
+    const done = await st._enqueue(() => update(lock, { state: 'created', expectGeneration: 2 }));
+    expect(done.status).toBe(200);
+  });
+
+  it('outbox: the canonical result is persisted in SQLite on the way to created', async () => {
+    const st = makeState();
+    const lock = new GatewayChargeLock(st, { CHARGE_DO_INTERNAL_SECRET: SECRET });
+    await st._enqueue(() => reserve(lock, 'chg.intent_outbox', 'hash', 'user-a', 'pl_a'));
+    await st._enqueue(() => update(lock, { state: 'creating', expectGeneration: 0 }));
+    const result = { id: 'pl_a', amountAtomic: '100000000', totalAtomic: '102000000' };
+    await st._enqueue(() => update(lock, { state: 'created', expectGeneration: 1, result }));
+    const s = await st._enqueue(() => status(lock, 'user-a'));
+    expect((await s.json()).record.result).toEqual(result);
+  });
+});
+
+describe('payment-links.js — outbox recovery after KV loss (GATE D)', () => {
+  it('recovers the canonical charge from the DO outbox when KV is empty', async () => {
+    const env = makeEnv({}, makeChargeDO());
+    const body = { label: 'Test', amount: '50', type: 'fixed', recipient: RECIPIENT, token: 'USDC', chain: 'Arc Mainnet', expiry: 'never', idempotencyKey: 'chg.outbox_key_00001' };
+    const r1 = await paylinksPost({ request: makeRequest(body), env });
+    expect(r1.status).toBe(201);
+    const d1 = await r1.json();
+    const chargeId = d1.link.id;
+    // Simulate KV eviction: delete the projection, then retry the same intent.
+    await env.PAYMENT_LINKS.delete(chargeId);
+    const r2 = await paylinksPost({ request: makeRequest(body), env });
+    expect(r2.status).toBe(200);
+    const d2 = await r2.json();
+    expect(d2.existed).toBe(true);
+    expect(d2.link.id).toBe(chargeId);            // same canonical id — no duplication
+    expect(d2.link.amountAtomic).toBe(d1.link.amountAtomic);
+  });
 });
 
 describe('GatewayChargeLock — unavailable DO fails closed (GATE C)', () => {

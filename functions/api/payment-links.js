@@ -61,8 +61,9 @@ async function reserveCharge(env, idempotencyKey, payloadHash, ownerId, chargeId
 }
 
 // Durable lifecycle transition with fencing + ownership (GATE D/E). Best-effort for
-// terminal signalling; the KV projection remains the canonical record.
-async function transitionCharge(env, idempotencyKey, state, expectGeneration, ownerId) {
+// terminal signalling; the KV projection remains the canonical record. An optional
+// `result` is persisted in the DO's outbox when reaching `created`.
+async function transitionCharge(env, idempotencyKey, state, expectGeneration, ownerId, result) {
   const doBinding = env && env.GATEWAY_CHARGE_LOCK;
   if (!doBinding || typeof doBinding.get !== 'function') return { ok: false };
   try {
@@ -72,6 +73,7 @@ async function transitionCharge(env, idempotencyKey, state, expectGeneration, ow
     const body = { state };
     if (expectGeneration !== undefined && expectGeneration !== null) body.expectGeneration = expectGeneration;
     if (ownerId !== undefined && ownerId !== null) body.ownerId = ownerId;
+    if (result !== undefined) body.result = result;
     const res = await stub.fetch('https://internal/update', {
       method: 'POST', headers, body: JSON.stringify(body),
     });
@@ -80,6 +82,22 @@ async function transitionCharge(env, idempotencyKey, state, expectGeneration, ow
     return { ok: true, state: b.state, generation: b.generation };
   } catch (_) {
     return { ok: false };
+  }
+}
+
+// Read the DO's durable record (including the persisted outbox `result`) for recovery.
+async function getChargeRecord(env, idempotencyKey, ownerId) {
+  const doBinding = env && env.GATEWAY_CHARGE_LOCK;
+  if (!doBinding || typeof doBinding.get !== 'function') return null;
+  try {
+    const headers = { 'X-DO-Internal-Secret': env.CHARGE_DO_INTERNAL_SECRET || '' };
+    const stub = doBinding.get(doBinding.idFromName(idempotencyKey));
+    const res = await stub.fetch('https://internal/status?ownerId=' + encodeURIComponent(ownerId || ''), { method: 'GET', headers });
+    if (!res.ok) return null;
+    const b = await res.json();
+    return b && b.record ? b.record : null;
+  } catch (_) {
+    return null;
   }
 }
 
@@ -233,11 +251,23 @@ export async function onRequestPost(context) {
       }
       // KV projection missing. Reconcile by the DO state (GATE D).
       const state = reserve.state || 'reserved';
-      if (state === 'ambiguous' || state === 'failed') {
-        // A previous attempt ended in an unknown/failed result — never auto-recreate.
+      if (state === 'ambiguous' || state === 'requires_review' || state === 'failed') {
+        // A previous attempt ended in an unknown/failed/review result — never auto-recreate.
         return new Response(JSON.stringify({ error: 'charge_reconcile_required', state }), { status: 409, headers });
       }
-      // reserved/creating/created with a missing projection → idempotent re-projection below.
+      // Outbox recovery (GATE D): if the DO already reached `created`, re-project its
+      // persisted canonical result instead of rebuilding (which would change the timestamp).
+      if (state === 'created') {
+        const rec = await getChargeRecord(context.env, _idemKey, _ownerId);
+        if (rec && rec.result) {
+          const ttl2 = rec.result.expiresAt
+            ? Math.max(Math.ceil((new Date(rec.result.expiresAt).getTime() - Date.now()) / 1000) + 86400, 86400)
+            : undefined;
+          try { await KV.put(_chargeId, JSON.stringify(rec.result), ttl2 ? { expirationTtl: ttl2 } : undefined); } catch (_) {}
+          return new Response(JSON.stringify({ ok: true, link: _publicView(rec.result), existed: true }), { status: 200, headers });
+        }
+      }
+      // reserved/creating with a missing projection → idempotent re-projection below.
     }
 
     let expiresAt = null;
@@ -304,12 +334,12 @@ export async function onRequestPost(context) {
     // GATE D: reserved → creating → created (fenced for the creator; recovery path advances idempotently).
     if (_idemKey) {
       if (reserve.created === true) {
-        try { await transitionCharge(context.env, _idemKey, 'created', 1, _ownerId); } catch (_) {}
+        try { await transitionCharge(context.env, _idemKey, 'created', 1, _ownerId, link); } catch (_) {}
       } else {
         // Recovery re-projection: advance any non-terminal state to created (no fencing — idempotent + owner-checked).
         try {
           if (reserve.state === 'reserved') await transitionCharge(context.env, _idemKey, 'creating', undefined, _ownerId);
-          if (reserve.state !== 'created') await transitionCharge(context.env, _idemKey, 'created', undefined, _ownerId);
+          if (reserve.state !== 'created') await transitionCharge(context.env, _idemKey, 'created', undefined, _ownerId, link);
         } catch (_) {}
       }
     }

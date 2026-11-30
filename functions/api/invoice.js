@@ -52,7 +52,7 @@ async function reserveCharge(env, idempotencyKey, payloadHash, ownerId, chargeId
   }
 }
 
-async function transitionCharge(env, idempotencyKey, state, expectGeneration, ownerId) {
+async function transitionCharge(env, idempotencyKey, state, expectGeneration, ownerId, result) {
   const doBinding = env && env.GATEWAY_CHARGE_LOCK;
   if (!doBinding || typeof doBinding.get !== 'function') return { ok: false };
   try {
@@ -62,6 +62,7 @@ async function transitionCharge(env, idempotencyKey, state, expectGeneration, ow
     const body = { state };
     if (expectGeneration !== undefined && expectGeneration !== null) body.expectGeneration = expectGeneration;
     if (ownerId !== undefined && ownerId !== null) body.ownerId = ownerId;
+    if (result !== undefined) body.result = result;
     const res = await stub.fetch('https://internal/update', {
       method: 'POST', headers, body: JSON.stringify(body),
     });
@@ -70,6 +71,21 @@ async function transitionCharge(env, idempotencyKey, state, expectGeneration, ow
     return { ok: true, state: b.state, generation: b.generation };
   } catch (_) {
     return { ok: false };
+  }
+}
+
+async function getChargeRecord(env, idempotencyKey, ownerId) {
+  const doBinding = env && env.GATEWAY_CHARGE_LOCK;
+  if (!doBinding || typeof doBinding.get !== 'function') return null;
+  try {
+    const headers = { 'X-DO-Internal-Secret': env.CHARGE_DO_INTERNAL_SECRET || '' };
+    const stub = doBinding.get(doBinding.idFromName(idempotencyKey));
+    const res = await stub.fetch('https://internal/status?ownerId=' + encodeURIComponent(ownerId || ''), { method: 'GET', headers });
+    if (!res.ok) return null;
+    const b = await res.json();
+    return b && b.record ? b.record : null;
+  } catch (_) {
+    return null;
   }
 }
 
@@ -222,8 +238,19 @@ export async function onRequestPost(context) {
       }
       // KV projection missing. Reconcile by the DO state (GATE D).
       const state = reserve.state || 'reserved';
-      if (state === 'ambiguous' || state === 'failed') {
+      if (state === 'ambiguous' || state === 'requires_review' || state === 'failed') {
         return new Response(JSON.stringify({ error: 'charge_reconcile_required', state }), { status: 409, headers });
+      }
+      // Outbox recovery (GATE D): re-project the DO's persisted canonical result.
+      if (state === 'created') {
+        const rec = await getChargeRecord(context.env, _idemKey, _ownerId);
+        if (rec && rec.result) {
+          const ttl2 = rec.result.expiresAt
+            ? Math.max(Math.ceil((new Date(rec.result.expiresAt).getTime() - Date.now()) / 1000) + 86400, 86400)
+            : undefined;
+          try { await KV.put(_chargeId, JSON.stringify(rec.result), ttl2 ? { expirationTtl: ttl2 } : undefined); } catch (_) {}
+          return new Response(JSON.stringify({ ok: true, link: _publicView(rec.result), existed: true }), { status: 200, headers });
+        }
       }
     }
 
@@ -310,11 +337,11 @@ export async function onRequestPost(context) {
     // GATE D: reserved → creating → created (fenced for the creator; recovery path advances idempotently).
     if (_idemKey) {
       if (reserve.created === true) {
-        try { await transitionCharge(context.env, _idemKey, 'created', 1, _ownerId); } catch (_) {}
+        try { await transitionCharge(context.env, _idemKey, 'created', 1, _ownerId, link); } catch (_) {}
       } else {
         try {
           if (reserve.state === 'reserved') await transitionCharge(context.env, _idemKey, 'creating', undefined, _ownerId);
-          if (reserve.state !== 'created') await transitionCharge(context.env, _idemKey, 'created', undefined, _ownerId);
+          if (reserve.state !== 'created') await transitionCharge(context.env, _idemKey, 'created', undefined, _ownerId, link);
         } catch (_) {}
       }
     }

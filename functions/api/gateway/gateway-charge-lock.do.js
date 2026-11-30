@@ -5,7 +5,7 @@
  * guarantees "one effective creation per financial intent" — a plain KV get/put
  * cannot provide the atomic mutual exclusion required for concurrent requests.
  *
- * Lifecycle: reserved → creating → created | ambiguous | failed.
+ * Lifecycle: reserved → creating → created | ambiguous | requires_review | failed.
  *
  * Fencing (generation): every transition increments a monotonic `generation` counter.
  * An `/update` MAY pass `expectGeneration`; if it does not match the current record's
@@ -13,11 +13,17 @@
  * or retried request from overwriting a more recent state.
  *
  * Authorized transitions (single source of truth):
- *   reserved  → creating | failed
- *   creating  → created | ambiguous | failed
- *   ambiguous → created | failed          (reconciliation only)
- *   created   → (terminal)
- *   failed    → (terminal)
+ *   reserved        → creating | failed
+ *   creating        → created | ambiguous | requires_review | failed
+ *   ambiguous       → created | requires_review | failed   (reconciliation only)
+ *   requires_review → created | failed                     (human/evidence reconciliation)
+ *   created         → (terminal)
+ *   failed          → (terminal)
+ *
+ * Outbox (GATE D): `/update` MAY carry a `result` (the canonical projection record).
+ * It is persisted in SQLite when the state reaches `created`, making the DO a durable
+ * source of truth for the Billing projection. `/status` returns it so the caller can
+ * re-project idempotently after a crash or a lost KV write.
  *
  * Ownership: the record's ownerId is immutable (set on reserve). `/status` and
  * `/update` validate a caller-provided ownerId against it and reject a mismatch (403).
@@ -36,15 +42,16 @@
  * the atomic one-writer-per-intent invariant and the immutability of payloadHash/ownerId.
  */
 
-const VALID_STATES = new Set(['reserved', 'creating', 'created', 'ambiguous', 'failed']);
+const VALID_STATES = new Set(['reserved', 'creating', 'created', 'ambiguous', 'requires_review', 'failed']);
 
 // Authorized transitions (GATE D). Anything else is rejected (409 invalid_transition).
 const TRANSITIONS = {
-  reserved:  ['creating', 'failed'],
-  creating:  ['created', 'ambiguous', 'failed'],
-  ambiguous: ['created', 'failed'],
-  created:   [],
-  failed:    [],
+  reserved:        ['creating', 'failed'],
+  creating:        ['created', 'ambiguous', 'requires_review', 'failed'],
+  ambiguous:       ['created', 'requires_review', 'failed'],
+  requires_review: ['created', 'failed'],
+  created:         [],
+  failed:          [],
 };
 
 function timingSafeEqual(a, b) {
@@ -141,6 +148,11 @@ export class GatewayChargeLock {
       const allowed = TRANSITIONS[record.state] || [];
       if (allowed.indexOf(to) === -1) {
         return json({ error: 'invalid_transition', from: record.state, to }, 409);
+      }
+
+      // Outbox (GATE D): persist the canonical projection record on the way to `created`.
+      if (to === 'created' && body && body.result !== undefined) {
+        record.result = body.result;
       }
 
       record.state = to;
