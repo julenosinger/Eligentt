@@ -49,6 +49,38 @@ export async function onRequestGet(ctx) {
 
   const base = { ok: true, bound: true, authenticated: true, detail: 'GATEWAY_CHARGE_LOCK is reachable and authenticated.' };
 
+  // ── Opt-in autonomous projection test (GATE B) ────────────────────────────
+  // Reserves a synthetic intent, transitions to `creating` with a persisted result,
+  // then triggers the DO alarm to prove the outbox → KV projection (no browser).
+  // Gated identically to the concurrency probe (non-production + admin secret).
+  if (url.searchParams.get('projection') === '1') {
+    if (env.GATEWAY_ENV === 'production') {
+      return jsonResp({ ok: false, detail: 'projection probe is not available in production.' }, 403);
+    }
+    const adminSecret = env.CHARGE_DO_INTERNAL_SECRET || '';
+    const providedAdmin = request.headers.get('X-Elligentt-Admin') || '';
+    if (!adminSecret || providedAdmin !== adminSecret) {
+      return jsonResp({ ok: false, detail: 'projection probe requires admin authorization.' }, 403);
+    }
+    try {
+      const key = 'test.projection.' + Date.now() + '.' + Math.random().toString(36).slice(2, 8);
+      const chargeId = 'pl_test_' + (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36));
+      const result = { id: chargeId, label: 'Synthetic', amountAtomic: '100000000', feeAtomic: '2000000', totalAtomic: '102000000', assetDecimals: 6 };
+      const stub = doBinding.get(doBinding.idFromName(key));
+      const h = { 'Content-Type': 'application/json', 'X-DO-Internal-Secret': secret };
+      await stub.fetch('https://internal/reserve', { method: 'POST', headers: h, body: JSON.stringify({ idempotencyKey: key, payloadHash: 'test-projection-hash', ownerId: 'test-owner', chargeId }) });
+      await stub.fetch('https://internal/update', { method: 'POST', headers: h, body: JSON.stringify({ state: 'creating', expectGeneration: 0, ownerId: 'test-owner', result }) });
+      const alarmRes = await stub.fetch('https://internal/alarm', { method: 'POST', headers: h });
+      const alarmBody = await alarmRes.json().catch(() => ({}));
+      return jsonResp({
+        ...base,
+        projection: { chargeId, state: alarmBody.state, projected: alarmBody.state === 'created' },
+      });
+    } catch (e) {
+      return jsonResp({ ...base, projection: { error: String(e && e.message ? e.message : e) } }, 503);
+    }
+  }
+
   // ── Opt-in real atomicity test (50 concurrent reserves) ───────────────────
   // GATE D — this is a MUTATING probe, so it is NOT part of the public read-only
   // health surface. It is gated to the non-production environment AND requires the

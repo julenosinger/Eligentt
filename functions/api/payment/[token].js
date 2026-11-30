@@ -65,12 +65,11 @@ function publicView(link) {
   return pub;
 }
 
-// GATE B — environment isolation for the shared PAYMENT_LINKS KV. The public
-// checkout reads/writes the charge record under the same prefixed key used by the
-// creator, so preview charges never resolve from (or corrupt) production records.
+// GATE C — environment isolation. The charge projection uses an environment-isolated
+// KV binding (CHARGE_KV preview / PAYMENT_LINKS production), so the key is the
+// canonical chargeId (no prefix).
 function chargeStorageKey(env, chargeId) {
-  const prod = env && env.GATEWAY_ENV === 'production';
-  return prod ? chargeId : ('preview:' + chargeId);
+  return chargeId;
 }
 
 export async function onRequestGet(context) {
@@ -79,7 +78,7 @@ export async function onRequestGet(context) {
     const token = context.params.token;
     if (!token) return new Response(JSON.stringify({ error: 'Token required' }), { status: 400, headers });
 
-    const KV = context.env.PAYMENT_LINKS;
+    const KV = context.env.CHARGE_KV || context.env.PAYMENT_LINKS;
     if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
     const storageKey = chargeStorageKey(context.env, token);
@@ -124,7 +123,7 @@ export async function onRequestPost(context) {
     const token = context.params.token;
     if (!token) return new Response(JSON.stringify({ error: 'Token required' }), { status: 400, headers });
 
-    const KV = context.env.PAYMENT_LINKS;
+    const KV = context.env.CHARGE_KV || context.env.PAYMENT_LINKS;
     if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
     const storageKey = chargeStorageKey(context.env, token);

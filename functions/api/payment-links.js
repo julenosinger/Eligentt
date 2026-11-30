@@ -33,13 +33,12 @@ function atomicToDecimal(atomic, dec) {
   return dec > 0 ? intPart + '.' + fracPart : intPart;
 }
 
-// GATE B — environment isolation. PAYMENT_LINKS is a SHARED KV across preview and
-// production. In non-production, the charge projection key is prefixed so preview
-// charges never contaminate the production Billing namespace. The canonical
-// chargeId (in URLs, the DO and responses) stays unprefixed.
+// GATE C — environment isolation. The charge projection uses an environment-isolated
+// KV binding: CHARGE_KV (preview-only namespace) in preview, PAYMENT_LINKS (shared) in
+// production. Because the namespaces are isolated, the storage key is the canonical
+// chargeId (no prefix). Production and preview never read each other's records.
 function chargeStorageKey(env, chargeId) {
-  const prod = env && env.GATEWAY_ENV === 'production';
-  return prod ? chargeId : ('preview:' + chargeId);
+  return chargeId;
 }
 
 // Atomic charge-intent reservation via the dedicated DO (GATE C — NO KV fallback).
@@ -242,7 +241,7 @@ export async function onRequestPost(context) {
       return new Response(JSON.stringify({ error: 'Idempotency key required' }), { status: 400, headers });
     }
 
-    const KV = context.env.PAYMENT_LINKS;
+    const KV = context.env.CHARGE_KV || context.env.PAYMENT_LINKS;
     if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
     // GATE C: atomic reserve — fail CLOSED. If the DO is unavailable, do not fall

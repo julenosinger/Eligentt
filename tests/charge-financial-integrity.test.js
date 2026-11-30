@@ -431,16 +431,15 @@ describe('GatewayChargeLock — atomic one-creation-per-intent (GATE C/D/E)', ()
     const st = makeState();
     const lock = new GatewayChargeLock(st, {
       CHARGE_DO_INTERNAL_SECRET: SECRET,
-      GATEWAY_ENV: 'preview',
       PAYMENT_LINKS: { put: async (k, v) => { projected[k] = v; } },
     });
     await st._enqueue(() => reserve(lock, 'chg.intent_proj', 'hash', 'user-a', 'pl_a'));
     const result = { id: 'pl_a', amountAtomic: '100000000', totalAtomic: '102000000' };
     await st._enqueue(() => update(lock, { state: 'creating', expectGeneration: 0, result }));
     await lock.alarm();
-    // Projected under the preview: prefix (environment-isolated key).
-    expect(projected['preview:pl_a']).toBeDefined();
-    expect(JSON.parse(projected['preview:pl_a']).id).toBe('pl_a');
+    // Projected under the canonical (unprefixed) key into the isolated namespace.
+    expect(projected['pl_a']).toBeDefined();
+    expect(JSON.parse(projected['pl_a']).id).toBe('pl_a');
     const s = await st._enqueue(() => status(lock, 'user-a'));
     expect((await s.json()).record.state).toBe('created');
   });
@@ -494,27 +493,27 @@ describe('GatewayChargeLock — unavailable DO fails closed (GATE C)', () => {
 });
 
 describe('KV environment isolation (GATE B)', () => {
-  it('preview charge writes under a "preview:" prefix, never the production key', async () => {
+  it('preview charge writes to the isolated CHARGE_KV namespace, never PAYMENT_LINKS', async () => {
     const env = makeEnv({}, makeChargeDO());
     env.GATEWAY_ENV = 'preview';
+    env.CHARGE_KV = makeKV();   // isolated preview namespace
     const body = { label: 'Test', amount: '50', type: 'fixed', recipient: RECIPIENT, token: 'USDC', chain: 'Arc Mainnet', expiry: 'never', idempotencyKey: 'chg.iso_key_0001', source: 'capital-hub' };
     const res = await paylinksPost({ request: makeRequest(body), env });
     expect(res.status).toBe(201);
     const d = await res.json();
-    const chargeId = d.link.id;                              // canonical (unprefixed)
-    expect(env.PAYMENT_LINKS._store[chargeId]).toBeUndefined();
-    expect(env.PAYMENT_LINKS._store['preview:' + chargeId]).toBeDefined();
+    const chargeId = d.link.id;                          // canonical (unprefixed)
+    expect(env.CHARGE_KV._store[chargeId]).toBeDefined();        // written to the isolated namespace
+    expect(env.PAYMENT_LINKS._store[chargeId]).toBeUndefined();  // never the shared production KV
   });
 
-  it('production charge writes under the unprefixed canonical key', async () => {
-    const env = makeEnv({}, makeChargeDO());                 // GATEWAY_ENV = 'production'
+  it('production charge writes to PAYMENT_LINKS (no CHARGE_KV binding)', async () => {
+    const env = makeEnv({}, makeChargeDO());             // GATEWAY_ENV = 'production', no CHARGE_KV
     const body = { label: 'Test', amount: '50', type: 'fixed', recipient: RECIPIENT, token: 'USDC', chain: 'Arc Mainnet', expiry: 'never', idempotencyKey: 'chg.iso_key_0002', source: 'capital-hub' };
     const res = await paylinksPost({ request: makeRequest(body), env });
     expect(res.status).toBe(201);
     const d = await res.json();
     const chargeId = d.link.id;
     expect(env.PAYMENT_LINKS._store[chargeId]).toBeDefined();
-    expect(env.PAYMENT_LINKS._store['preview:' + chargeId]).toBeUndefined();
   });
 });
 

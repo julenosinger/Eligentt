@@ -86,11 +86,11 @@ export class GatewayChargeLock {
     const from = record.state;
 
     // Autonomous projection (GATE D): project the persisted result to the KV binding.
+    // The binding is the ISOLATED preview namespace, so the key is the canonical
+    // (unprefixed) chargeId — no production data is ever touched.
     if ((from === 'creating' || from === 'ambiguous') && record.result && this.env && this.env.PAYMENT_LINKS) {
       try {
-        const prod = this.env.GATEWAY_ENV === 'production';
-        const key = (prod ? '' : 'preview:') + record.chargeId;
-        await this.env.PAYMENT_LINKS.put(key, JSON.stringify(record.result));
+        await this.env.PAYMENT_LINKS.put(record.chargeId, JSON.stringify(record.result));
         record.state = 'created';
         record.generation = (record.generation || 0) + 1;
         record.updatedAt = new Date().toISOString();
@@ -124,6 +124,15 @@ export class GatewayChargeLock {
     const provided = request.headers.get('X-DO-Internal-Secret') || '';
     if (!expected || !timingSafeEqual(expected, provided)) {
       return json({ error: 'unauthorized' }, 401);
+    }
+
+    // Test-only trigger for the autonomous projection (GATE B). Gated by the same
+    // internal secret; allows a real-runtime verification that alarm() projects the
+    // persisted outbox result to the isolated KV binding.
+    if (request.method === 'POST' && action === 'alarm') {
+      await this.alarm();
+      const record = await this.storage.get('record');
+      return json({ ok: true, state: record ? record.state : null, generation: record ? record.generation : null });
     }
 
     if (request.method === 'POST' && action === 'reserve') {

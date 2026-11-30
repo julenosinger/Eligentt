@@ -14,10 +14,11 @@ function atomicToDecimal(atomic, dec) {
   const fracPart = s.slice(-dec);
   return dec > 0 ? intPart + '.' + fracPart : intPart;
 }
-// GATE B — environment isolation for the shared PAYMENT_LINKS KV.
+// GATE B — environment isolation for the charge projection. The KV binding is
+// environment-isolated (CHARGE_KV preview / PAYMENT_LINKS production), so the
+// storage key is the canonical chargeId (no prefix).
 function chargeStorageKey(env, chargeId) {
-  const prod = env && env.GATEWAY_ENV === 'production';
-  return prod ? chargeId : ('preview:' + chargeId);
+  return chargeId;
 }
 function invoiceCanonicalPayload(body, feeBps) {
   return JSON.stringify([
@@ -223,7 +224,7 @@ export async function onRequestPost(context) {
       return new Response(JSON.stringify({ error: 'Idempotency key required' }), { status: 400, headers });
     }
 
-    const KV = context.env.PAYMENT_LINKS;
+    const KV = context.env.CHARGE_KV || context.env.PAYMENT_LINKS;
     if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
     // GATE C: atomic reserve — fail CLOSED (no KV fallback); ownership + payload conflict enforced by the DO.
