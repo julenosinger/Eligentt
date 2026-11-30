@@ -65,7 +65,8 @@
       ],
       "durable_objects": {
         "bindings": [
-          { "name": "GATEWAY_OP_LOCK", "class_name": "GatewayOpLock", "script_name": "elligentt-gateway-op-lock" }
+          { "name": "GATEWAY_OP_LOCK", "class_name": "GatewayOpLock", "script_name": "elligentt-gateway-op-lock" },
+          { "name": "GATEWAY_CHARGE_LOCK", "class_name": "GatewayChargeLock", "script_name": "elligentt-gateway-charge-lock" }
         ]
       },
       "vars": {

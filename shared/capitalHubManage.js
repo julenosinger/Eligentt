@@ -262,9 +262,18 @@
             CH.record({ id: 'chg:' + cr.id, kind: 'charge', type: 'Charge', asset: 'USDC', amount: String(f.amount).trim(),
               dstChainId: cNet, recipient: cRecipient, dstName: cChain, chargeId: cr.id, status: 'Processing', ts: Date.now() });
           } catch (_) {}
+          var isInv = cr.type === 'invoice';
           var cHtml = '<div class="ch-kv"><span>Charge ID</span><span class="ch-mono">' + esc(cr.id) + '</span></div>' +
-            '<div class="ch-kv"><span>Payment link</span><span><a href="' + esc(cr.url) + '" target="_blank" rel="noopener noreferrer" style="word-break:break-all">' + esc(cr.url) + '</a></span></div>' +
-            '<div class="ch-kv"><span>Status</span><span>' + UI.pill('Awaiting Payment', 'blue') + '</span></div>';
+            '<div class="ch-kv"><span>Payment link</span><span class="ch-mono" style="word-break:break-all">' + esc(cr.url) + '</span></div>' +
+            '<div class="ch-kv"><span>Status</span><span>' + UI.pill('Awaiting Payment', 'blue') + '</span></div>' +
+            '<div class="ch-charge-actions">' +
+              '<button type="button" class="ch-act ch-ca" data-ch-charge="copy" data-ch-charge-url="' + esc(cr.url) + '"><i class="ti ti-copy"></i>Copy link</button>' +
+              '<button type="button" class="ch-act ch-ca" data-ch-charge="share" data-ch-charge-url="' + esc(cr.url) + '" data-ch-charge-title="' + esc(isInv ? 'Invoice ' + cr.id : 'Payment link ' + cr.id) + '"><i class="ti ti-share"></i>Share</button>' +
+              '<button type="button" class="ch-act ch-ca" data-ch-charge="qr" data-ch-charge-url="' + esc(cr.url) + '"><i class="ti ti-qrcode"></i>QR code</button>' +
+              (isInv ? '<button type="button" class="ch-act ch-ca" data-ch-charge="pdf" data-ch-charge-id="' + esc(cr.id) + '"><i class="ti ti-file-download"></i>PDF</button>' : '') +
+              '<button type="button" class="ch-act ch-ca" data-ch-charge="billing" data-ch-charge-id="' + esc(cr.id) + '" data-ch-charge-type="' + esc(cr.type || 'link') + '"><i class="ti ti-file-invoice"></i>View in Billing</button>' +
+              '<button type="button" class="ch-act ch-ca" data-ch-charge="another"><i class="ti ti-plus"></i>Create another</button>' +
+            '</div>';
           var detEl = document.getElementById('ch-op-det');
           if (detEl) detEl.innerHTML = cHtml;
           trk('charge', 2, 'active', false);   // request exists; payment is NOT confirmed until verified on-chain
@@ -576,4 +585,40 @@
     }
   } catch (_) {}
   try { document.addEventListener('WALLET_CONNECTED', invalidateDepBal); } catch (_) {}
+
+  // ── Post-creation actions (GATE G) ─────────────────────────────────────────
+  // The module only RENDERS the action buttons and DISPATCHES the clicks. The
+  // actual implementations (copy/share/QR/PDF/view-in-billing) live in
+  // window.CapitalHubChargeActions (index.html), which owns navigation, timers
+  // and the QR surface — keeping this module free of navigation, timers and
+  // network calls (those live in index.html).
+  // "Create another" resets only the form; it never mutates the created charge.
+  function chargeAnother() {
+    try {
+      var cf = M.f.charge;
+      cf.amount = ''; cf.desc = ''; cf.ref = ''; cf.name = ''; cf.email = '';
+      M.anim = true;
+      UI.render();
+    } catch (_) {}
+  }
+  function bindChargeActions() {
+    var sec = document.getElementById('trs-capital-hub');
+    if (!sec || sec.__chChargeBound) return;
+    sec.__chChargeBound = true;
+    sec.addEventListener('click', function (ev) {
+      var t = ev.target && ev.target.closest ? ev.target.closest('[data-ch-charge]') : null;
+      if (!t || t.disabled) return;
+      var act = t.getAttribute('data-ch-charge');
+      if (act === 'another') { chargeAnother(); return; }
+      var CA = (typeof window !== 'undefined' && window.CapitalHubChargeActions) || null;
+      if (!CA || typeof CA[act] !== 'function') return;
+      CA[act]({
+        url: t.getAttribute('data-ch-charge-url'),
+        id: t.getAttribute('data-ch-charge-id'),
+        type: t.getAttribute('data-ch-charge-type'),
+        title: t.getAttribute('data-ch-charge-title'),
+      });
+    });
+  }
+  try { bindChargeActions(); } catch (_) {}
 })();

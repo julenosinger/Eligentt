@@ -33,14 +33,19 @@ function makeRequest(body = {}, sessionToken = SID_A) {
   ]);
   return { method: 'POST', headers: { get: (k) => h.get(k.toLowerCase()) ?? null }, json: async () => body };
 }
-function makeEnv(kvOverride = {}) {
-  return {
+function makeEnv(kvOverride = {}, chargeDO = null) {
+  const env = {
     ALLOWED_ORIGINS: 'https://elligentttest.pages.dev',
     DEV_AUTH_BYPASS: 'false',
     AUTH_KV: makeKV({ [`session:${SID_A}`]: makeSession() }),
     PAYMENT_LINKS: makeKV(kvOverride),
     RATE_LIMIT_KV: makeKV(),
   };
+  if (chargeDO) {
+    env.GATEWAY_CHARGE_LOCK = chargeDO;
+    env.CHARGE_DO_INTERNAL_SECRET = CHARGE_DO_SECRET;
+  }
+  return env;
 }
 
 const { onRequestPost: invoicePost } = await import('../functions/api/invoice.js');
@@ -50,6 +55,35 @@ const { GatewayChargeLock } = await import('../functions/api/gateway/gateway-cha
 const RECIPIENT = '0x1234567890123456789012345678901234567890';
 const KEY_A = 'chg.idem_key_alpha_000001';
 const KEY_B = 'chg.idem_key_beta_000002';
+
+const CHARGE_DO_SECRET = 'charge-lock-secret-1234567890abcdef';
+
+// In-memory DO binding: one GatewayChargeLock instance per idempotency key (name),
+// mirroring Cloudflare's `idFromName` + `get` semantics.
+function makeChargeDO(secret = CHARGE_DO_SECRET) {
+  const instances = new Map();
+  return {
+    idFromName: (name) => ({ name }),
+    get: (id) => ({
+      fetch: (url, init) => {
+        if (!instances.has(id.name)) {
+          const store = new Map();
+          const st = {
+            storage: {
+              get: async (k) => store.has(k) ? store.get(k) : undefined,
+              put: async (k, v) => { store.set(k, v); },
+              delete: async (k) => { store.delete(k); },
+              list: async () => ({ keys: [...store.keys()].map((k) => ({ name: k })) }),
+              getAlarm: async () => null, setAlarm: async () => {}, deleteAlarm: async () => {},
+            },
+          };
+          instances.set(id.name, new GatewayChargeLock(st, { CHARGE_DO_INTERNAL_SECRET: secret }));
+        }
+        return instances.get(id.name).fetch(new Request(url, init));
+      },
+    }),
+  };
+}
 
 describe('payment-links.js — exact precision (GATE B)', () => {
   async function create(amount) {
@@ -107,7 +141,7 @@ describe('payment-links.js — persistent idempotency (GATE C)', () => {
   }
 
   it('same key + same payload → recover the original (no duplication)', async () => {
-    const env = makeEnv();
+    const env = makeEnv({}, makeChargeDO());
     const r1 = await create(env, '50', KEY_A);
     const r2 = await create(env, '50', KEY_A);
     expect(r1.status).toBe(201);
@@ -118,7 +152,7 @@ describe('payment-links.js — persistent idempotency (GATE C)', () => {
   });
 
   it('same key + different payload → 409 conflict', async () => {
-    const env = makeEnv();
+    const env = makeEnv({}, makeChargeDO());
     const r1 = await create(env, '50', KEY_B);
     expect(r1.status).toBe(201);
     const r2 = await create(env, '75', KEY_B);
@@ -133,7 +167,7 @@ describe('invoice.js — persistent idempotency (GATE C)', () => {
   }
 
   it('same key + same payload → recover the original invoice', async () => {
-    const env = makeEnv();
+    const env = makeEnv({}, makeChargeDO());
     const r1 = await create(env, '30', KEY_A);
     const r2 = await create(env, '30', KEY_A);
     expect(r1.status).toBe(201);
@@ -144,7 +178,7 @@ describe('invoice.js — persistent idempotency (GATE C)', () => {
   });
 
   it('same key + different payload → 409 conflict', async () => {
-    const env = makeEnv();
+    const env = makeEnv({}, makeChargeDO());
     const r1 = await create(env, '30', KEY_B);
     expect(r1.status).toBe(201);
     const r2 = await create(env, '40', KEY_B);
@@ -170,7 +204,39 @@ describe('CapitalHubCharge client — exact amount validation (GATE B)', () => {
   });
 });
 
-describe('GatewayChargeLock — atomic one-creation-per-intent (GATE C/J)', () => {
+describe('Capital Hub — post-creation actions (GATE G)', () => {
+  const mg = require('fs').readFileSync(require('path').resolve(__dirname, '..', 'shared', 'capitalHubManage.js'), 'utf8');
+
+  it('renders Copy / Share / QR / PDF / View in Billing / Create another', () => {
+    for (const a of ['data-ch-charge="copy"', 'data-ch-charge="share"', 'data-ch-charge="qr"', 'data-ch-charge="pdf"', 'data-ch-charge="billing"', 'data-ch-charge="another"']) {
+      expect(mg).toContain(a);
+    }
+  });
+
+  it('PDF is only offered for invoices (conditional on cr.type)', () => {
+    expect(mg).toContain("cr.type === 'invoice'");
+  });
+
+  it('Create another resets the form without mutating the created charge', () => {
+    expect(mg).toContain('cf.amount = \'\'');
+    expect(mg).toContain('UI.render();');
+  });
+
+  it('creation reports "Awaiting Payment", never a completed payment', () => {
+    expect(mg).toContain("UI.pill('Awaiting Payment', 'blue')");
+  });
+
+  it('the action implementations live in index.html (module stays presentation-only)', () => {
+    const html2 = require('fs').readFileSync(require('path').resolve(__dirname, '..', 'index.html'), 'utf8');
+    expect(html2).toContain('window.CapitalHubChargeActions');
+    for (const fn of ['copy:', 'share:', 'qr:', 'pdf:', 'billing:']) expect(html2).toContain(fn);
+    // The manage module must not own navigation/timers.
+    expect(mg).not.toContain('setTimeout');
+    expect(mg).not.toContain('showPage(');
+  });
+});
+
+describe('GatewayChargeLock — atomic one-creation-per-intent (GATE C/D/E)', () => {
   const SECRET = 'charge-lock-secret-1234567890abcdef';
 
   function makeState() {
@@ -194,6 +260,8 @@ describe('GatewayChargeLock — atomic one-creation-per-intent (GATE C/J)', () =
     };
   }
 
+  function newLock() { return new GatewayChargeLock(makeState(), { CHARGE_DO_INTERNAL_SECRET: SECRET }); }
+
   function reserve(lock, key, hash, owner, chargeId) {
     return lock.fetch(new Request('https://do/reserve', {
       method: 'POST',
@@ -201,10 +269,24 @@ describe('GatewayChargeLock — atomic one-creation-per-intent (GATE C/J)', () =
       body: JSON.stringify({ idempotencyKey: key, payloadHash: hash, ownerId: owner, chargeId }),
     }));
   }
+  function update(lock, body) {
+    return lock.fetch(new Request('https://do/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DO-Internal-Secret': SECRET },
+      body: JSON.stringify(body),
+    }));
+  }
+  function status(lock, ownerId) {
+    const qs = ownerId ? ('?ownerId=' + encodeURIComponent(ownerId)) : '';
+    return lock.fetch(new Request('https://do/status' + qs, {
+      method: 'GET',
+      headers: { 'X-DO-Internal-Secret': SECRET },
+    }));
+  }
 
   it('50 concurrent reserves of the SAME intent → exactly one created', async () => {
     const st = makeState();
-    const lock = new GatewayChargeLock(st, { DO_INTERNAL_SECRET: SECRET });
+    const lock = new GatewayChargeLock(st, { CHARGE_DO_INTERNAL_SECRET: SECRET });
     const key = 'chg.intent_0001', hash = 'hashA', owner = 'user-a', chargeId = 'pl_fixed_id';
     const results = await Promise.all(Array.from({ length: 50 }, (_, i) =>
       st._enqueue(() => reserve(lock, key, hash, owner, chargeId))
@@ -219,9 +301,111 @@ describe('GatewayChargeLock — atomic one-creation-per-intent (GATE C/J)', () =
 
   it('same key + different payload → 409 conflict', async () => {
     const st = makeState();
-    const lock = new GatewayChargeLock(st, { DO_INTERNAL_SECRET: SECRET });
+    const lock = new GatewayChargeLock(st, { CHARGE_DO_INTERNAL_SECRET: SECRET });
     await st._enqueue(() => reserve(lock, 'chg.intent_0002', 'hashA', 'user-a', 'pl_a'));
     const r2 = await st._enqueue(() => reserve(lock, 'chg.intent_0002', 'hashB', 'user-a', 'pl_b'));
     expect(r2.status).toBe(409);
+  });
+
+  it('distinct intents with IDENTICAL payload are allowed (separate charges)', async () => {
+    // Each idempotency key maps to a DISTINCT DO instance (idFromName), so identical
+    // payloads under different keys must never collide.
+    const a = await reserve(newLock(), 'chg.intent_A', 'sameHash', 'user-a', 'pl_a');
+    const b = await reserve(newLock(), 'chg.intent_B', 'sameHash', 'user-a', 'pl_b');
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect((await a.json()).created).toBe(true);
+    expect((await b.json()).created).toBe(true);
+  });
+
+  it('fencing: a stale writer (wrong expectGeneration) is rejected (409)', async () => {
+    const st = makeState();
+    const lock = new GatewayChargeLock(st, { CHARGE_DO_INTERNAL_SECRET: SECRET });
+    await st._enqueue(() => reserve(lock, 'chg.intent_fence', 'hash', 'user-a', 'pl_a'));
+    // reserved(gen0) → creating(gen1)
+    const t1 = await st._enqueue(() => update(lock, { state: 'creating', expectGeneration: 0 }));
+    expect(t1.status).toBe(200);
+    expect((await t1.json()).generation).toBe(1);
+    // stale: expect gen 0 again (already at 1) → rejected
+    const stale = await st._enqueue(() => update(lock, { state: 'created', expectGeneration: 0 }));
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).error).toBe('stale_writer');
+  });
+
+  it('authorized transitions: reserved → created is rejected (409 invalid_transition)', async () => {
+    const st = makeState();
+    const lock = new GatewayChargeLock(st, { CHARGE_DO_INTERNAL_SECRET: SECRET });
+    await st._enqueue(() => reserve(lock, 'chg.intent_trans', 'hash', 'user-a', 'pl_a'));
+    const bad = await st._enqueue(() => update(lock, { state: 'created', expectGeneration: 0 }));
+    expect(bad.status).toBe(409);
+    expect((await bad.json()).error).toBe('invalid_transition');
+  });
+
+  it('full lifecycle: reserved → creating → created (generation 0→1→2)', async () => {
+    const st = makeState();
+    const lock = new GatewayChargeLock(st, { CHARGE_DO_INTERNAL_SECRET: SECRET });
+    await st._enqueue(() => reserve(lock, 'chg.intent_life', 'hash', 'user-a', 'pl_a'));
+    const t1 = await st._enqueue(() => update(lock, { state: 'creating', expectGeneration: 0 }));
+    const t2 = await st._enqueue(() => update(lock, { state: 'created', expectGeneration: 1 }));
+    expect((await t1.json()).generation).toBe(1);
+    expect((await t2.json()).generation).toBe(2);
+    const s = await st._enqueue(() => status(lock, 'user-a'));
+    expect((await s.json()).record.state).toBe('created');
+  });
+
+  it('ownership: update by a different owner is rejected (403)', async () => {
+    const st = makeState();
+    const lock = new GatewayChargeLock(st, { CHARGE_DO_INTERNAL_SECRET: SECRET });
+    await st._enqueue(() => reserve(lock, 'chg.intent_own', 'hash', 'user-a', 'pl_a'));
+    const r = await st._enqueue(() => update(lock, { state: 'creating', expectGeneration: 0, ownerId: 'user-b' }));
+    expect(r.status).toBe(403);
+    expect((await r.json()).error).toBe('ownership_conflict');
+  });
+
+  it('ownership: status read by a different owner is rejected (403)', async () => {
+    const st = makeState();
+    const lock = new GatewayChargeLock(st, { CHARGE_DO_INTERNAL_SECRET: SECRET });
+    await st._enqueue(() => reserve(lock, 'chg.intent_own2', 'hash', 'user-a', 'pl_a'));
+    const r = await st._enqueue(() => status(lock, 'user-b'));
+    expect(r.status).toBe(403);
+  });
+
+  it('ambiguous reconciliation: creating → ambiguous → created', async () => {
+    const st = makeState();
+    const lock = new GatewayChargeLock(st, { CHARGE_DO_INTERNAL_SECRET: SECRET });
+    await st._enqueue(() => reserve(lock, 'chg.intent_amb', 'hash', 'user-a', 'pl_a'));
+    await st._enqueue(() => update(lock, { state: 'creating', expectGeneration: 0 }));
+    await st._enqueue(() => update(lock, { state: 'ambiguous', expectGeneration: 1 }));
+    const rec = await st._enqueue(() => update(lock, { state: 'created', expectGeneration: 2 }));
+    expect(rec.status).toBe(200);
+    expect((await rec.json()).state).toBe('created');
+  });
+});
+
+describe('GatewayChargeLock — unavailable DO fails closed (GATE C)', () => {
+  it('payment-links without a DO binding returns 503 (no KV fallback)', async () => {
+    const env = makeEnv(); // no GATEWAY_CHARGE_LOCK binding
+    const res = await paylinksPost({ request: makeRequest({ label: 'Test', amount: '50', type: 'fixed', recipient: RECIPIENT, token: 'USDC', chain: 'Arc Mainnet', expiry: 'never', idempotencyKey: KEY_A }), env });
+    expect(res.status).toBe(503);
+    const d = await res.json();
+    expect(d.error).toBe('charge_lock_unavailable');
+    // The KV must NOT contain a charge record (fail closed, no non-atomic write).
+    expect(env.PAYMENT_LINKS._store).toEqual({});
+  });
+
+  it('invoice without a DO binding returns 503 (no KV fallback)', async () => {
+    const env = makeEnv();
+    const body = { number: 'INV-3', label: 'Invoice', amount: '30', recipient: RECIPIENT, recipientName: 'Client', token: 'USDC', chain: 'Arc Mainnet', expiresAt: null, idempotencyKey: KEY_A };
+    const res = await invoicePost({ request: makeRequest(body), env });
+    expect(res.status).toBe(503);
+    const d = await res.json();
+    expect(d.error).toBe('charge_lock_unavailable');
+    expect(env.PAYMENT_LINKS._store).toEqual({});
+  });
+
+  it('non-idempotent creation (no idempotency key) still works without a DO (backward compat)', async () => {
+    const env = makeEnv();
+    const res = await paylinksPost({ request: makeRequest({ label: 'Legacy', amount: '50', type: 'fixed', recipient: RECIPIENT, token: 'USDC', chain: 'Arc Mainnet', expiry: 'never' }), env });
+    expect(res.status).toBe(201);
   });
 });

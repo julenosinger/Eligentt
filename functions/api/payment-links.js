@@ -33,54 +33,54 @@ function atomicToDecimal(atomic, dec) {
   return dec > 0 ? intPart + '.' + fracPart : intPart;
 }
 
-// Atomic charge-intent reservation via the dedicated DO (when bound), else a
-// KV-based idempotent check. The DO enforces "one effective creation per intent".
-async function reserveCharge(env, kv, idempotencyKey, payloadHash, ownerId, chargeId) {
+// Atomic charge-intent reservation via the dedicated DO (GATE C — NO KV fallback).
+// If the DO binding is missing or unavailable, fail CLOSED (recoverable 503); never
+// fall back to a non-atomic KV get/put, which cannot provide mutual exclusion.
+async function reserveCharge(env, idempotencyKey, payloadHash, ownerId, chargeId) {
   const doBinding = env && env.GATEWAY_CHARGE_LOCK;
-  if (doBinding && typeof doBinding.idFromName === 'function' && typeof doBinding.get === 'function') {
-    const headers = { 'Content-Type': 'application/json' };
-    if (env && env.DO_INTERNAL_SECRET) headers['X-DO-Internal-Secret'] = env.DO_INTERNAL_SECRET;
-    try {
-      const doId = doBinding.idFromName(idempotencyKey);
-      const stub = doBinding.get(doId);
-      const res = await stub.fetch('https://internal/reserve', {
-        method: 'POST', headers,
-        body: JSON.stringify({ idempotencyKey, payloadHash, ownerId, chargeId }),
-      });
-      if (res.status === 409) return { ok: false, conflict: true };
-      if (res.status === 401) return { ok: false, error: 'charge_lock_auth_failed' };
-      if (!res.ok) return { ok: false, error: 'charge_lock_unavailable' };
-      const body = await res.json();
-      return { ok: true, chargeId: body.chargeId, created: body.created, state: body.state };
-    } catch (_) {
-      return { ok: false, error: 'charge_lock_unavailable' };
-    }
+  if (!doBinding || typeof doBinding.idFromName !== 'function' || typeof doBinding.get !== 'function') {
+    return { ok: false, error: 'charge_lock_unavailable' };
   }
-  // No DO binding → KV-based idempotency (non-atomic fallback).
-  const existingRaw = await kv.get(chargeId);
-  if (existingRaw) {
-    let existing = null;
-    try { existing = JSON.parse(existingRaw); } catch (_) {}
-    if (existing && existing.payloadHash === payloadHash) {
-      return { ok: true, chargeId, created: false };
-    }
-    return { ok: false, conflict: true };
+  const headers = { 'Content-Type': 'application/json' };
+  if (env && env.CHARGE_DO_INTERNAL_SECRET) headers['X-DO-Internal-Secret'] = env.CHARGE_DO_INTERNAL_SECRET;
+  try {
+    const doId = doBinding.idFromName(idempotencyKey);
+    const stub = doBinding.get(doId);
+    const res = await stub.fetch('https://internal/reserve', {
+      method: 'POST', headers,
+      body: JSON.stringify({ idempotencyKey, payloadHash, ownerId, chargeId }),
+    });
+    if (res.status === 409) return { ok: false, conflict: true };
+    if (res.status === 401) return { ok: false, error: 'charge_lock_auth_failed' };
+    if (!res.ok) return { ok: false, error: 'charge_lock_unavailable' };
+    const body = await res.json();
+    return { ok: true, chargeId: body.chargeId, created: body.created, state: body.state, generation: body.generation };
+  } catch (_) {
+    return { ok: false, error: 'charge_lock_unavailable' };
   }
-  return { ok: true, chargeId, created: true };
 }
 
-// Mark the reserved intent as created (best-effort; the DO state is advisory for recovery).
-async function markChargeCreated(env, idempotencyKey, state) {
+// Durable lifecycle transition with fencing + ownership (GATE D/E). Best-effort for
+// terminal signalling; the KV projection remains the canonical record.
+async function transitionCharge(env, idempotencyKey, state, expectGeneration, ownerId) {
   const doBinding = env && env.GATEWAY_CHARGE_LOCK;
-  if (!doBinding || typeof doBinding.get !== 'function') return;
+  if (!doBinding || typeof doBinding.get !== 'function') return { ok: false };
   try {
     const headers = { 'Content-Type': 'application/json' };
-    if (env && env.DO_INTERNAL_SECRET) headers['X-DO-Internal-Secret'] = env.DO_INTERNAL_SECRET;
+    if (env && env.CHARGE_DO_INTERNAL_SECRET) headers['X-DO-Internal-Secret'] = env.CHARGE_DO_INTERNAL_SECRET;
     const stub = doBinding.get(doBinding.idFromName(idempotencyKey));
-    await stub.fetch('https://internal/update', {
-      method: 'POST', headers, body: JSON.stringify({ state }),
+    const body = { state };
+    if (expectGeneration !== undefined && expectGeneration !== null) body.expectGeneration = expectGeneration;
+    if (ownerId !== undefined && ownerId !== null) body.ownerId = ownerId;
+    const res = await stub.fetch('https://internal/update', {
+      method: 'POST', headers, body: JSON.stringify(body),
     });
-  } catch (_) {}
+    if (!res.ok) return { ok: false, status: res.status };
+    const b = await res.json();
+    return { ok: true, state: b.state, generation: b.generation };
+  } catch (_) {
+    return { ok: false };
+  }
 }
 
 function getCorsHeaders(request, env) {
@@ -210,8 +210,9 @@ export async function onRequestPost(context) {
     const KV = context.env.PAYMENT_LINKS;
     if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
-    // Atomic reserve (DO) or deterministic-id fallback (KV).
-    const reserve = _idemKey ? await reserveCharge(context.env, KV, _idemKey, _payloadHash, _ownerId, id) : { ok: true, chargeId: id, created: true };
+    // GATE C: atomic reserve — fail CLOSED. If the DO is unavailable, do not fall
+    // back to non-atomic KV; return a recoverable 503 instead.
+    const reserve = _idemKey ? await reserveCharge(context.env, _idemKey, _payloadHash, _ownerId, id) : { ok: true, chargeId: id, created: true };
     if (reserve.conflict) {
       return new Response(JSON.stringify({ error: 'Idempotency key conflict' }), { status: 409, headers });
     }
@@ -230,12 +231,24 @@ export async function onRequestPost(context) {
           return new Response(JSON.stringify({ ok: true, link: _publicView(existing), existed: true }), { status: 200, headers });
         }
       }
+      // KV projection missing. Reconcile by the DO state (GATE D).
+      const state = reserve.state || 'reserved';
+      if (state === 'ambiguous' || state === 'failed') {
+        // A previous attempt ended in an unknown/failed result — never auto-recreate.
+        return new Response(JSON.stringify({ error: 'charge_reconcile_required', state }), { status: 409, headers });
+      }
+      // reserved/creating/created with a missing projection → idempotent re-projection below.
     }
 
     let expiresAt = null;
     if (expiry && expiry !== 'never') {
       const map = { '24h': 86400000, '7d': 604800000, '30d': 2592000000 };
       if (map[expiry]) expiresAt = new Date(Date.now() + map[expiry]).toISOString();
+    }
+
+    // GATE D: durable lifecycle — reserved → creating (before any side effect).
+    if (_idemKey && reserve.created === true) {
+      await transitionCharge(context.env, _idemKey, 'creating', 0, _ownerId);
     }
 
     const link = {
@@ -278,10 +291,28 @@ export async function onRequestPost(context) {
     const ttl = expiresAt
       ? Math.max(Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000) + 86400, 86400)
       : undefined;
-    await KV.put(_chargeId, JSON.stringify(link), ttl ? { expirationTtl: ttl } : undefined);
 
-    // Mark the intent as created (durable lifecycle: reserved → creating → created).
-    if (_idemKey) { try { await markChargeCreated(context.env, _idemKey, 'created'); } catch (_) {} }
+    // Canonical projection (KV). The charge record is the source of truth for Billing.
+    try {
+      await KV.put(_chargeId, JSON.stringify(link), ttl ? { expirationTtl: ttl } : undefined);
+    } catch (_) {
+      // Persist failure — mark the intent failed and return a recoverable error.
+      if (_idemKey) { try { await transitionCharge(context.env, _idemKey, 'failed', 1, _ownerId); } catch (_) {} }
+      return new Response(JSON.stringify({ error: 'Charge persistence failed' }), { status: 503, headers });
+    }
+
+    // GATE D: reserved → creating → created (fenced for the creator; recovery path advances idempotently).
+    if (_idemKey) {
+      if (reserve.created === true) {
+        try { await transitionCharge(context.env, _idemKey, 'created', 1, _ownerId); } catch (_) {}
+      } else {
+        // Recovery re-projection: advance any non-terminal state to created (no fencing — idempotent + owner-checked).
+        try {
+          if (reserve.state === 'reserved') await transitionCharge(context.env, _idemKey, 'creating', undefined, _ownerId);
+          if (reserve.state !== 'created') await transitionCharge(context.env, _idemKey, 'created', undefined, _ownerId);
+        } catch (_) {}
+      }
+    }
 
     return new Response(JSON.stringify({ ok: true, link: _publicView(link) }), { status: 201, headers });
   } catch (e) {
