@@ -51,6 +51,7 @@ function makeEnv(kvOverride = {}, chargeDO = null) {
 
 const { onRequestPost: invoicePost } = await import('../functions/api/invoice.js');
 const { onRequestPost: paylinksPost } = await import('../functions/api/payment-links.js');
+const { onRequestPost: capitalHubChargePost } = await import('../functions/api/capital-hub/charge.js');
 const { GatewayChargeLock } = await import('../functions/api/gateway/gateway-charge-lock.do.js');
 
 const RECIPIENT = '0x1234567890123456789012345678901234567890';
@@ -424,6 +425,25 @@ describe('GatewayChargeLock — atomic one-creation-per-intent (GATE C/D/E)', ()
     const s = await st._enqueue(() => status(lock, 'user-a'));
     expect((await s.json()).record.state).toBe('failed');
   });
+
+  it('autonomous projection: alarm projects the outbox result to KV and marks created', async () => {
+    const projected = {};
+    const st = makeState();
+    const lock = new GatewayChargeLock(st, {
+      CHARGE_DO_INTERNAL_SECRET: SECRET,
+      GATEWAY_ENV: 'preview',
+      PAYMENT_LINKS: { put: async (k, v) => { projected[k] = v; } },
+    });
+    await st._enqueue(() => reserve(lock, 'chg.intent_proj', 'hash', 'user-a', 'pl_a'));
+    const result = { id: 'pl_a', amountAtomic: '100000000', totalAtomic: '102000000' };
+    await st._enqueue(() => update(lock, { state: 'creating', expectGeneration: 0, result }));
+    await lock.alarm();
+    // Projected under the preview: prefix (environment-isolated key).
+    expect(projected['preview:pl_a']).toBeDefined();
+    expect(JSON.parse(projected['preview:pl_a']).id).toBe('pl_a');
+    const s = await st._enqueue(() => status(lock, 'user-a'));
+    expect((await s.json()).record.state).toBe('created');
+  });
 });
 
 describe('payment-links.js — outbox recovery after KV loss (GATE D)', () => {
@@ -506,5 +526,44 @@ describe('server-side protected flow (GATE C)', () => {
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe('Idempotency key required');
     expect(env.PAYMENT_LINKS._store).toEqual({});            // nothing written
+  });
+});
+
+describe('Capital Hub charge — dedicated protected endpoint (GATE B)', () => {
+  function realRequest(body) {
+    const headers = new Headers({
+      'content-type': 'application/json',
+      'cookie': `elligente_sid=${SID_A}`,
+      'cf-connecting-ip': '1.2.3.4',
+      'origin': 'https://elligentttest.pages.dev',
+    });
+    return new Request('https://test.local/api/capital-hub/charge', { method: 'POST', headers, body: JSON.stringify(body) });
+  }
+
+  it('requires an idempotency key (400) — server-bound, not bypassable by omission', async () => {
+    const env = makeEnv({}, makeChargeDO());
+    const body = { kind: 'link', label: 'Test', amount: '50', type: 'fixed', recipient: RECIPIENT, token: 'USDC', chain: 'Arc Mainnet', expiry: 'never' }; // NO idempotencyKey
+    const res = await capitalHubChargePost({ request: realRequest(body), env });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('Idempotency key required');
+    expect(env.PAYMENT_LINKS._store).toEqual({});
+  });
+
+  it('delegates to the payment-links handler (kind:link) with server-forced source', async () => {
+    const env = makeEnv({}, makeChargeDO());
+    const body = { kind: 'link', label: 'Test', amount: '50', type: 'fixed', recipient: RECIPIENT, token: 'USDC', chain: 'Arc Mainnet', expiry: 'never', idempotencyKey: 'chg.dedicated_0001' };
+    const res = await capitalHubChargePost({ request: realRequest(body), env });
+    expect(res.status).toBe(201);
+    const d = await res.json();
+    expect(d.link.id).toMatch(/^pl_/);
+  });
+
+  it('delegates to the invoice handler (kind:invoice)', async () => {
+    const env = makeEnv({}, makeChargeDO());
+    const body = { kind: 'invoice', number: 'INV-X', label: 'Invoice', amount: '30', recipient: RECIPIENT, recipientName: 'Client', token: 'USDC', chain: 'Arc Mainnet', expiresAt: null, idempotencyKey: 'chg.dedicated_0002' };
+    const res = await capitalHubChargePost({ request: realRequest(body), env });
+    expect(res.status).toBe(201);
+    const d = await res.json();
+    expect(d.link.id).toMatch(/^inv_/);
   });
 });

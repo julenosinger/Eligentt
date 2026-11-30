@@ -75,15 +75,30 @@ export class GatewayChargeLock {
     this.env = env || {};
   }
 
-  // GATE E — autonomous self-healing. A non-terminal state that is left dangling
-  // (browser closed, crash, timeout) is reconciled by the alarm handler after a
-  // timeout: `reserved` → `failed` (creation never began) and `creating`/`ambiguous`
-  // → `requires_review` (insufficient conclusive evidence). The projection to KV is
-  // then re-run idempotently by the caller from the persisted outbox `result`.
+  // GATE E — autonomous self-healing + projection. A non-terminal state that is
+  // left dangling (browser closed, crash, timeout) is reconciled here. When a KV
+  // binding AND a persisted outbox `result` are available, the canonical record is
+  // projected idempotently (DO → KV) and the state advances to `created`. Otherwise
+  // the state is downgraded: `reserved → failed`, `creating/ambiguous → requires_review`.
   async alarm() {
     const record = await this.storage.get('record');
     if (!record) return;
     const from = record.state;
+
+    // Autonomous projection (GATE D): project the persisted result to the KV binding.
+    if ((from === 'creating' || from === 'ambiguous') && record.result && this.env && this.env.PAYMENT_LINKS) {
+      try {
+        const prod = this.env.GATEWAY_ENV === 'production';
+        const key = (prod ? '' : 'preview:') + record.chargeId;
+        await this.env.PAYMENT_LINKS.put(key, JSON.stringify(record.result));
+        record.state = 'created';
+        record.generation = (record.generation || 0) + 1;
+        record.updatedAt = new Date().toISOString();
+        await this.storage.put('record', record);
+        return;
+      } catch (_) { /* fall through to state downgrade */ }
+    }
+
     if (from === 'reserved') {
       record.state = 'failed';
     } else if (from === 'creating' || from === 'ambiguous') {
@@ -173,8 +188,10 @@ export class GatewayChargeLock {
         return json({ error: 'invalid_transition', from: record.state, to }, 409);
       }
 
-      // Outbox (GATE D): persist the canonical projection record on the way to `created`.
-      if (to === 'created' && body && body.result !== undefined) {
+      // Outbox (GATE D): persist the canonical projection record as soon as it is
+      // available (typically on the way through `creating`), so an autonomous
+      // projection can re-run it after a crash without the caller.
+      if (body && body.result !== undefined) {
         record.result = body.result;
       }
 

@@ -294,10 +294,10 @@ export async function onRequestPost(context) {
       if (map[expiry]) expiresAt = new Date(Date.now() + map[expiry]).toISOString();
     }
 
-    // GATE D: durable lifecycle — reserved → creating (before any side effect).
-    if (_idemKey && reserve.created === true) {
-      await transitionCharge(context.env, _idemKey, 'creating', 0, _ownerId);
-    }
+    // GATE D: durable lifecycle — reserved → creating. The `result` (canonical
+    // projection) is persisted in the DO outbox as soon as it is built, BEFORE the
+    // KV write, so an autonomous projection can re-run it after a crash.
+    // (moved below, after the link is built)
 
     const link = {
       id: _chargeId,
@@ -335,6 +335,12 @@ export async function onRequestPost(context) {
       assetDecimals: _plDecimals,
       payloadHash: _payloadHash,
     };
+
+    // GATE D: reserved → creating, persisting the outbox `result` BEFORE the KV write
+    // so an autonomous projection can re-run it after a crash.
+    if (_idemKey && reserve.created === true) {
+      await transitionCharge(context.env, _idemKey, 'creating', 0, _ownerId, link);
+    }
 
     const ttl = expiresAt
       ? Math.max(Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000) + 86400, 86400)

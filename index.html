@@ -32934,9 +32934,9 @@ window.CapitalHubCharge = {
     if (!/^0x[0-9a-fA-F]{40}$/.test(addr || '')) return { ok: false, error: 'invalid_address' };
     var idem = await this._idemKey({ type: 'link', amount: amountStr, recipient: addr, token: token, chain: chain, expiry: expiry, desc: desc, label: label });
     try {
-      var r = await fetch('/api/payment-links', {
+      var r = await fetch('/api/capital-hub/charge', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-        body: JSON.stringify({ label, amount: amountStr, type: 'fixed', desc, recipient: addr, token, chain, expiry, idempotencyKey: idem, source: 'capital-hub' }),
+        body: JSON.stringify({ kind: 'link', label, amount: amountStr, type: 'fixed', desc, recipient: addr, token, chain, expiry, idempotencyKey: idem }),
       });
       var res = await r.json();
       if (r.status === 401) return { ok: false, error: 'auth_required' };
@@ -32961,9 +32961,9 @@ window.CapitalHubCharge = {
     if (!/^0x[0-9a-fA-F]{40}$/.test(addr || '')) return { ok: false, error: 'invalid_address' };
     var idem = await this._idemKey({ type: 'invoice', amount: amountStr, recipient: addr, token: 'USDC', chain: chain, expiry: opts.expiry || 'never', desc: desc, customerName: name, num: num });
     try {
-      var r = await fetch('/api/invoice', {
+      var r = await fetch('/api/capital-hub/charge', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-        body: JSON.stringify({ number: num, label: num, amount: amountStr, recipient: addr, recipientName: name, desc: desc, token: 'USDC', chain: chain, expiresAt: expiresAt, idempotencyKey: idem, source: 'capital-hub' }),
+        body: JSON.stringify({ kind: 'invoice', number: num, label: num, amount: amountStr, recipient: addr, recipientName: name, desc: desc, token: 'USDC', chain: chain, expiresAt: expiresAt, idempotencyKey: idem }),
       });
       var res = await r.json();
       if (r.status === 401) return { ok: false, error: 'auth_required' };

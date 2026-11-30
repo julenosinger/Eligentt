@@ -328,9 +328,9 @@ export async function onRequestPost(context) {
       payloadHash: _payloadHash,
     };
 
-    // GATE D: durable lifecycle — reserved → creating (before any side effect).
+    // GATE D: reserved → creating, persisting the outbox `result` BEFORE the KV write.
     if (_idemKey && reserve.created === true) {
-      await transitionCharge(context.env, _idemKey, 'creating', 0, _ownerId);
+      await transitionCharge(context.env, _idemKey, 'creating', 0, _ownerId, link);
     }
 
     const ttl = expiresAtIso
