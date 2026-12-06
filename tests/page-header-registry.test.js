@@ -69,7 +69,7 @@ function makeWorld() {
     pages[id] = pg; return pg;
   };
   mk('send'); mk('bridge', { actions: true }); mk('batch'); mk('swap', { hdrCls: 'page-header' }); mk('rwa', { noHeader: true }); mk('recipients', { actions: true });
-  pages.swap._h.attrs = {};                     // Swap's header is NOT a [data-ph] root
+  pages.swap.classList.add('swp-standard');       // Swap's mode is read from this class (mobile Standard mounts, everything else parks)
   const doc = {
     body: new El('body'), readyState: 'complete', adds: [], created: 0,
     getElementById: (id) => root._all().find((e) => e.id === id) || null,
@@ -78,12 +78,14 @@ function makeWorld() {
     addEventListener: (type, fn) => doc.adds.push([type, fn]),
   };
   const showPage = (id) => { Object.values(pages).forEach((p) => p.classList.remove('active')); pages[id].classList.add('active'); win.PageHeaderRegistry.activate(id); };
-  const win = { document: doc };
+  const mq = { matches: false, listeners: [], addEventListener(t, fn) { this.listeners.push(fn); } };
+  const mo = [];
+  const win = { document: doc, matchMedia: () => mq, MutationObserver: class { constructor(cb) { this.cb = cb; mo.push(this); } observe(el, o) { this.el = el; this.opts = o; } } };
   const ctx = { window: win, document: doc, Object, Array, Set };
   win.window = win;
   vm.createContext(ctx);
   vm.runInContext(SRC, ctx);
-  return { win, doc, root, topbar, hamburger, stepper, controls, theme, pill, chip, pages, showPage, REG: win.PageHeaderRegistry, ctx };
+  return { mq, mo, win, doc, root, topbar, hamburger, stepper, controls, theme, pill, chip, pages, showPage, REG: win.PageHeaderRegistry, ctx };
 }
 const key = (w) => (e) => w.doc.adds.filter((a) => a[0] === e);
 
@@ -208,7 +210,55 @@ describe('PageHeaderRegistry: overflow menu for secondary actions', () => {
 
 describe('PageHeaderRegistry: no business logic', () => {
   it('contains no network, wallet, signing, storage or timer code', () => {
-    for (const w of ['fetch(', 'XMLHttpRequest', 'ethers', 'ethereum', 'signTypedData', 'sendTransaction', 'localStorage', 'sessionStorage', 'setInterval', 'setTimeout', 'MutationObserver', 'cloneNode'])
+    for (const w of ['fetch(', 'XMLHttpRequest', 'ethers', 'ethereum', 'signTypedData', 'sendTransaction', 'localStorage', 'sessionStorage', 'setInterval', 'setTimeout', 'cloneNode'])
       expect(SRC, w).not.toContain(w);
+  });
+});
+
+describe('PageHeaderRegistry: Swap mobile Standard (UI-1.0.3)', () => {
+  let w;
+  beforeEach(() => { w = makeWorld(); });
+  const swapHdr = () => w.pages.swap._h;
+  const setMode = (mobile, std) => { w.mq.matches = mobile; w.pages.swap.classList.remove('swp-standard', 'swp-advanced'); w.pages.swap.classList.add(std ? 'swp-standard' : 'swp-advanced'); };
+
+  it('desktop: Swap keeps its own header; the controls stay parked in the topbar and the header never borrows the bar styling', () => {
+    setMode(false, true); w.showPage('swap');
+    expect(w.controls.parentNode).toBe(w.topbar);
+    expect(swapHdr().classList.contains('ph-bar')).toBe(false);
+    expect(w.topbar.classList.contains('ph-empty')).toBe(false);
+  });
+  it('mobile Standard: the Swap header becomes the single top bar (same nodes moved in)', () => {
+    setMode(true, true); w.showPage('swap');
+    expect(swapHdr().classList.contains('ph-bar')).toBe(true);
+    expect(swapHdr().contains(w.controls) && swapHdr().contains(w.hamburger)).toBe(true);
+    expect(w.topbar.classList.contains('ph-empty')).toBe(true);
+    expect(w.theme.handler()).toBe('orig:theme-toggle-btn');
+  });
+  it('mobile Advanced: parked again and the bar styling is released (the terminal bar is the top bar there)', () => {
+    setMode(true, true); w.showPage('swap');
+    setMode(true, false); w.mo[0].cb();                                   // the single class observer fires
+    expect(w.controls.parentNode).toBe(w.topbar);
+    expect(swapHdr().classList.contains('ph-bar')).toBe(false);
+    setMode(true, true); w.mo[0].cb();
+    expect(swapHdr().classList.contains('ph-bar') && swapHdr().contains(w.controls)).toBe(true);
+  });
+  it('crossing the 768px breakpoint re-evaluates the mode (matchMedia change)', () => {
+    setMode(true, true); w.showPage('swap');
+    w.mq.matches = false; w.mq.listeners.forEach((f) => f());
+    expect(w.controls.parentNode).toBe(w.topbar); expect(swapHdr().classList.contains('ph-bar')).toBe(false);
+    w.mq.matches = true; w.mq.listeners.forEach((f) => f());
+    expect(swapHdr().contains(w.controls)).toBe(true);
+  });
+  it('leaving Swap clears its borrowed bar class and hands the controls to the next page', () => {
+    setMode(true, true); w.showPage('swap'); w.showPage('bridge');
+    expect(swapHdr().classList.contains('ph-bar')).toBe(false);
+    expect(w.pages.bridge._h.contains(w.controls)).toBe(true);
+  });
+  it('uses exactly one MutationObserver, scoped to #page-swap and its class attribute, and one matchMedia listener', () => {
+    expect(w.mo.length).toBe(1);
+    expect(w.mo[0].el.id).toBe('page-swap'); expect(w.mo[0].opts).toEqual({ attributes: true, attributeFilter: ['class'] });
+    expect(w.mq.listeners.length).toBe(1);
+    for (let i = 0; i < 40; i++) { setMode(i % 2 === 0, i % 3 !== 0); w.showPage(['swap', 'bridge', 'send'][i % 3]); w.mo[0].cb(); }
+    expect(w.mo.length).toBe(1); expect(w.mq.listeners.length).toBe(1);
   });
 });

@@ -15,11 +15,13 @@
  * and no business logic lives here: the registry never signs, approves, sends or
  * fetches anything.
  *
- * Pages that must keep their own chrome (Swap) register mode:'park': the global
- * controls stay in the .topbar, exactly as before.
+ * Pages that must keep their own chrome register mode:'park': the global
+ * controls stay in the .topbar, exactly as before. Swap uses a mode FUNCTION: on mobile
+ * Standard it mounts into its own header (hamburger, network, wallet and the settings gear
+ * all in the top bar, like every other tab); on desktop and in Advanced it stays parked.
  *
  * Public API (window.PageHeaderRegistry):
- *    register(pageId, spec)   spec = { mode:'mount'|'park', stepper:Boolean, onEnter(root), onLeave(root) }
+ *    register(pageId, spec)   spec = { mode:'mount'|'park'|function, transient:Boolean, stepper:Boolean, onEnter(root), onLeave(root) }
  *    activate(pageId)         called by showPage(); idempotent
  *    current()                { page, root, mode }
  *    list()                   registered page ids
@@ -55,11 +57,16 @@
     if (!id) return;
     var o = s || {};
     REG[id] = {
-      mode: o.mode === 'park' ? 'park' : 'mount',
+      mode: typeof o.mode === 'function' ? o.mode : (o.mode === 'park' ? 'park' : 'mount'),
+      transient: !!o.transient,       // header only borrows the bar styling while mounted (Swap)
       stepper: !!o.stepper,
       onEnter: typeof o.onEnter === 'function' ? o.onEnter : null,
       onLeave: typeof o.onLeave === 'function' ? o.onLeave : null
     };
+  }
+
+  function modeOf(sp) {
+    try { return (typeof sp.mode === 'function' ? sp.mode() : sp.mode) === 'park' ? 'park' : 'mount'; } catch (_) { return 'park'; }
   }
 
   function rootOf(id) {
@@ -129,17 +136,18 @@
     syncTopbar();
   }
 
-  function activate(id) {
+  function activate(id, force) {
     if (!id) return;
     var s = spec(id);
     var e = slots();
     if (!e) return;
-    var root = s.mode === 'park' ? null : rootOf(id);
-    var inPlace = state.page === id && (root ? e.controls && e.controls.parentNode === root : e.controls && e.controls.parentNode === e.topbar);
+    var root = modeOf(s) === 'park' ? null : rootOf(id);
+    var inPlace = !force && state.page === id && (root ? e.controls && e.controls.parentNode === root : e.controls && e.controls.parentNode === e.topbar);
     if (inPlace) return;
     var prev = spec(state.page);
     if (state.page && prev.onLeave) { try { prev.onLeave(state.root); } catch (_) {} }
     closeMore();
+    if (state.root && prev.transient && state.root !== root) state.root.classList.remove('ph-bar', 'ph-more-open');
     if (root) { mount(root, s); } else { park(); }
     state.page = id;
     state.root = root;
@@ -148,10 +156,27 @@
     if (s.onEnter) { try { s.onEnter(root); } catch (_) {} }
   }
 
+  // Re-evaluate the current page when its mode may have changed (viewport crossing the
+  // mobile breakpoint, or Swap switching Standard <-> Advanced). Cheap and idempotent.
+  function refresh() {
+    var id = state.page;
+    if (!id) return;
+    if (modeOf(spec(id)) === state.mode) return;          // already in the right place
+    activate(id, true);
+  }
+
   // One delegated listener pair for the overflow popover (registered once).
   function wire() {
     if (wired) return;
     wired = true;
+    try {
+      if (window.matchMedia) {
+        var mq = window.matchMedia('(max-width:768px)');
+        if (mq.addEventListener) mq.addEventListener('change', refresh); else if (mq.addListener) mq.addListener(refresh);
+      }
+      var sw = byId('page-swap');                         // one observer, class attribute only
+      if (sw && window.MutationObserver) new window.MutationObserver(refresh).observe(sw, { attributes: true, attributeFilter: ['class'] });
+    } catch (_) {}
     document.addEventListener('click', function (ev) {
       var t = ev.target;
       var btn = t && t.closest ? t.closest('#ph-more') : null;
@@ -187,12 +212,21 @@
   }
 
   // Pages that need non-default behaviour. Everything else mounts into its [data-ph] header.
-  register('swap', { mode: 'park' });          // Swap keeps its own header and top bar logic
+  // Swap keeps its own chrome, except on mobile Standard where its header becomes the single top bar.
+  register('swap', {
+    transient: true,
+    mode: function () {
+      var pg = byId('page-swap');
+      var mobile = !!(window.matchMedia && window.matchMedia('(max-width:768px)').matches);
+      return (mobile && pg && pg.classList.contains('swp-standard')) ? 'mount' : 'park';
+    }
+  });
   register('batch', { stepper: true });        // workflow stepper lives in the Batch bar
 
   window.PageHeaderRegistry = {
     register: register,
     activate: activate,
+    refresh: refresh,
     current: function () { return { page: state.page, root: state.root, mode: state.mode }; },
     list: function () { return Object.keys(REG); },
     _closeMore: closeMore

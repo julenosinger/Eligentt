@@ -88,7 +88,7 @@ for (const [id, title] of Object.entries(PAGES)) {
     if (m.dupIds) fail(id, 'duplicated control ids');
     const std = await page.evaluate(() => { const h = document.getElementById('swp-std-header'); const t = document.querySelector('.topbar'); const r = h && h.getBoundingClientRect(); return { h: r ? Math.round(r.height) : 0, topbar: t ? t.getBoundingClientRect().height : 0 }; });
     if (width >= 769 && std.topbar !== 0) fail(id, 'Swap Standard must keep the top bar hidden (original behaviour)');
-    if (std.h < 55) fail(id, 'Swap Standard header changed height: ' + std.h);
+    if (width >= 769 ? std.h !== 63 : std.h < 44) fail(id, 'Swap Standard header height: ' + std.h + ' (desktop must stay 63px; mobile is the single top bar, see swap-mobile-header.mjs)');
     continue;
   }
   if (m.topbarVisible) fail(id, 'second bar still visible (.topbar ' + m.topbarH + 'px)');

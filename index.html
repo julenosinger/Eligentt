@@ -8453,6 +8453,16 @@ html[data-theme="light"] #trs-capital-hub{--ch-t1:rgba(13,148,136,.08);--ch-t2:r
   .ph-bar #chip-lbl{max-width:52px}
 }
 @media (prefers-reduced-motion:reduce){.ph-more{transition:none}}
+/* Swap on mobile Standard (UI-1.0.3): its header becomes the single top bar (hamburger, title, overflow menu with
+   History + Slippage, theme, network, wallet) - same pattern as the other tabs. Applies only while the registry
+   has mounted the controls into it, so without JS the terminal bar keeps working. */
+.swp-std-header:not(.ph-bar) .ph-actions{margin-left:auto;display:flex;gap:8px;align-items:center}   /* desktop / not mounted: exactly the previous inline layout */
+.swp-std-header .swp-slip-btn{display:none}
+@media(max-width:768px){
+  #page-swap.swp-standard:has(#swp-std-header.ph-bar) .st-header{display:none !important}
+  #swp-std-header.ph-bar .swp-slip-btn{display:inline-flex;align-items:center;gap:6px}
+  #swp-std-header.ph-bar .swp-hist-btn-label{display:inline}
+}
 </style>
 </head>
 <body>
@@ -9319,14 +9329,14 @@ html[data-theme="light"] #trs-capital-hub{--ch-t1:rgba(13,148,136,.08);--ch-t2:r
     ══════════════════════════════════════ -->
     <div class="page" id="page-swap">
       <!-- Standard-mode page header (legacy simple-DEX; hidden in Advanced) -->
-      <div class="page-header swp-std-header" id="swp-std-header">
+      <div class="page-header swp-std-header" id="swp-std-header" data-ph>
         <div class="page-icon" style="background:rgba(167,139,250,.12);color:var(--purple)"><i class="ti ti-arrows-exchange"></i></div>
-        <div>
+        <div class="ph-id">
           <div class="page-title">Swap Tokens</div>
           <div class="page-sub"><span class="swp-live-dot" style="width:6px;height:6px;border-radius:50%;background:var(--green);display:inline-block;margin-right:4px;animation:pulse 1.8s ease-in-out infinite"></span>Live · Multi-Token DEX · Arc Mainnet</div>
         </div>
-        <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
-          <button class="btn" onclick="swpToggleSettings()" title="Slippage settings" style="display:none"><i class="ti ti-settings"></i>Slippage</button>
+        <div class="ph-actions">
+          <button class="btn swp-slip-btn" onclick="swpToggleSettings()" title="Slippage settings" aria-label="Slippage settings"><i class="ti ti-settings"></i>Slippage</button>
           <button class="swp-hist-btn" id="swp-hist-btn" onclick="swpOpenHistory()" title="View swap history"><i class="ti ti-history"></i><span class="swp-hist-btn-label">History</span></button>
           <div class="st-wallet-btn" onclick="walletChipClick()" title="Connect wallet">
             <span class="st-wallet-dot" id="swp-std-wallet-indicator"></span>

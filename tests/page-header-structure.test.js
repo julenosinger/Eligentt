@@ -38,12 +38,24 @@ describe('every routed page owns exactly one header root', () => {
       expect((html.slice(p.start, p.end).match(/\sdata-ph(?=[\s>])/g) || []).length).toBe(1);
     });
   }
-  it('Swap keeps its own header and is NOT adopted (registered as park)', () => {
+  it('Swap header: unchanged markup, adopted ONLY on mobile Standard (mode function, transient, one root)', () => {
     const p = P.find((x) => x.id === 'swap');
     const seg = html.slice(p.start, p.end);
-    expect(seg).toContain('class="page-header swp-std-header" id="swp-std-header"');
-    expect(seg).not.toContain('data-ph');
-    expect(fs.readFileSync(path.join(root, 'shared/pageHeader.js'), 'utf8')).toContain("register('swap', { mode: 'park' })");
+    expect(seg).toContain('class="page-header swp-std-header" id="swp-std-header" data-ph>');
+    expect((seg.match(/\sdata-ph(?=[\s>])/g) || []).length).toBe(1);
+    const js = fs.readFileSync(path.join(root, 'shared/pageHeader.js'), 'utf8');
+    expect(js).toContain("register('swap', {");
+    expect(js).toContain('transient: true');
+    expect(js).toContain("swp-standard");
+    expect(js).toContain("(max-width:768px)");
+    expect(js).not.toContain("register('swap', { mode: 'park' })");
+  });
+  it('Swap on mobile Standard: terminal bar hidden ONLY while the header owns the controls (no JS = no lost controls)', () => {
+    expect(html).toContain('#page-swap.swp-standard:has(#swp-std-header.ph-bar) .st-header{display:none !important}');
+    expect(html).toContain('.swp-std-header:not(.ph-bar) .ph-actions{margin-left:auto;display:flex;gap:8px;align-items:center}');
+    expect(html).toContain('.swp-std-header .swp-slip-btn{display:none}');
+    expect(html).toContain('onclick="swpToggleSettings()" title="Slippage settings"');     // same existing handler, no new logic
+    expect(html).toContain('onclick="swpOpenHistory()"');
   });
   it('.ph-actions / .ph-primary groups are DIRECT children of their header root (the registry relies on :scope >)', () => {
     for (const p of P) {
