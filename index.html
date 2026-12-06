@@ -8457,10 +8457,10 @@ html[data-theme="light"] #trs-capital-hub{--ch-t1:rgba(13,148,136,.08);--ch-t2:r
    History + Slippage, theme, network, wallet) - same pattern as the other tabs. Applies only while the registry
    has mounted the controls into it, so without JS the terminal bar keeps working. */
 .swp-std-header:not(.ph-bar) .ph-actions{margin-left:auto;display:flex;gap:8px;align-items:center}   /* desktop / not mounted: exactly the previous inline layout */
-.swp-std-header .swp-slip-btn{display:none}
+.swp-std-header .swp-hdr-slip{display:none}
 @media(max-width:768px){
   #page-swap.swp-standard:has(#swp-std-header.ph-bar) .st-header{display:none !important}
-  #swp-std-header.ph-bar .swp-slip-btn{display:inline-flex;align-items:center;gap:6px}
+  #swp-std-header.ph-bar .swp-hdr-slip{display:inline-flex;align-items:center;gap:6px}
   #swp-std-header.ph-bar .swp-hist-btn-label{display:inline}
 }
 </style>
@@ -9336,7 +9336,7 @@ html[data-theme="light"] #trs-capital-hub{--ch-t1:rgba(13,148,136,.08);--ch-t2:r
           <div class="page-sub"><span class="swp-live-dot" style="width:6px;height:6px;border-radius:50%;background:var(--green);display:inline-block;margin-right:4px;animation:pulse 1.8s ease-in-out infinite"></span>Live · Multi-Token DEX · Arc Mainnet</div>
         </div>
         <div class="ph-actions">
-          <button class="btn swp-slip-btn" onclick="swpToggleSettings()" title="Slippage settings" aria-label="Slippage settings"><i class="ti ti-settings"></i>Slippage</button>
+          <button class="btn swp-hdr-slip" onclick="swpToggleSettings()" title="Slippage settings" aria-label="Slippage settings"><i class="ti ti-settings"></i>Slippage</button>
           <button class="swp-hist-btn" id="swp-hist-btn" onclick="swpOpenHistory()" title="View swap history"><i class="ti ti-history"></i><span class="swp-hist-btn-label">History</span></button>
           <div class="st-wallet-btn" onclick="walletChipClick()" title="Connect wallet">
             <span class="st-wallet-dot" id="swp-std-wallet-indicator"></span>

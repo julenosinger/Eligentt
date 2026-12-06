@@ -53,7 +53,7 @@ describe('every routed page owns exactly one header root', () => {
   it('Swap on mobile Standard: terminal bar hidden ONLY while the header owns the controls (no JS = no lost controls)', () => {
     expect(html).toContain('#page-swap.swp-standard:has(#swp-std-header.ph-bar) .st-header{display:none !important}');
     expect(html).toContain('.swp-std-header:not(.ph-bar) .ph-actions{margin-left:auto;display:flex;gap:8px;align-items:center}');
-    expect(html).toContain('.swp-std-header .swp-slip-btn{display:none}');
+    expect(html).toContain('.swp-std-header .swp-hdr-slip{display:none}');
     expect(html).toContain('onclick="swpToggleSettings()" title="Slippage settings"');     // same existing handler, no new logic
     expect(html).toContain('onclick="swpOpenHistory()"');
   });

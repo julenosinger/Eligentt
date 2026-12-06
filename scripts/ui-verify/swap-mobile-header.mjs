@@ -32,7 +32,7 @@ for (const theme of ['dark', 'light']) for (const w of [320, 375, 390, 430, 768]
   await p.evaluate(() => document.getElementById('ph-more').click()); await p.waitForTimeout(120);
   const menu = await p.evaluate(() => { const a = document.querySelector('#swp-std-header > .ph-actions'); const b = a && a.getBoundingClientRect(); return { open: document.getElementById('swp-std-header').classList.contains('ph-more-open'), w: b ? b.width : 0, right: b ? b.right : 0 }; });
   ok(menu.open && menu.w > 0 && menu.right <= w + 0.5, T + ': overflow menu opens inside the viewport');
-  await p.click('.swp-slip-btn'); await p.waitForTimeout(80); ok((await p.evaluate(() => __c.set)) === 1, T + ': gear/Slippage calls swpToggleSettings');
+  await p.click('.swp-hdr-slip'); await p.waitForTimeout(80); ok((await p.evaluate(() => __c.set)) === 1, T + ': gear/Slippage calls swpToggleSettings');
   await p.click('#swp-hist-btn'); await p.waitForTimeout(80); ok((await p.evaluate(() => __c.hist)) === 1, T + ': History calls swpOpenHistory');
   // Advanced: terminal bar is back, header is parked
   await p.evaluate(() => document.getElementById('swp-mode-advanced').click()); await p.waitForTimeout(400);
