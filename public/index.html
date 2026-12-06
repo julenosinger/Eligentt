@@ -4545,13 +4545,13 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
 <!-- Fixes z-index, overflow clipping on cards, dark dropdowns, portals    -->
 <!-- Does NOT affect any other page or component (Send/Swap/Bridge/etc)    -->
 
-<link rel="stylesheet" href="/app.css?h=0aa9dd5c">
+<link rel="stylesheet" href="/app.css?h=7eeff6bb">
 <!-- Bridge Kit vendor bundle (Circle CCTP) -->
 <script defer src="/vendor/bridge-kit.js"></script>
 <!-- Core Bundle: 25 modules (synchronous) -->
-<script src="/bundles/core.e52ee35e.js"></script>
+<script src="/bundles/core.eb92f479.js"></script>
 <!-- App Bundle: 121 modules (deferred) -->
-<script defer src="/bundles/app.61b90f75.js"></script>
+<script defer src="/bundles/app.5efec2c9.js"></script>
 <!-- Dormant modules skipped: 10 (oracle + unused) -->
 <!-- Inline scripts extracted: 7 files -->
 </head>
@@ -5153,7 +5153,7 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
       <div class="nav-item" id="nav-send" onclick="showPage('send')" title="Send Assets"><i class="ti ti-send"></i>Send Assets</div>
       <div class="nav-item" id="nav-batch" onclick="showPage('batch')" title="Batch Payments"><i class="ti ti-stack"></i>Batch Payments</div>
       <div class="nav-item" id="nav-invoices" onclick="showPage('invoices')" title="Billing"><i class="ti ti-file-invoice"></i>Billing</div>
-      <div class="nav-item" id="nav-unified-balance" onclick="showPage('unified-balance')" title="Unified Balance"><i class="ti ti-chart-donut-3"></i>Balance<span class="nav-kit" style="background:rgba(6,247,233,.12);color:#06F7E9;border:1px solid rgba(6,247,233,.25)">Unified</span></div>
+      <div class="nav-item" id="nav-unified-balance" style="display:none" onclick="showPage('unified-balance')" title="Unified Balance"><i class="ti ti-chart-donut-3"></i>Balance<span class="nav-kit" style="background:rgba(6,247,233,.12);color:#06F7E9;border:1px solid rgba(6,247,233,.25)">Unified</span></div>
       <div class="nav-item" id="nav-capital-hub" onclick="showPage('capital-hub')" title="Capital Hub"><i class="ti ti-world"></i>Capital Hub<span class="nav-kit" style="background:rgba(45,212,191,.12);color:#2dd4bf;border:1px solid rgba(45,212,191,.28)">Unified</span></div>
       <div class="nav-group" style="margin-top:4px">App Kit</div>
       <div class="nav-item" id="nav-schedule" onclick="showPage('schedule')" title="Schedule"><i class="ti ti-calendar-event"></i>Schedule<span class="nav-new">New</span></div>
@@ -8094,7 +8094,7 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
             <i class="ti ti-layout-dashboard"></i><span>Overview</span>
           </div>
           <div class="trs-nav-item" id="trs-nav-vault" onclick="showTrsSection('vault')">
-            <i class="ti ti-vault"></i><span>Vault</span>
+            <i class="ti ti-lock-square"></i><span>Vault</span>
           </div>
           <div class="trs-nav-item" id="trs-nav-liquidity" onclick="showTrsSection('liquidity')">
             <i class="ti ti-droplet"></i><span>Liquidity</span>
@@ -8119,7 +8119,7 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
           <div class="trs-nav-item" id="trs-nav-fee-revenue" onclick="showTrsSection('fee-revenue')">
             <i class="ti ti-receipt-2"></i><span>Fee Revenue</span>
           </div>
-          <div style="margin-top:auto;padding-top:12px;border-top:1px solid rgba(255,255,255,.05)">
+          <div style="margin-top:auto;padding-top:12px;border-top:1px solid var(--trs-hr,rgba(255,255,255,.05))">
             <div style="font-size:8.5px;color:var(--muted2);text-align:center;line-height:1.5">
               Powered by<br><span style="color:var(--blue)">CCTP V2</span> · Circle
             </div>
@@ -8243,7 +8243,7 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
 
           <!-- ── VAULT ── -->
           <div class="trs-section" id="trs-vault">
-            <div class="trs-section-title"><i class="ti ti-vault"></i>Fulfiller Engine
+            <div class="trs-section-title"><i class="ti ti-lock-square"></i>Fulfiller Engine
               <span class="trs-section-sub">CCTP V2 Intent-based settlement</span>
             </div>
             <!-- Fulfiller status card -->
@@ -8640,7 +8640,7 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                     <span style="display:flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:2px;background:var(--blue);display:inline-block"></span>Settlement Rebates</span>
                     <span id="rev-settle" style="font-weight:700;color:var(--text)">$0.00</span>
                   </div>
-                  <div style="border-top:1px solid rgba(255,255,255,.06);padding-top:8px;display:flex;justify-content:space-between;font-size:10px;font-weight:700">
+                  <div style="border-top:1px solid var(--trs-hr,rgba(255,255,255,.06));padding-top:8px;display:flex;justify-content:space-between;font-size:10px;font-weight:700">
                     <span>Total Revenue</span><span id="rev-total" style="color:var(--green)">$0.00</span>
                   </div>
                 </div>
@@ -11550,7 +11550,7 @@ window.__ARC_PAY_CONFIG__ = window.__ARC_PAY_CONFIG__ || {
     <button class="mob-nav-btn" id="mob-nav-batch" onclick="showPage('batch')"><i class="ti ti-stack"></i>Batch</button>
     <button class="mob-nav-btn" id="mob-nav-swap" onclick="showPage('swap')"><i class="ti ti-arrows-exchange"></i>Swap</button>
     <button class="mob-nav-btn" id="mob-nav-bridge" onclick="showPage('bridge')"><i class="ti ti-topology-star-3"></i>Bridge</button>
-    <button class="mob-nav-btn" id="mob-nav-unified-balance" onclick="showPage('unified-balance')"><i class="ti ti-wallet"></i>Balance</button>
+    <button class="mob-nav-btn" id="mob-nav-unified-balance" style="display:none" onclick="showPage('unified-balance')"><i class="ti ti-wallet"></i>Balance</button>
   </div>
 </nav>
 
