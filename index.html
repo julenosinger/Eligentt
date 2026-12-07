@@ -104,6 +104,7 @@
 <script src="/shared/LocalAdapter.js"></script>
 <script src="/shared/LiFiAdapter.js"></script>
 <script src="/shared/billingCrosschain.js"></script>
+<script src="/shared/UniswapAdapter.js"></script>
 <script src="/shared/SwapAggregator.js"></script>
 <script src="/shared/swapUiModes.js"></script>
 <script src="/shared/liquidityHealth.js"></script>
@@ -27628,7 +27629,7 @@ async function updateSwapRate() {
       if (expectedOutRaw === null) {
         if (!hasLocalPool) {
           // No local pool AND Tower not executable → nothing to execute (Tower stays visible as reference/unavailable).
-          swpShowPrecheck('warning', 'No executable route. Tower is reference-only or unavailable for this pair.');
+          swpShowPrecheck('warning', 'No executable route. Tower and Uniswap quotes are reference-only or unavailable for this pair.');
           swpSetBtn('nopool', 'No Route');
           if (rateEl) rateEl.textContent = 'No executable route';
           SWP.lastQuote = null; swpClearQuoteDetails();

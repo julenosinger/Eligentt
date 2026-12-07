@@ -269,6 +269,21 @@
         })
       : Promise.resolve({ ok: false, routes: [], error: 'LIFI_ROUTES_UNAVAILABLE' });
 
+    // Uniswap (v3/v4 on Arc mainnet): QUOTE-ONLY reference source. Same-chain Arc swaps only;
+    // skipped for the Unified Balance EVM flow (excludeLocal) so that flow is unchanged.
+    var uniswapPromise = (!excludeLocal && opts.excludeUniswap !== true && !isCrossChain &&
+        typeof UniswapAdapter !== 'undefined' && UniswapAdapter.getQuote)
+      ? UniswapAdapter.getQuote({
+          tokenIn:     opts.tokenIn,
+          tokenOut:    opts.tokenOut,
+          amountInRaw: opts.amountInRaw,
+          slippageBps: opts.slippageBps,
+          chainId:     lifiFromChain,
+          fromChainId: lifiFromChain,
+          toChainId:   lifiToChain,
+        })
+      : Promise.resolve({ source: 'uniswap', ok: false, error: 'UNISWAP_SKIPPED' });
+
     // Isolated failures: a slow/rejecting source settles to an error quote after
     // its own timeout, never blocking the other source beyond `timeoutMs`.
     var wrapped = [
@@ -276,12 +291,13 @@
       withTimeout(localPromise,      timeoutMs, { source: 'local', ok: false, error: 'TIMEOUT' }),
       withTimeout(lifiPromise,       timeoutMs, { source: 'lifi',  ok: false, error: 'TIMEOUT' }),
       withTimeout(lifiRoutesPromise, timeoutMs, { ok: false, routes: [], error: 'TIMEOUT' }),
+      withTimeout(uniswapPromise,    timeoutMs, { source: 'uniswap', ok: false, error: 'TIMEOUT' }),
     ];
 
     // Progressive: fire onProgress as each source settles (first route fast).
     // The caller discards stale callbacks via its own monotonic request id.
     if (onProgress) {
-      var settled = [null, null, null, null];
+      var settled = [null, null, null, null, null];
       wrapped.forEach(function (p, i) {
         Promise.resolve(p).then(function (v) {
           settled[i] = { status: 'fulfilled', value: v };
@@ -369,6 +385,7 @@
           qq.executable = !!(qq.stepsData && qq.stepsData.length > 0);
           qq._needsStepTx = true; // flag for swpSelectRoute to call getStepTransaction
         }
+        else if (qq.source === 'uniswap') qq.executable = false; // quote-only phase: reference route
         else qq.executable = false;
       } else if (qq) {
         qq.executable = false;
@@ -393,7 +410,11 @@
     });
     var lifiRoutesResult = (results[3].status === 'fulfilled') ? results[3].value : { ok: false, routes: [] };
     var extra = _expandLifiRoutes(lifiRoutesResult, baseQuotes, opts, isCrossChain, lifiFromChain, lifiToChain);
-    return _buildDecision(baseQuotes.concat(extra), opts, hasLocalPool);
+    // Uniswap reference quote (results[4]) is appended AFTER the LI.FI routes so the existing
+    // positional indexing (tower, local, lifi) is untouched. A missing/rejected result is simply absent.
+    var uni = results[4];
+    var uniQuotes = (uni && uni.status === 'fulfilled' && uni.value && uni.value.ok === true) ? [uni.value] : [];
+    return _buildDecision(baseQuotes.concat(extra, uniQuotes), opts, hasLocalPool);
   }
 
   window.SwapAggregator = {
@@ -402,6 +423,6 @@
     pickBestExecutable: pickBestExecutable,
     towerExecutionValid: towerExecutionValid,
     externalExecutionValid: externalExecutionValid,
-    version: '1.3.0',
+    version: '1.4.0',
   };
 })();
