@@ -8489,6 +8489,31 @@ html[data-theme="light"] #page-treasury .intent-table thead tr{background:var(--
 html[data-theme="light"] #page-treasury .intent-table td{border-top-color:var(--trs-hr)}
 html[data-theme="light"] #page-treasury .intent-table tbody tr:hover{background:var(--overlay-sm,rgba(20,33,61,.04))}
 </style>
+<style id="swp-routes-scroll">
+/* Swap Standard - Available Routes: same mechanism as the Bridge panel (presentation only).
+   The routes column takes the swap card's height instead of defining it; only the route list scrolls,
+   the header stays pinned, and the scrollbar is the same 4px thin one. */
+#page-swap{--swp-sb-thumb:rgba(52,62,76,.70);--swp-sb-thumb-hover:#4B586A}
+html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-sb-thumb-hover:rgba(100,116,139,.65)}
+#page-swap.swp-standard #swap-route-list{overflow-x:hidden;overflow-y:auto;scrollbar-gutter:stable;scrollbar-width:auto;scrollbar-color:auto;padding:12px 12px 12px 12px}
+/* 12px (list padding) between the cards and the scrollbar, 8px (transparent thumb border) between it and the panel edge */
+#page-swap.swp-standard #swap-route-list::-webkit-scrollbar{width:12px;height:4px;background:transparent}
+#page-swap.swp-standard #swap-route-list::-webkit-scrollbar-track{background:transparent;margin:0 0 6px}
+#page-swap.swp-standard #swap-route-list::-webkit-scrollbar-thumb{background:var(--swp-sb-thumb);background-clip:padding-box;border:0 solid transparent;border-right-width:8px;border-radius:999px;min-height:32px}
+#page-swap.swp-standard #swap-route-list::-webkit-scrollbar-thumb:hover,#page-swap.swp-standard #swap-route-list::-webkit-scrollbar-thumb:active{background:var(--swp-sb-thumb-hover);background-clip:padding-box}
+#page-swap.swp-standard #swap-route-list::-webkit-scrollbar-button,#page-swap.swp-standard #swap-route-list::-webkit-scrollbar-corner{display:none;width:0;height:0;background:transparent}
+@supports (-moz-appearance:none){
+  #page-swap.swp-standard #swap-route-list{scrollbar-width:thin;scrollbar-color:var(--swp-sb-thumb) transparent}
+}
+/* Desktop two-column layout: the routes column is exactly as tall as the swap card */
+@media (min-width:961px){
+  #page-swap.swp-standard.swp-routes .st-right-panels{align-items:stretch}
+  #page-swap.swp-standard.swp-routes .swp-side-col{contain:size;min-height:0}
+  #page-swap.swp-standard.swp-routes .swp-side-col > .swap-route-selector{flex:0 1 auto;min-height:0}
+  #page-swap.swp-standard.swp-routes .swp-side-col > .swp-info-col{flex:0 0 auto}
+}
+/* Stacked (<=960px): the selector keeps its own max-height + inner scroll (unchanged), only the scrollbar look is shared */
+</style>
 </head>
 <body>
 
