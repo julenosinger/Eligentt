@@ -29,8 +29,6 @@
     local: { id: 'local', name: 'Elligentt', type: 'AMM', sourceLabel: 'Local AMM' },
     tower: { id: 'tower', name: 'Tower', type: 'AGG', sourceLabel: 'Aggregator' },
     lifi:  { id: 'lifi',  name: 'LI.FI',    type: 'AGG', sourceLabel: 'LI.FI Aggregator' },
-    // Quote-only reference source (v3/v4 on Arc). Not executable in this phase.
-    uniswap: { id: 'uniswap', name: 'Uniswap', type: 'AMM', sourceLabel: 'Uniswap v3/v4 \u00b7 quote only' },
   };
 
   function getMode() { return _mode; }
@@ -43,10 +41,6 @@
   }
 
   function providerMeta(source, quote) {
-    if (source === 'uniswap' && quote && quote.routeLabel) {
-      // Show the real winning pool (version + fee tier) next to the provider.
-      return { id: 'uniswap', name: 'Uniswap', type: 'AMM', sourceLabel: String(quote.routeLabel) + ' \u00b7 quote only' };
-    }
     if (PROVIDER_META[source]) return PROVIDER_META[source];
     // lifi-<routeId>: a real route from getRoutes — use the actual tool label
     // (e.g. 'Stargate', 'Across', 'CCTP') carried in quote.label when available.
@@ -220,16 +214,7 @@
     });
 
     // Badge assignments (same logic as _brsRenderRoutes in Bridge).
-    // "Best Rate" goes to the best SELECTABLE route: a reference-only quote (e.g. Uniswap in
-    // the quote-only phase) must never carry a badge that invites a selection it cannot honour.
     var bestRateIdx = 0;
-    var firstSelectable = -1;
-    for (var bi = 0; bi < valid.length; bi++) {
-      if (valid[bi].executable === true || valid[bi]._needsStepTx === true) { firstSelectable = bi; break; }
-    }
-    // Only when the top row is reference-only (e.g. Uniswap quote-only) does the badge move; with an
-    // executable top row (all existing providers) bestRateIdx stays 0, exactly as before.
-    if (valid.length && !(valid[0].executable === true || valid[0]._needsStepTx === true)) bestRateIdx = firstSelectable;
 
     var fastestIdx = -1;
     var fastestTime = Infinity;
@@ -239,7 +224,6 @@
       if (et !== null && et < fastestTime) { fastestTime = et; fastestIdx = fi; }
     }
     if (fastestIdx === 0) fastestIdx = -1;
-    if (fastestIdx === bestRateIdx) fastestIdx = -1;
 
     var tokenOutSym = typeof opts.tokenOut === 'object' ? (opts.tokenOut.symbol || 'USDC') : (opts.tokenOut || 'USDC');
     var tokenOutDec = opts.tokenOutDecimals != null ? opts.tokenOutDecimals
