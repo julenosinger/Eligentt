@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
 
-const html = fs.readFileSync('/home/user/app/index.html', 'utf8');
+const html = fs.readFileSync('./index.html', 'utf8');
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 function blockAt(text, anchor, size) {

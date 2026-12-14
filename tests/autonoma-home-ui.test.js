@@ -57,14 +57,14 @@ describe('Autonoma home — shortcut cards removed', () => {
 describe('Autonoma home — conversation surface preserved', () => {
   it('welcome header still greets the user', () => {
     expect(html).toContain('id="aut-welcome"');
-    expect(html).toContain("Hello! I'm Autonoma");
-    expect(html).toContain('Your AI agent for all operations on Elligentt.');
+    expect(html).toContain("Hello! I\\'m Autonoma v4");
+    expect(html).toContain('Your AI agent for all operations on Elligentt — English &amp; Portuguese.');
     expect(html).toContain('How can I help you today?');
   });
 
   it('chat input, voice input and send button remain intact', () => {
     expect(html).toContain('id="aut-input"');
-    expect(html).toContain('placeholder="Type or speak your request..."');
+    expect(html).toContain('placeholder="Ask the Agent…"');
     expect(html).toContain('id="aut-mic-btn"');
     expect(html).toContain('id="aut-send-btn"');
     expect(html).toContain('onkeydown="if(event.key===\'Enter\'&&!event.shiftKey){event.preventDefault();autonomaSend()}"');

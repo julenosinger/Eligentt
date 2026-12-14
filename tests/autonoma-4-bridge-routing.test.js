@@ -51,7 +51,7 @@ describe('AUTONOMA-4 — Chat Bridge routing (CCTP V2, not Turbo)', () => {
     const bridgeFn = fnSlice('async function _agentExecuteBridge(', 'async function _agentExecuteTurboBridge');
     expect(bridgeFn).toContain('var isArcSource = chainId === 5042');
     expect(bridgeFn).toContain('getSessionSigner(_srcProv)');
-    expect(bridgeFn).toContain('new ethers.JsonRpcProvider(RPC_URL)');
+    expect(bridgeFn).toContain('new ethers.JsonRpcProvider(_resolveRpcUrl(RPC_URL))');
     expect(bridgeFn).toContain('!isArcSource && RPC_URL');
   });
 

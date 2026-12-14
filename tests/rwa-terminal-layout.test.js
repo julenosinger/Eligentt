@@ -1,11 +1,11 @@
+import { serveOffline } from '../scripts/offline-assets.mjs';
 /**
  * RWA header + Trade Terminal layout.
  *
  * Static checks always run. The real-browser layout checks (actual element positions and
- * sizes) are opt-in because they need a running dev server and Playwright:
- *
- *   bun run dev &                                   # http://localhost:5173
- *   RWA_LAYOUT_E2E=1 bunx vitest run tests/rwa-terminal-layout.test.js
+ * sizes) load the production build through Playwright with local fixtures.
+ *   npm run build
+ *   RWA_LAYOUT_E2E=1 npx vitest run tests/rwa-terminal-layout.test.js
  *   (set PLAYWRIGHT_MODULE=/path/to/playwright if it is not resolvable from here)
  *
  * All network calls (LI.FI tokens/routes, RPC) are mocked: no funds are ever touched.
@@ -113,13 +113,14 @@ describe.skipIf(!E2E)('real layout in Chromium (mocked network)', () => {
   const route = { id: 'r1', toAmount: '182356000000000000', toAmountMin: '181420000000000000', toAmountUSD: '99.9', steps: [{ id: 's', tool: 'across', toolDetails: { name: 'Across' }, estimate: { toAmount: '182356000000000000', toAmountMin: '181420000000000000', executionDuration: 20, gasCosts: [{ amountUSD: '0.04' }], feeCosts: [{ amountUSD: '0.25' }] } }] };
   beforeAll(async () => {
     ({ chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright'));
-    browser = await chromium.launch({ args: ['--no-sandbox', '--disable-gpu'] });
+    browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, args: ['--no-sandbox', '--disable-gpu'] });
   });
   afterAll(async () => { if (browser) await browser.close(); });
 
   for (const theme of ['dark', 'light']) for (const [w, h] of VIEWS) for (const collapsed of [false, true]) {
     it(`${theme} ${w}x${h}${collapsed ? ' (sidebar collapsed)' : ''}`, async () => {
       const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+      await ctx.routeWebSocket('**/*', ws => ws.close());
       await ctx.route('**/*', (r) => {
         const u = r.request().url();
         if (u.includes('/api/lifi/tokens')) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, tokens }) });
@@ -128,10 +129,10 @@ describe.skipIf(!E2E)('real layout in Chromium (mocked network)', () => {
           const q = JSON.parse(r.request().postData()); const one = (x) => ({ jsonrpc: '2.0', id: x.id, result: '0x' + (551296990n).toString(16).padStart(64, '0') });
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Array.isArray(q) ? q.map(one) : one(q)) });
         }
-        return r.continue();
+        return serveOffline(r);
       });
       const p = await ctx.newPage();
-      await p.goto('http://localhost:5173/', { waitUntil: 'load' });
+      await p.goto('http://localhost/', { waitUntil: 'load' });
       await p.waitForFunction(() => typeof showPage === 'function');
       await p.waitForTimeout(1000);
       await p.evaluate((t) => { document.documentElement.setAttribute('data-theme', t); walletAddress = '0x01de000000000000000000000000000000687d11'; showPage('rwa'); }, theme);

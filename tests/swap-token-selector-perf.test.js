@@ -29,7 +29,7 @@ describe('LI.FI tokens proxy — chain-filtered fetch', () => {
     expect(tokensCF).toContain("searchParams.set('chainTypes', 'EVM')");
     expect(tokensCF).toContain('ALLOWED_CHAIN_IDS');
     expect(tokensCF).toContain('caches.default');
-    expect(tokensCF).toContain('CACHE_TTL_SECONDS');
+    expect(tokensCF).toContain('const cacheTtl = tagsParam ? CACHE_TTL_RWA : CACHE_TTL_ALL');
   });
 });
 

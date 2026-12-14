@@ -218,7 +218,7 @@ describe('no API key in response body', () => {
 
 describe('scan.js module — static invariants (no HTTP required)', () => {
   it('scan.js exists at the expected path', async () => {
-    const src = await import('fs').then(fs => fs.promises.readFile('/home/user/app/functions/api/tax/scan.js','utf8'));
+    const src = await import('fs').then(fs => fs.promises.readFile('./functions/api/tax/scan.js','utf8'));
     expect(src).toContain('ETHERSCAN_API_KEY');
     expect(src).toContain('not_configured');
     expect(src).toContain('coming_soon');
@@ -233,7 +233,7 @@ describe('scan.js module — static invariants (no HTTP required)', () => {
   });
 
   it('scan.js never uses eth_getTransactionCount for EVM networks (only nonce, not full history)', async () => {
-    const src = await import('fs').then(fs => fs.promises.readFile('/home/user/app/functions/api/tax/scan.js','utf8'));
+    const src = await import('fs').then(fs => fs.promises.readFile('./functions/api/tax/scan.js','utf8'));
     // The EVM scan path uses Etherscan V2, not eth_getTransactionCount (nonce-only)
     // The entire file must not CALL eth_getTransactionCount in any fetch body
     // (the comment in scanArc that says it's NOT used is acceptable)

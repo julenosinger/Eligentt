@@ -22,7 +22,7 @@
 
 'use strict';
 
-const { describe, it, before } = require('node:test');
+import { describe, it, beforeAll as before } from 'vitest';
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');

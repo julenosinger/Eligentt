@@ -26983,8 +26983,8 @@ async function _swpReadBal(side, token, chainId) {
   if (reqId !== (side === 'in' ? _swpBalReqIn : _swpBalReqOut)) return;
 
   if (v == null) {
-    // RPC failure: show '0' (not perpetual '—') unless we have a cached value.
-    var failText = cached != null ? cached : '0';
+    // RPC unavailable: distinguish an unknown balance from a confirmed zero.
+    var failText = cached != null ? cached : '—';
     if (el) { el.textContent = failText; el.title = 'RPC offline'; }
     return;
   }
@@ -34201,7 +34201,7 @@ window._rcpPendingAutonomaCtx = null;
 
 // ── Recipients → Send integration ─────────────────────────────────────────────
 function _rcpOpenSend() {
-  const c = _rcpGetActiveContact();
+  const c = arguments.length ? arguments[0] : _rcpGetActiveContact();
   if (!c) { toast('Select a contact first, then click Send', 'info'); return; }
   if (!c.addr) { toast('Contact has no wallet address', 'warning'); return; }
   showPage('send');
@@ -55257,7 +55257,7 @@ function ubRenderNetworks() {
     var nPct = totalUSD > 0 ? ((nUSD/totalUSD)*100).toFixed(1) : '0';
     var ncol = getChainColor(cid);
     var nname = cid.replace('_Mainnet','').replace('_',' ');
-    rows += '<div class="ub2-net-sidebar-row" onclick="ubFilterByChain(\'' + cid + '\')">' +
+    rows += '<div class="ub2-net-sidebar-row" title="' + l.text + '" aria-label="' + nname + ': ' + l.text + '" onclick="ubFilterByChain(\'' + cid + '\')">' +
       '<span style="width:7px;height:7px;border-radius:50%;background:' + ncol + ';flex-shrink:0"></span>' +
       '<span style="color:var(--text);flex:1;font-size:9px">' + nname + '</span>' +
       '<span style="color:var(--teal);font-size:8px;font-family:\'JetBrains Mono\',monospace;margin-right:4px">' + (nUSD > 0 ? '$'+nUSD.toFixed(2) : '—') + '</span>' +
@@ -67500,7 +67500,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         }
         if(simParts.length) simHash = ethers.keccak256(ethers.toUtf8Bytes(simParts.join('|')));
       }
-    } catch(e){ simHash = '0xsim_' + Date.now(); }
+    } catch(e){ simHash = null; }
 
     // [AUTONOMA-0] Hard execution gate — fail-closed. No broadcast without it.
     var bridgeGate = await _agentGateCheck('bridge', amount, 'USDC', { chainId: chainId, recipient: recipientAddr, simulationHash: simHash }, executionId);
@@ -67835,7 +67835,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         }
         if(tbParts.length) simHash = ethers.keccak256(ethers.toUtf8Bytes(tbParts.join('|')));
       }
-    } catch(e){ simHash = '0xsim_' + Date.now(); }
+    } catch(e){ simHash = null; }
 
     var turboGate = await _agentGateCheck('bridge', amount, 'USDC', { chainId: chainId, chainOperation: 'turbo_bridge', simulationHash: simHash }, executionId);
     if(!turboGate.ok){ _agentGateBlock(execId, turboGate); return { ok:false, error: turboGate.userMessage || turboGate.reason }; }
@@ -71040,10 +71040,7 @@ document.addEventListener('click', function(){
 RCP._quickSend = function(cid){
   var c = contacts.find(function(x){ return x.id===cid; });
   if(!c||!c.addr) return;
-  showPage('send');
-  setTimeout(function(){
-    var el = document.getElementById('sa-to'); if(el){ el.value = c.addr; el.dispatchEvent(new Event('input')); }
-  }, 200);
+  _rcpOpenSend(c);
 };
 
 RCP._quickPayLink = function(cid){
@@ -72290,7 +72287,7 @@ async function rwaExecuteTrade() {
         } catch (_) {
           // Fallback: derive from user input if LI.FI field missing.
           var amtEl2 = document.getElementById('rwa-amount-in');
-          var amtNum2 = amtEl2 ? parseFloat(amtEl2.value) : 0;
+          var amtNum2 = amtEl2 ? amtEl2.value.trim() : '0';
           var _aprvDec = (stepWithTx.action && stepWithTx.action.fromToken && stepWithTx.action.fromToken.decimals) || (_rwaFromToken && _rwaFromToken.decimals) || 6;
           _aprvAmtRaw = (function(a, d) {
             try {

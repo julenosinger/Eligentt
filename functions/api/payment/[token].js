@@ -190,7 +190,7 @@ export async function onRequestPost(context) {
     } else {
       // ── KV-sentinel fallback (dev / PAYMENT_LOCK not bound) ───────────────
       const existingClaim = await KV.get(idempotencyKey);
-      if (existingClaim && !existingClaim.startsWith('processing:') && existingClaim !== token) {
+      if (existingClaim && existingClaim !== token && existingClaim !== `processing:${token}`) {
         return new Response(JSON.stringify({ error: 'Transaction already used for a different payment' }), { status: 409, headers });
       }
       if (existingClaim === token) {

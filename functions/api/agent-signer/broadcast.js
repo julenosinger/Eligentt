@@ -198,14 +198,10 @@ export async function onRequestPost(context) {
     nonce = parseInt(nonceHex, 16);
     const lock = await reserveNonce(env, { walletAddress: serverWallet, chainId, nonce, executionId });
     if (lock.ok) nonceLocked = true;
-    // If lock fails due to conflict, a tx is already in-flight — return idempotent
-    else if (lock.reason && lock.reason.toLowerCase().indexOf('conflict') !== -1) {
-      const inflight = await getExecution(env, executionId).catch(() => null);
-      if (inflight && inflight.txHash) {
-        return json({ ok: true, idempotent: true, txHash: inflight.txHash, state: inflight.circleState || 'pending', address: serverWallet }, 200, env, request);
-      }
-      // No record yet — tx is in-flight but not recorded, wait a moment and return pending
-      return json({ ok: true, idempotent: true, txHash: null, state: 'pending', address: serverWallet, message: 'Transaction already in flight' }, 200, env, request);
+    // reserveNonce returns ok for the same execution. Another execution's
+    // lock is not evidence of a submission for this request.
+    else if (lock.reason === 'nonce_conflict') {
+      return err('nonce_conflict', 409, env, request);
     }
     // Other lock failures (KV unavailable etc) — proceed without lock
   } catch (_) {

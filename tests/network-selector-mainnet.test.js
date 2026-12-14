@@ -76,7 +76,7 @@ describe('Swap — network context follows the active chain', () => {
   it('displays and routes LI.FI as a selectable swap provider', () => {
     const fn = between('async function updateSwapRate', 'async function updateSwapBalancesDisplay');
     expect(fn).toContain("selected.source === 'lifi'");
-    expect(fn).toContain("source = 'LI.FI'");
+    expect(fn).toContain("source = _selLifiLabel");
   });
 });
 
@@ -110,7 +110,7 @@ describe('Swap — LI.FI execution validates the untrusted route', () => {
     const fn = between('async function executeSwap', '// ── Execute Swap');
     // executeSwap routes each provider to its own executor
     expect(html.indexOf('swpExecuteLiFi')).toBeGreaterThan(-1);
-    expect(html).toContain("SWP._towerQuoteData.source === 'lifi'");
+    expect(html).toContain("_execSrc === 'lifi' || (_execSrc && _execSrc.indexOf('lifi-') === 0)");
   });
 });
 

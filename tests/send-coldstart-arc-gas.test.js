@@ -4,9 +4,7 @@
  * Covers:
  *   1. Cold-start balance (Bug 1): balance appears after WALLET_CONNECTED
  *      without needing a manual network switch.
- *   2. Arc Gas Check explicit state (Bug 2): saSrcCtl is always active on
- *      page-send (not gated on cross-chain), so Arc (5042) renders its
- *      Exempt/SAFE state on cold-start.
+ *   2. Destination-only gas check since 8d80d0a. Arc is explicitly exempt.
  *   3. Arc→Base and Base→Arc chain switch scenarios (regression guard).
  *
  * Source-level tests: read the production index.html.
@@ -86,18 +84,18 @@ describe('Send Assets — cold-start balance (Bug 1)', () => {
 // ── Bug 2: Arc Gas Check explicit state ───────────────────────────────────
 
 describe('Arc Gas Check — explicit Exempt state on cold-start (Bug 2)', () => {
-  it('saSrcCtl has NO condActive gate so it is always active on page-send', () => {
-    const dgv = between('DESTINATION GAS SAFETY CHECK', 'AUTONOMA CHAT COMPOSER');
-    const srcBlock = between.call(null, 'var saSrcCtl = createController', 'var controllers');
-    // Must NOT contain condActive in the saSrcCtl block
-    expect(srcBlock).not.toContain('condActive');
+  it('destination gas checks apply to cross-chain sends only', () => {
+    const send = between('var saCtl = createController', 'var controllers');
+    expect(send).toContain('condActive:');
+    expect(send).toContain('saIsCrossChain()');
+    expect(send).toContain('return saDestChainId;');
   });
 
-  it('saSrcCtl is on page-send with Source Gas Check title', () => {
+  it('only one gas controller is mounted on Send (8d80d0a)', () => {
     const dgv = between('DESTINATION GAS SAFETY CHECK', 'AUTONOMA CHAT COMPOSER');
-    const srcBlock = dgv.slice(dgv.indexOf('var saSrcCtl = createController'));
-    expect(srcBlock).toContain("pageId: 'page-send'");
-    expect(srcBlock).toContain("title: 'Source Gas Check'");
+    expect(dgv.match(/pageId: 'page-send'/g)).toHaveLength(1);
+    expect(dgv).toContain("panelId: 'dgv-panel-send'");
+    expect(dgv).toContain('var controllers = [bridgeCtl, xcCtl, saCtl]');
   });
 
   it('Arc (5042) is still exempt: true in THRESHOLDS — rule is preserved', () => {
@@ -110,20 +108,20 @@ describe('Arc Gas Check — explicit Exempt state on cold-start (Bug 2)', () => 
     expect(arcLine).toContain('warn: 0');
   });
 
-  it('render() shows "Exempt (Arc)" badge when state is SAFE and exempt', () => {
+  it('render() shows "3/3 (gas exempt)" badge when state is SAFE and exempt', () => {
     const dgv = between('DESTINATION GAS SAFETY CHECK', 'AUTONOMA CHAT COMPOSER');
-    expect(dgv).toContain("'Exempt (Arc)'");
+    expect(dgv).toContain("'3/3 (gas exempt)'");
     expect(dgv).toContain("res.state === 'SAFE' && res.exempt");
   });
 
   it('render() shows explicit Arc exempt status text in Validation Status row', () => {
     const dgv = between('DESTINATION GAS SAFETY CHECK', 'AUTONOMA CHAT COMPOSER');
-    expect(dgv).toContain('Exempt — Arc uses USDC as gas (not required)');
+    expect(dgv).toContain('✓ Gas-free — Arc uses USDC as gas');
   });
 
-  it('render() shows "N/A — gas token = asset (USDC)" in Estimated Required row', () => {
+  it('render() shows "N/A (USDC = gas on Arc)" in Estimated Required row', () => {
     const dgv = between('DESTINATION GAS SAFETY CHECK', 'AUTONOMA CHAT COMPOSER');
-    expect(dgv).toContain("'N/A — gas token = asset (USDC)'");
+    expect(dgv).toContain("'N/A (USDC = gas on Arc)'");
   });
 
   it('arc 5042 validate() returns SAFE immediately without calling getNativeBalance', () => {
@@ -132,9 +130,9 @@ describe('Arc Gas Check — explicit Exempt state on cold-start (Bug 2)', () => 
     expect(validateFn).toContain('if (t.exempt) state = \'SAFE\'');
   });
 
-  it('send button gate: saSrcCtl.gate() is called for #sa-send-btn', () => {
+  it('send button gate: saCtl.gate() is called for #sa-send-btn', () => {
     const dgv = between('DESTINATION GAS SAFETY CHECK', 'AUTONOMA CHAT COMPOSER');
-    expect(dgv).toContain("if (t.closest('#sa-send-btn')) { saCtl.gate(e); saSrcCtl.gate(e); return; }");
+    expect(dgv).toContain("if (t.closest('#sa-send-btn')) { saCtl.gate(e); return; }");
   });
 });
 
@@ -169,7 +167,7 @@ describe('Send Assets — chain switch (Arc ↔ Base ↔ Ethereum) no regression
   });
 
   it('gas check is always shown for source (never stuck at Checking) after chain switch', () => {
-    // After chain switch, refreshActive is called, which calls saSrcCtl.run().
+    // After chain switch, refreshActive is called, which calls saCtl.run().
     // With no condActive gate, run() will call DestinationGasValidator.validate(activeChainId, addr).
     // Arc: returns SAFE (exempt). Base/ETH: returns a real balance check.
     const dgv = between('DESTINATION GAS SAFETY CHECK', 'AUTONOMA CHAT COMPOSER');

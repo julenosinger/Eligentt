@@ -45,7 +45,7 @@ describe('GF29-2 — UBScreen.execSend gateway path', () => {
   // execSend is an inner function; find it via its unique context
   function getExecSend() {
     const idx = src.indexOf('async function execSend()');
-    return src.slice(idx, idx + 7000);
+    return src.slice(idx, src.indexOf('async function execSwap()', idx));
   }
 
   it('checks _ubSourceWallet === gateway', () => {
@@ -73,7 +73,7 @@ describe('GF29-2 — UBScreen.execSend gateway path', () => {
 describe('GF29-3 — UBScreen.execSwap blocks gateway with clear message', () => {
   function getExecSwap() {
     const idx = src.indexOf('async function execSwap()');
-    return src.slice(idx, idx + 7000);
+    return src.slice(idx, src.indexOf('async function execBridge()', idx));
   }
 
   it('checks _ubSourceWallet === gateway', () => {

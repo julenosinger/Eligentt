@@ -38,6 +38,7 @@ async function makeEnv(wallet) {
   const encryptedKey = await encryptV2(wallet.privateKey, AUTH_SECRET, 'usersalt123');
   const kv = mockKV({
     [`session:${token}`]: JSON.stringify({ email }),
+    [`unlock:${token}`]: JSON.stringify({ expiresAt: Date.now() + 60000 }),
     [`user:${email}`]: JSON.stringify({ wallet: { address: wallet.address, encryptedKey } }),
   });
   return { token, env: { AUTH_KV: kv, AUTH_SECRET, ARC_RPC_URL: 'https://rpc.testnet.arc.network' } };
@@ -108,4 +109,13 @@ describe('Commit C — custodial signTypedData', () => {
     const res = await onRequestPost({ request: makeRequest(token, { action: 'doEvilThing' }), env });
     expect(res.status).toBe(400);
   });
+});
+
+it.each(['locked', 'expired'])('rejects a %s custodial session before signing', async condition => {
+  const {env,token} = await makeEnv(ethers.Wallet.createRandom());
+  if (condition === 'locked') await env.AUTH_KV.delete('unlock:' + token);
+  else await env.AUTH_KV.put('unlock:' + token,JSON.stringify({expiresAt:1}));
+  const res = await onRequestPost({request:makeRequest(token,{action:'signTypedData',domain:DOMAIN,types:TYPES,value:{}}),env});
+  expect(res.status).toBe(403);
+  expect((await res.json()).error).toMatch(/locked|expired/);
 });

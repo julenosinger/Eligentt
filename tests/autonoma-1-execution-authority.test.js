@@ -164,7 +164,11 @@ describe('AUTONOMA-1 — single broadcast authority (live code audit)', () => {
 
   it('index.html no longer signs or broadcasts directly (adapters only)', () => {
     expect(srcHtml).not.toContain('eth_sendRawTransaction');
-    expect(srcHtml).not.toContain('signer.signTransaction');
+    // The separate CPN bank payout signs a validated transaction. Autonoma must never sign directly.
+    const cpn = srcHtml.slice(srcHtml.indexOf('async function saExecuteCPNPayout('), srcHtml.indexOf('function _cpnUsdcStringToRaw('));
+    expect(cpn).toContain('_saCPNValidateTxObject(');
+    expect(cpn.match(/signer\.signTransaction\(rawTx\)/g)).toHaveLength(1);
+    expect(srcHtml.replace(cpn, '')).not.toContain('signer.signTransaction');
     expect(srcHtml).toContain('_agentBroadcast');
     expect(srcHtml).toContain('_agentNextNonce');
     expect(srcHtml).toContain('_agentWaitReceipt');
@@ -256,9 +260,9 @@ describe('AUTONOMA-1 — adapter routes through the single authority (payment)',
 
     const R = { sep: () => '', section: () => '', row: () => '' };
     const win = {};
-    const documentStub = { getElementById: () => ({ insertAdjacentHTML() {}, scrollTop: 0, scrollHeight: 0 }) };
+    const documentStub = { createElement: () => ({ get innerHTML() { return this.textContent; } }), getElementById: () => ({ insertAdjacentHTML() {}, scrollTop: 0, scrollHeight: 0 }) };
     const params = ['window', 'R', 'AgentWalletManager', 'AgentAuthorization', 'AutonomaExecutionGate', 'AgentAudit', 'AgentReputation', 'ethers', 'document', 'ScheduleEngine'];
-    const fn = new Function(...params, block);
+    const fn = new Function(...params, srcHtml.match(/function esc\(s\) \{ const d=document\.createElement[^\n]+/)[0] + '\n' + block);
     fn.call(null, win, R, env.wm, env.AgentAuthorization, env.gate, { recordExecution: () => {} }, { recordSuccess: () => {} }, realEthers, documentStub, env.engine);
 
     return { win, probe, env };

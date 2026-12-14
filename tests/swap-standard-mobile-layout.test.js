@@ -13,7 +13,12 @@ const html = fs.readFileSync(path.resolve(__dirname, '../index.html'), 'utf8');
 const marker = '/* ── Swap · Standard on mobile';
 const i = html.indexOf(marker);
 const j = html.indexOf('/* ═══════════════════════════════════════════════════════\n   SWAP UI 2.0', i);
-const block = html.slice(i, j);
+const block = html.slice(i, html.indexOf(marker, i + marker.length));
+const dedup = html.slice(html.indexOf(marker, i + marker.length), j);
+it('mobile deduplication only targets redundant Standard wallet/network controls', () => {
+  expect(dedup).toContain('@media(max-width:768px)');
+  expect(dedup).toContain('#page-swap.swp-standard .swp-std-header .st-net-pill{display:none}');
+});
 
 describe('Standard mobile fix — CSS block', () => {
   it('exists, sits inside a single max-width:768px media query', () => {

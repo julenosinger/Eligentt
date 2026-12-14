@@ -1,18 +1,18 @@
 // Headless check: Swap Standard "Available Routes" never grows past the swap card; only the list scrolls.
 // No wallet, no funds: route cards are rendered by the real SwapUiModes builder from fake quotes; handlers are stubbed.
-// Usage: PW_DIR=/tmp/pw bun scripts/ui-verify/swap-routes-scroll.mjs [baseUrl]
-import path from 'node:path';
-const PW = process.env.PW_DIR || '/tmp/pw';
-const { chromium } = await import(path.join(PW, 'node_modules/playwright-core/index.mjs'));
-const base = process.argv[2] || 'http://localhost:5173/';
-const exe = process.env.CHROME || '/tmp/pw/browsers/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell';
+// Usage: npm run build && node scripts/ui-verify/swap-routes-scroll.mjs
+import { chromium } from 'playwright';
+import { serveOffline } from '../offline-assets.mjs';
+const base = 'http://localhost/';
+const exe = process.env.CHROME_BIN || process.env.CHROME;
 const b = await chromium.launch({ executablePath: exe, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'], ignoreDefaultArgs: ['--hide-scrollbars'] });
 const fails = []; const ok = (c, m) => { if (!c) fails.push(m); };
-const BENIGN = /quickSend|import statement|already been declared/;
-for (const theme of ['dark', 'light']) for (const [w, h] of [[1920, 1080], [1440, 900], [1366, 768], [1024, 768], [800, 900], [390, 844]]) {
+for (const theme of ['dark', 'light']) for (const [w, h] of [[1920, 1080], [1440, 900], [1366, 768], [1024, 768], [800, 900], [390, 844], [360, 900], [768, 900], [1280, 900]]) {
   const p = await (await b.newContext({ viewport: { width: w, height: h } })).newPage();
-  const errs = []; p.on('pageerror', e => { if (!BENIGN.test(String(e))) errs.push(String(e).slice(0, 120)); });
-  await p.goto(base, { waitUntil: 'domcontentloaded' }); await p.waitForTimeout(2600);
+  const errs = []; p.on('pageerror', e => { errs.push(String(e).slice(0, 120)); });
+  await p.routeWebSocket('**/*', ws => ws.close());
+  await p.route('**/*', route => serveOffline(route));
+  await p.goto(base, { waitUntil: 'domcontentloaded' }); await p.evaluate(() => document.fonts.ready);
   const T = `${theme} ${w}x${h}`;
   const run = n => p.evaluate(async ({ theme, n }) => {
     document.documentElement.setAttribute('data-theme', theme); showPage('swap'); await new Promise(r => setTimeout(r, 400));

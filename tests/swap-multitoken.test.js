@@ -84,7 +84,7 @@ describe('CF Function /api/lifi/tokens', () => {
   it('has cache logic (Cloudflare Cache API + Cache-Control header)', () => {
     expect(tokensCFSrc).toContain('caches.default');
     expect(tokensCFSrc).toContain('Cache-Control');
-    expect(tokensCFSrc).toContain('CACHE_TTL_SECONDS');
+    expect(tokensCFSrc).toContain('const cacheTtl = tagsParam ? CACHE_TTL_RWA : CACHE_TTL_ALL');
   });
 
   it('normalizes token fields to safe shape', () => {
@@ -207,7 +207,7 @@ describe('swpExecuteLiFi security guards', () => {
 
 describe('LiFiAdapter lifiPromise in SwapAggregator', () => {
   it('passes token objects directly to LiFiAdapter.getQuote', () => {
-    const aggBody = aggSrc.slice(aggSrc.indexOf('var lifiFromChain'));
+    const aggBody = aggSrc.slice(aggSrc.indexOf('LiFiAdapter.getQuote({'));
     expect(aggBody.slice(0, 500)).toContain('tokenIn:     opts.tokenIn');
     expect(aggBody.slice(0, 500)).toContain('tokenOut:    opts.tokenOut');
   });
@@ -238,7 +238,7 @@ describe('Token Selector onclick safety (bug fix)', () => {
     expect(render).toContain('// Reset render map each time');
     expect(render.slice(resetIdx)).toContain('_tokRenderMap = [];');
     // Ensure the reset comment precedes the first visible item render
-    expect(resetIdx).toBeLessThan(render.indexOf('visible.map(t => renderItem'));
+    expect(resetIdx).toBeLessThan(render.indexOf('visible.map(t => {'));
   });
 
   it('selectTokenObj is declared as a function', () => {

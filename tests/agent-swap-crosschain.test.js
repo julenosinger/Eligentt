@@ -11,7 +11,7 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
-const html = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
+const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const schedExecSrc = fs.readFileSync(path.join(root, 'public', 'shared', 'agentScheduleExecutor.js'), 'utf8');
 
 describe('_agentExecuteBridge — crosschain recipient passthrough', () => {
@@ -35,7 +35,8 @@ describe('_agentExecuteBridge — crosschain recipient passthrough', () => {
   });
 
   it('displays the recipient in the completion success card', () => {
-    expect(fn).toContain("payoutRecipient ? 'Recipient: ");
+    expect(fn).toMatch(/_agentReceipt\(\{[^}]*recipient: payoutRecipient,/);
+    expect(html).toContain('esc(_shortAddr(opts.recipient))');
   });
 
   it('records the recipient in the AgentAudit execution log', () => {
@@ -55,7 +56,7 @@ describe('_agentExecuteOp — crosschain branch forwards recipient', () => {
   });
 
   it('passes recipient as 6th argument to _agentExecuteBridge', () => {
-    expect(fn).toContain('_agentExecuteBridge(amount, xDomain, xDestChain, xCid, xSrcChainId, xRecipient)');
+    expect(fn).toContain('_agentExecuteBridge(amount, xDomain, xDestChain, xCid, xSrcChainId, xRecipient, executionId)');
   });
 
   it('shows the recipient in the PLANNING state', () => {

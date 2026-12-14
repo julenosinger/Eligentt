@@ -442,19 +442,19 @@ describe('AgentCapabilityRouter — buildBalanceSurface', () => {
 // ══════════════════════════════════════════════════════════════════════════════
 describe('Agent Brain flag', () => {
   it('AUTONOMA_AGENT_BRAIN_ENABLED is set to true in index.html', () => {
-    const htmlPath = path.join(root, 'public', 'index.html');
+    const htmlPath = path.join(root, 'index.html');
     const html = fs.readFileSync(htmlPath, 'utf8');
     expect(html).toContain('window.AUTONOMA_AGENT_BRAIN_ENABLED = true');
   });
 
   it('agentCapabilityRouter.js script tag is present in index.html', () => {
-    const htmlPath = path.join(root, 'public', 'index.html');
+    const htmlPath = path.join(root, 'index.html');
     const html = fs.readFileSync(htmlPath, 'utf8');
     expect(html).toContain('agentCapabilityRouter.js');
   });
 
   it('Dynamic Action Surface CSS is present in index.html', () => {
-    const htmlPath = path.join(root, 'public', 'index.html');
+    const htmlPath = path.join(root, 'index.html');
     const html = fs.readFileSync(htmlPath, 'utf8');
     expect(html).toContain('.das-wrap');
     expect(html).toContain('.das-actions');
@@ -463,7 +463,7 @@ describe('Agent Brain flag', () => {
   });
 
   it('Autonoma agent-first UI elements are present in index.html', () => {
-    const htmlPath = path.join(root, 'public', 'index.html');
+    const htmlPath = path.join(root, 'index.html');
     const html = fs.readFileSync(htmlPath, 'utf8');
     expect(html).toContain('aut-workspace-bar');
     expect(html).toContain('aut-agent-status');
