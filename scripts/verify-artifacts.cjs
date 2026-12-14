@@ -7,6 +7,7 @@ const { createHash } = require('node:crypto');
 const { JSDOM } = require('jsdom');
 const { files, verify } = require('./verify-shared-sync.cjs');
 
+const runtime = require('./browser-assets.cjs');
 const root = path.resolve(__dirname, '..');
 const dir = path.join(root, 'public');
 const manifest = path.join(root, 'node_modules/.cache/elligentt-build.json');
@@ -31,8 +32,9 @@ function checkAll() {
     for (const el of doc.querySelectorAll('script[src],img[src],source[src],link[rel="icon"],link[rel="stylesheet"],link[rel="manifest"],link[rel="preload"]')) {
       checkRef(el.getAttribute('src') || el.getAttribute('href'));
     }
+    runtime.verifyPage(doc,path.basename(entry,'.html'),read);
     if (entry !== 'index.html') continue;
-    const scripts = Array.from(doc.scripts).filter(el => el.src.startsWith('/'));
+    const scripts = Array.from(doc.scripts).filter(el => el.src.startsWith('/') && !runtime.scripts.has(el.src));
     const names = scripts.map(el => el.src);
     assert.equal(names[0], '/vendor/bridge-kit.js');
     assert.match(names[1], /^\/bundles\/core\./);
@@ -67,7 +69,16 @@ function checkAll() {
     for (const [,ref] of css.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi)) checkRef(ref);
   }
   assert.deepEqual(files(path.join(dir,'bundles')),bundles.sort());
-  assert.deepEqual(files(path.join(dir,'vendor')),['bridge-kit.js','walletconnect-2.17.0.js']);
+  const expected = runtime.assets();
+  assert.deepEqual(files(path.join(dir,'vendor')),[...expected.keys(),'bridge-kit.js','walletconnect-2.17.0.js'].sort());
+  for (const [file,bytes] of expected) {
+    const output = 'vendor/'+file;
+    assert(bytes.equals(read(output)), 'Runtime asset mismatch: '+file);
+    if (file.endsWith('.css')) {
+      for (const [,ref] of bytes.toString().matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi))
+        checkRef(ref,'/'+output);
+    }
+  }
   const win = {};
   vm.runInNewContext(read('shared/moduleLoader.js').toString(), {window:win});
   const loader = win.ModuleLoader;

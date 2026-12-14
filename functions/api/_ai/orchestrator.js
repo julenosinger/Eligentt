@@ -172,10 +172,12 @@ export async function generate(env, opts) {
     logAiFailure({ provider: resolution.provider.id, stage: 'upstream', code: 'network_error', requestId, durationMs: _dur() });
     return { ok: false, error: 'AI provider unreachable', code: 'network_error' };
   }
-  clearTimeout(timer);
 
+  // Receiving headers does not guarantee that the body is readable.
   if (!upstream.ok) {
     const errText = await upstream.text().catch(() => '');
+    clearTimeout(timer);
+    if (ctrl.signal.aborted) return { ok:false, error:'AI provider timeout', code:'timeout' };
     const mapped = mapProviderError(upstream.status, errText);
     // Safe bounded fallback on transient failures (never on 4xx auth errors).
     // Fallback is permitted ONLY when multi-provider routing is enabled — when
@@ -189,6 +191,8 @@ export async function generate(env, opts) {
   }
 
   const json = await upstream.json().catch(() => null);
+  clearTimeout(timer);
+  if (ctrl.signal.aborted) return { ok:false, error:'AI provider timeout', code:'timeout' };
   if (!json) {
     logAiFailure({ provider: resolution.provider.id, stage: 'parse', code: 'malformed_response', requestId, durationMs: _dur() });
     return { ok: false, error: 'Malformed AI response', code: 'malformed_response' };
@@ -241,9 +245,10 @@ async function _fallbackGenerate(env, opts, failedProviderId, requestId) {
       signal: ctrl.signal,
     });
   } catch (_) { clearTimeout(timer); return { ok: false }; }
-  clearTimeout(timer);
-  if (!upstream.ok) return { ok: false };
+  if (!upstream.ok) { clearTimeout(timer); return { ok: false }; }
   const json = await upstream.json().catch(() => null);
+  clearTimeout(timer);
+  if (ctrl.signal.aborted) return { ok:false, error:'AI provider timeout', code:'timeout' };
   if (!json) return { ok: false };
   const result = validatedResult(fb,json,requestId);
   if (!result) return {ok:false,error:'Malformed AI response',code:'malformed_response'};
@@ -315,17 +320,30 @@ export async function stream(env, opts) {
     if (err.name === 'AbortError') return { ok: false, error: 'AI provider timeout', code: 'timeout' };
     return { ok: false, error: 'AI provider unreachable', code: 'network_error' };
   }
-  clearTimeout(timer);
 
+  // Receiving headers does not guarantee that the body is readable.
   if (!upstream.ok) {
     const errText = await upstream.text().catch(() => '');
+    clearTimeout(timer);
+    if (ctrl.signal.aborted) return { ok:false, error:'AI provider timeout', code:'timeout' };
     const mapped = mapProviderError(upstream.status, errText);
     return { ok: false, error: mapped.message, code: mapped.code };
   }
 
   // Pass the stream through unchanged while parsing it for a provider-confirmed
   // `usage` chunk. Usage is recorded asynchronously (never blocking the stream).
-  const tracked = _usageTrackingStream(upstream.body, ({ usage, completed }) => {
+  clearTimeout(timer);
+  if (!upstream.body) return { ok:false, error:'Malformed AI stream', code:'malformed_response' };
+  // Limit inactivity, not the duration of a healthy streaming answer.
+  const idleMs = opts.timeoutMs || DEFAULT_TIMEOUT_MS;
+  let idle;
+  const resetIdle = () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => ctrl.abort(), idleMs);
+  };
+  resetIdle();
+  const tracked = _usageTrackingStream(upstream.body, resetIdle, ({ usage, completed }) => {
+    clearTimeout(idle);
     const recordPromise = (async () => {
       try {
         const r = await recordUsage(env, {
@@ -381,7 +399,7 @@ function _estimateInputTokens(messages) {
 // cross-chunk CRLF, multi-line `data:`, comment lines, arbitrary UTF-8 chunk
 // boundaries) to extract a provider `usage` object and track `[DONE]` completion.
 // `onUsage({ usage, completed })` is called once at stream end and NOT awaited.
-function _usageTrackingStream(upstreamBody, onUsage) {
+function _usageTrackingStream(upstreamBody, onChunk, onUsage) {
   const decoder = new TextDecoder();
   let buffer = '';
   let pendingCR = false; // previous chunk ended with a lone \r (possible CRLF split)
@@ -461,6 +479,7 @@ function _usageTrackingStream(upstreamBody, onUsage) {
 
   const transform = new TransformStream({
     transform(chunk, controller) {
+      onChunk();
       buffer += decoder.decode(chunk, { stream: true });
       if (buffer.length > MAX_BUFFER) { dataLines = []; dataSize = 0; buffer = buffer.slice(-MAX_BUFFER); pendingCR = false; }
       processBuffer(false);

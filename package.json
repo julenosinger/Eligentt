@@ -5,6 +5,7 @@
   "description": "Elligentt — Batch Payments, Swap & Bridge on Arc Mainnet",
   "scripts": {
     "build": "node scripts/build.js && node scripts/verify-artifacts.cjs --record && node scripts/validate-assets.cjs",
+    "predev": "node scripts/browser-assets.cjs",
     "dev": "vite",
     "sync": "node scripts/verify-shared-sync.cjs",
     "test:send-assets": "vitest run tests/send-assets-precision.test.js tests/balance-service.test.js tests/cpn-toggle-visibility.test.js",
@@ -17,7 +18,7 @@
     "check:preview": "node scripts/check-preview.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --maxWorkers=2 --exclude tests/rwa-terminal-layout.test.js --exclude tests/attacks/ratelimit-stress.test.js && vitest run --no-file-parallelism tests/attacks/ratelimit-stress.test.js tests/rwa-terminal-layout.test.js",
-    "test:browser": "node scripts/browser-smoke.mjs && node scripts/ui-verify/swap-routes-scroll.mjs && node scripts/treasury-browser.mjs",
+    "test:browser": "node scripts/runtime-resilience.mjs && node scripts/browser-smoke.mjs && node scripts/ui-verify/swap-routes-scroll.mjs && node scripts/treasury-browser.mjs",
     "verify": "npm run check:dependencies && npm run check:syntax && npm run typecheck && npm test && npm run check:artifacts && npm run test:browser && npm run check:artifacts",
     "pretest": "npm run build"
   },
@@ -26,6 +27,7 @@
     "dompurify": "3.2.4",
     "esbuild": "0.25.12",
     "ethers-browser-fixture": "npm:ethers@6.13.5",
+    "ethers-checkout": "npm:ethers@6.7.1",
     "jsdom": "26.1.0",
     "playwright": "1.56.1",
     "qrcodejs": "1.0.0",

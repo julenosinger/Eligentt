@@ -557,7 +557,10 @@
       retries++;
       var page = document.getElementById('page-recipients');
       if (!page) { if (retries < 60) setTimeout(tryInject, 500); return; }
-      var bar = page.querySelector('[style*="flex-wrap:wrap"]');
+      // The statistics bar is rebuilt independently. Keep interactive
+      // controls with the chain filter, regardless of initialization order.
+      var filter = page.querySelector('#rcp-chain-filter');
+      var bar = filter && filter.parentElement;
       if (!bar) { if (retries < 60) setTimeout(tryInject, 500); return; }
 
       // Remove old v2 elements if they exist
@@ -708,7 +711,7 @@
   }
 
   /* ── INIT ─────────────────────────────────────────────────────────── */
-  setTimeout(function () {
+  function initContactsHub() {
     loadV2();
     patchContacts();
     patchRenderContacts();
@@ -723,6 +726,15 @@
       } catch (_) {}
       console.log('[ContactsHubV2] Initialized — ' + contacts.length + ' contacts, ' + Object.keys(v2Data).length + ' enriched.');
     }, 800);
+  }
+  setTimeout(function () {
+    // Deferred scripts can still be downloading at the normal startup time.
+    // Bind once after they execute so the group change handler is available.
+    if (!window.renderContacts && document.readyState !== 'complete') {
+      document.addEventListener('DOMContentLoaded', initContactsHub, { once: true });
+    } else {
+      initContactsHub();
+    }
   }, 200);
 
   /* ── EXPORTS ──────────────────────────────────────────────────────── */
