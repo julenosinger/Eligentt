@@ -223,7 +223,11 @@ for (const width of [360,390,768,1280,1440]) {
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
       const spendable=await page.evaluate(()=>VaultAccounting.getAssetMetrics('usdc').spendable);
       assert.equal(spendable,mode==='VERIFIED');
-      scenarios.push({theme,mode,label,spendable});
+      const fulfiller=await page.locator('#fc-vault-status').innerText();
+      const owner=await page.locator('#vault-owner-status').innerText();
+      assert.equal(fulfiller,mode==='VERIFIED'?'Vault verified':mode==='CHECKING'?'Checking…':'Check Vault');
+      assert.equal(owner,'Configured');
+      scenarios.push({theme,mode,label,spendable,fulfiller,owner});
       if(out)await page.screenshot({path:path.join(out,width+'-'+theme+'-deployment-'+mode+'.png'),animations:'disabled',caret:'hide'});
       if(mode==='CHECKING'){
         release();release=null;

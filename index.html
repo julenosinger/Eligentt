@@ -12196,14 +12196,14 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
             </div>
 
             <!-- Security grid -->
-            <div class="trs-section-title" style="margin-top:16px"><i class="ti ti-shield"></i>Security Status</div>
+            <div class="trs-section-title" style="margin-top:16px"><i class="ti ti-shield"></i>App Security Status</div>
             <div class="vault-security-grid">
               <div class="vsec-item ok"><i class="ti ti-lock"></i><span>Reentrancy Guard</span><span class="vsec-badge ok" id="vsec-reentrancy-badge">Active</span></div>
               <div class="vsec-item ok"><i class="ti ti-users-group"></i><span>Role Permissions</span><span class="vsec-badge ok" id="vsec-roles-badge">Enforced</span></div>
               <div class="vsec-item ok"><i class="ti ti-switch"></i><span>Circuit Breaker</span><span class="vsec-badge ok" id="vsec-circuit-badge">Armed</span></div>
               <div class="vsec-item ok"><i class="ti ti-player-pause"></i><span>Emergency Pause</span><span class="vsec-badge warn" id="vsec-pause-badge">Standby</span></div>
               <div class="vsec-item ok"><i class="ti ti-ban"></i><span>Replay Protection</span><span class="vsec-badge ok" id="vsec-replay-badge">Active</span></div>
-              <div class="vsec-item ok"><i class="ti ti-check"></i><span>Settlement Verify</span><span class="vsec-badge ok" id="vsec-settle-badge">Verified</span></div>
+              <div class="vsec-item ok"><i class="ti ti-check"></i><span>Settlement Verify</span><span class="vsec-badge ok" id="vsec-settle-badge">Enabled</span></div>
             </div>
           </div>
 
@@ -12223,8 +12223,8 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                   </div>
                 </div>
                 <div style="margin-left:auto;display:flex;align-items:center;gap:6px">
-                  <div style="width:7px;height:7px;border-radius:50%;background:var(--green);animation:vault-pulse 2s infinite"></div>
-                  <span style="font-size:9.5px;color:var(--green);font-weight:600">Operational</span>
+                  <div id="fc-vault-dot" style="width:7px;height:7px;border-radius:50%;background:var(--muted2);animation:vault-pulse 2s infinite"></div>
+                  <span id="fc-vault-status" style="font-size:9.5px;color:var(--text);font-weight:600">Check Vault</span>
                 </div>
               </div>
               <div class="fc-stats">
@@ -12245,7 +12245,7 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                 <span style="font-weight:600;color:var(--text)">Treasury Owner:</span>
                 <span style="font-family:'JetBrains Mono',monospace;color:var(--blue);font-size:8.5px" title="TreasuryVault Owner Wallet">0xA43ABD...936c9f</span>
                 <span class="chip" style="font-size:7.5px;background:rgba(245,158,11,.12);color:var(--yellow);border-color:rgba(245,158,11,.25)">Admin</span>
-                <span class="chip" style="font-size:7.5px;background:rgba(34,197,94,.1);color:var(--green);border-color:rgba(34,197,94,.2)">Protocol-Owned</span>
+                <span id="vault-owner-status" class="chip" style="font-size:7.5px;color:var(--text);border-color:currentColor" title="Configured owner address. Custody is not established by this setting.">Configured</span>
               </div>
               <div id="vault-contract-addr-row" style="display:flex;align-items:center;gap:8px;margin-bottom:12px;font-size:9px;color:var(--muted2)">
                 <span style="font-weight:600;color:var(--text)">Vault Contract:</span>
@@ -48880,7 +48880,7 @@ function _updateSecurityGrid() {
     'vsec-circuit':     { ok: sec.circuitBreaker,    okTxt: 'Armed',    warnTxt: 'Tripped'  },
     'vsec-pause':       { ok: sec.emergencyPause,    okTxt: 'Standby',  warnTxt: 'PAUSED'   },
     'vsec-replay':      { ok: sec.replayProtection,  okTxt: 'Active',   warnTxt: 'OFF'      },
-    'vsec-settle':      { ok: sec.settlementVerify,  okTxt: 'Verified', warnTxt: 'SKIP'     },
+    'vsec-settle':      { ok: sec.settlementVerify,  okTxt: 'Enabled', warnTxt: 'SKIP'     },
   };
   Object.entries(map).forEach(([id, cfg]) => {
     const badge = document.getElementById(id + '-badge');
@@ -48918,6 +48918,16 @@ function _renderVaultConfig() {
   const short=TREASURY_VAULT_ADDRESS?.slice(0,10)+'...'+TREASURY_VAULT_ADDRESS?.slice(-4);
   const link=configured?`<a href="https://explorer.arc.io/address/${escHtml(TREASURY_VAULT_ADDRESS)}" target="_blank" rel="noopener" style="color:var(--teal);text-decoration:none;font-family:'JetBrains Mono',monospace;font-size:8.5px" title="View on ArcScan">${escHtml(short)}</a> `:'';
   const color=status==='VERIFIED'&&!row.paused?'var(--green)':'var(--text)';
+  // The deployment probe does not establish current custody or relayer health.
+  const ready=status==='VERIFIED'&&!row.paused&&row.coordinationAvailable;
+  const fulfiller=document.getElementById('fc-vault-status');
+  const dot=document.getElementById('fc-vault-dot');
+  if(fulfiller){
+    fulfiller.textContent=ready?'Vault verified':row.paused?'Paused':
+      status==='VERIFIED'?'Check relay':status==='CHECKING'?'Checking…':'Check Vault';
+    fulfiller.style.color=ready?'var(--green)':'var(--text)';
+  }
+  if(dot)dot.style.background=ready?'var(--green)':'var(--muted2)';
   addrEl.dataset.verification=status;
   addrEl.setAttribute('aria-live','polite');
   setSafeHTML(addrEl,link+`<span class="chip" style="font-size:7.5px;color:${color};border-color:currentColor">${escHtml(label)}</span>`);
