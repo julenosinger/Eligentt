@@ -29,7 +29,7 @@
     8453: { rpc: 'https://mainnet.base.org', name: 'Base' },
     42161: { rpc: 'https://arb1.arbitrum.io/rpc', name: 'Arbitrum' },
     10: { rpc: 'https://mainnet.optimism.io', name: 'Optimism' },
-    137: { rpc: 'https://polygon-rpc.com', name: 'Polygon' }
+    137: { rpc: 'https://polygon-bor-rpc.publicnode.com', name: 'Polygon' }
   };
 
   function _statusFromLatency(ms, threshold) {
@@ -54,12 +54,15 @@
     var start = Date.now();
     var status = 'OFFLINE';
     try {
-      var resp = await fetch('https://iris-api.circle.com/v2/messages/26?transactionHash=0x0000000000000000000000000000000000000000000000000000000000000000', { signal: AbortSignal.timeout(10000) });
-      status = resp.ok || resp.status === 404 ? 'HEALTHY' : 'DEGRADED';
+      var resp = await fetch('https://iris-api.circle.com/v2/burn/USDC/fees/26/0', { signal: AbortSignal.timeout(10000) });
+      var fees = resp.ok ? await resp.json() : null;
+      status = Array.isArray(fees) && fees.some(function (f) {
+        return f && Number.isFinite(f.finalityThreshold) && Number.isFinite(f.minimumFee);
+      }) ? 'HEALTHY' : 'DEGRADED';
     } catch (_e) { status = 'OFFLINE'; }
 
     var latency = Date.now() - start;
-    health.circleAPI = { status: _statusFromLatency(latency, 3000), latencyMs: latency, lastCheck: Date.now() };
+    health.circleAPI = { status: status === 'HEALTHY' ? _statusFromLatency(latency, 3000) : status, latencyMs: latency, lastCheck: Date.now() };
     checkCounts.api++;
     save();
     _updateOverall();
@@ -86,8 +89,16 @@
     _updateOverall();
   }
 
+  var sourceChecks = new Map();
+  function checkSourceRPC(chainId) {
+    if (sourceChecks.has(chainId)) return sourceChecks.get(chainId);
+    var task = probeSourceRPC(chainId).finally(function () { sourceChecks.delete(chainId); });
+    sourceChecks.set(chainId, task);
+    return task;
+  }
+
   /** Check a source chain RPC */
-  async function checkSourceRPC(chainId) {
+  async function probeSourceRPC(chainId) {
     var cfg = SOURCE_RPCS[chainId];
     if (!cfg) return;
 
@@ -95,14 +106,21 @@
     var status = 'OFFLINE';
     try {
       if (typeof ethers !== 'undefined') {
-        var provider = new ethers.JsonRpcProvider(cfg.rpc);
-        await provider.getBlockNumber();
+        if (Number(chainId) === 137) {
+          var res = await fetch('/api/rpc/polygon', {method:'POST', signal:AbortSignal.timeout(10000),
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({jsonrpc:'2.0', id:1, method:'eth_blockNumber', params:[]})});
+          if (!res.ok || !/^0x[0-9a-f]+$/i.test((await res.json()).result)) throw Error('Polygon RPC unavailable');
+        } else {
+          var provider = new ethers.JsonRpcProvider(cfg.rpc);
+          await provider.getBlockNumber();
+        }
         status = 'HEALTHY';
       }
     } catch (_e) { status = 'OFFLINE'; }
 
     var latency = Date.now() - start;
-    health.sourceRPCs[chainId] = { status: _statusFromLatency(latency, 5000), latencyMs: latency, chainName: cfg.name, lastCheck: Date.now() };
+    health.sourceRPCs[chainId] = { status: status === 'OFFLINE' ? status : _statusFromLatency(latency, 5000), latencyMs: latency, chainName: cfg.name, lastCheck: Date.now() };
     save();
     _updateOverall();
   }

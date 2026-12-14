@@ -65,6 +65,7 @@
   .checkout-grid{display:grid;grid-template-columns:1.15fr .85fr;gap:18px;align-items:start}
   .col-info{min-width:0}
 
+  #amt-total,.row .v{overflow-wrap:anywhere}
   .amount-wrap{padding:2px 0 12px;border-bottom:1px solid var(--border);margin-bottom:12px}
   .amount-label{font-size:9.5px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:var(--muted2);margin-bottom:6px}
   .amount{font-size:34px;font-weight:800;line-height:1;letter-spacing:-1px}
@@ -282,7 +283,7 @@
     8453:  { name:'Base',         chainHex:'0x2105', rpc:'https://mainnet.base.org',          explorer:'https://basescan.org',                usdc:'0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', decimals:6, nativeName:'ETH'   },
     42161: { name:'Arbitrum',     chainHex:'0xa4b1', rpc:'https://arb1.arbitrum.io/rpc',      explorer:'https://arbiscan.io',                 usdc:'0xaf88d065e77c8cC2239327C5EDb3A432268e5831', decimals:6, nativeName:'ETH'   },
     10:    { name:'Optimism',     chainHex:'0xa',    rpc:'https://mainnet.optimism.io',       explorer:'https://optimistic.etherscan.io',     usdc:'0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85', decimals:6, nativeName:'ETH'   },
-    137:   { name:'Polygon',      chainHex:'0x89',   rpc:'https://polygon-rpc.com',           explorer:'https://polygonscan.com',             usdc:'0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', decimals:6, nativeName:'MATIC'  }
+    137:   { name:'Polygon',      chainHex:'0x89',   rpc:'https://polygon-bor-rpc.publicnode.com',           explorer:'https://polygonscan.com',             usdc:'0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', decimals:6, nativeName:'MATIC'  }
   };
 
   // Resolve chain config from the stored link; fallback to Arc.
@@ -302,8 +303,22 @@
   function isAddr(a){ return /^0x[0-9a-fA-F]{40}$/.test(a||''); }
   function shortAddr(a){ a=a||''; return a.length>12 ? a.slice(0,6)+'…'+a.slice(-4) : a; }
   function shortHash(h){ h=h||''; return h.length>14 ? h.slice(0,8)+'…'+h.slice(-6) : h; }
-  function toUsdc(n, dec){ return ethers.parseUnits(Number(n).toFixed(dec||6), dec||6); }
-  function fmt(n){ return (Number(n)||0).toFixed(2); }
+  var checkoutAssets = {"1":{"USDC":{"address":"0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48","decimals":6},"EURC":{"address":"0x1abaea1f7c830bd89acc67ec4af516284b1bc33c","decimals":6}},"10":{"USDC":{"address":"0x0b2c639c533813f4aa9d7837caf62653d097ff85","decimals":6}},"137":{"USDC":{"address":"0x3c499c542cef5e3811e1192ce70d8cc03d5c3359","decimals":6}},"5042":{"USDC":{"address":"0x3600000000000000000000000000000000000000","decimals":6},"EURC":{"address":"0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1","decimals":6},"CIRBTC":{"address":"0x171A4217b86A807A64eB94757Db6849fb4bDbAA0","decimals":8}},"8453":{"USDC":{"address":"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913","decimals":6},"EURC":{"address":"0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42","decimals":6}},"42161":{"USDC":{"address":"0xaf88d065e77c8cc2239327c5edb3a432268e5831","decimals":6}}};
+  function toUsdc(n, dec){
+    var text = String(n);
+    if (!/^\d+(\.\d+)?$/.test(text)) throw new Error('Invalid payment amount');
+    return ethers.parseUnits(text, dec);
+  }
+  function fmt(n){
+    var value = String(n);
+    if (!/^\d+(\.\d+)?$/.test(value)) return '—';
+    var parts = value.split('.');
+    return parts[0] + '.' + (parts[1] || '').replace(/0+$/, '').padEnd(2, '0');
+  }
+  function paymentTotal(){
+    var decimals = Number(link.tokenDecimals || 6);
+    return ethers.formatUnits(toUsdc(link.amount || 0, decimals) + toUsdc(link.feeAmount || 0, decimals), decimals);
+  }
 
   var _tt;
   function toast(msg, type){
@@ -341,9 +356,13 @@
     if (!r || !/^0x[0-9a-fA-F]{40}$/.test(r)) return false;
     if (!a || isNaN(parseFloat(a)) || parseFloat(a) <= 0) return false;
     var t  = (p.get('t') || 'USDC').toUpperCase();
-    var c  = parseInt(p.get('c') || '5042', 10);
+    var c  = Number(p.get('c') || '5042');
     var n  = p.get('n') || 'Payment';
-    var amt = parseFloat(a);
+    var asset = checkoutAssets[c] && checkoutAssets[c][t];
+    if (!asset || !CHAIN_REGISTRY[c]) return false;
+    try { if (toUsdc(a, asset.decimals) <= 0n) return false; }
+    catch (e) { return false; }
+    var amt = a;
     link = {
       id:          'direct',
       label:       n,
@@ -355,7 +374,7 @@
       desc:        n,
       recipient:   r,
       token:       t,
-      tokenDecimals: 6,
+      tokenDecimals: asset.decimals, tokenAddress: asset.address,
       chain:       (CHAIN_REGISTRY[c] || {}).name || 'Arc Mainnet',
       chainId:     c,
       status:      'Active',
@@ -372,7 +391,7 @@
     fetch('/api/payment/' + encodeURIComponent(token), { headers: { 'Accept':'application/json' } })
       .then(function(r){ return r.json().then(function(j){ return { status:r.status, body:j }; }); })
       .then(function(res){
-        if (res.body && res.body.ok && res.body.link) {
+        if (res.status === 200 && res.body && res.body.ok && res.body.link && res.body.link.id === token) {
           link     = res.body.link;
           chainCfg = resolveChain(link.chainId);
           renderCheckout();
@@ -404,9 +423,9 @@
 
   function renderCheckout(){
     var tk    = link.token || 'USDC';
-    var amt   = parseFloat(link.amount)      || 0;
-    var fee   = parseFloat(link.feeAmount)   || 0;
-    var total = fee > 0 ? (parseFloat(link.totalAmount) || (amt + fee)) : amt;
+    var amt = link.amount || 0;
+    var fee = link.feeAmount || 0;
+    var total = paymentTotal();
     var label = link.number || link.label || link.id || '—';
     var netName = chainCfg ? chainCfg.name : (link.chain || 'Arc Mainnet');
 
@@ -467,9 +486,9 @@
   function renderPrimary(){
     if (paying) return;
     var tk    = link.token || 'USDC';
-    var fee   = parseFloat(link.feeAmount) || 0;
-    var amt   = parseFloat(link.amount) || 0;
-    var total = fee > 0 ? (parseFloat(link.totalAmount) || (amt + fee)) : amt;
+    var fee = link.feeAmount || 0;
+    var amt = link.amount || 0;
+    var total = paymentTotal();
 
     if (link.status === 'Paid') {
       setBtn('<i class="ti ti-check-circle"></i> Payment completed', { disabled:true, cls:'success' });
@@ -490,6 +509,9 @@
     }
 
     // Wallet connected — show which chain the payment requires
+    try {
+      if (readPending(pendingKey())) return setBtn('Verify payment', {disabled:false});
+    } catch (e) { return setBtn('Check browser storage', {disabled:true}); }
     var destChainId = Number(link.chainId) || ARC_CHAIN_ID;
     if (chainId && chainId !== destChainId) {
       var destName = chainCfg ? chainCfg.name : ('Chain ' + destChainId);
@@ -614,18 +636,64 @@
     payNow();
   }
 
+  // A pending hash is a retry hint only. The authoritative checkout must
+  // still verify the matching receipt. A retry cannot submit another payment.
+  var pendingPayments = Object.create(null);
+  function pendingKey(){
+    return 'checkout:v1:' + JSON.stringify([link.chainId, token, link.recipient, link.amount, link.token, account.toLowerCase()]);
+  }
+  function readPending(key){
+    var item = pendingPayments[key] || JSON.parse(localStorage.getItem(key) || 'null');
+    if (item && !/^0x[0-9a-f]{64}$/i.test(item.txHash)) throw new Error('Invalid pending transaction');
+    return item;
+  }
+  function remember(key, item){
+    pendingPayments[key] = item;
+    localStorage.setItem(key, JSON.stringify(item));
+  }
+  function receiptMatches(data, hash){
+    return data && data.ok === true && data.link && data.link.id === token &&
+      data.link.status === 'Paid' && String(data.link.paidTx).toLowerCase() === hash.toLowerCase();
+  }
+  async function verifyCheckoutReceipt(item, asset, raw){
+    if (!token) {
+      // Direct bulk payments have no backend record. Verify the actual log.
+      var receipt = await provider.getTransactionReceipt(item.txHash);
+      var valid = receipt && receipt.status === 1 && receipt.logs.some(function(log){
+        return log.address.toLowerCase() === asset.address.toLowerCase() &&
+          log.topics[0] === ethers.id('Transfer(address,address,uint256)') &&
+          log.topics[2].slice(-40).toLowerCase() === link.recipient.slice(2).toLowerCase() && BigInt(log.data) === raw;
+      });
+      if (!valid) throw new Error('Pending direct receipt');
+      return;
+    }
+    var url = '/api/payment/' + encodeURIComponent(token);
+    var response = await fetch(url, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(item)});
+    if (response.status === 409) response = await fetch(url, {cache:'no-store'});
+    if (!response.ok || !receiptMatches(await response.json(), item.txHash)) throw new Error('Payment not verified');
+  }
+
   function payNow(){
     var recipient = link.recipient || '';
-    var amount    = parseFloat(link.amount)    || 0;
-    var fee       = parseFloat(link.feeAmount) || 0;
-    var tk        = link.token || 'USDC';
-    var dec       = Number(link.tokenDecimals) || 6;
-    // Resolve USDC address for the destination chain
-    var usdcAddr  = (chainCfg && chainCfg.usdc) || '0x3600000000000000000000000000000000000000';
-
-    if (!isAddr(recipient)) { toast('Invalid recipient on this payment request', 'error'); return; }
-    if (!(amount > 0))      { toast('Invalid amount on this payment request', 'error'); return; }
-    if (!isAddr(usdcAddr))  { toast('Unsupported token on this chain', 'error'); return; }
+    var amount = link.amount, fee = link.feeAmount || 0;
+    var tk = String(link.token || 'USDC').toUpperCase();
+    var target = Number(link.chainId || ARC_CHAIN_ID);
+    var asset = checkoutAssets[target] && checkoutAssets[target][tk];
+    if (!asset || !CHAIN_REGISTRY[target] || (link.tokenAddress && link.tokenAddress.toLowerCase() !== asset.address.toLowerCase()) ||
+        Number(link.tokenDecimals) !== asset.decimals) return toast('Unsupported payment asset', 'error');
+    var usdcAddr = asset.address.toLowerCase(), dec = asset.decimals;
+    var raw, feeRaw, key, pending, payer = account;
+    try {
+      raw = toUsdc(amount,dec);
+      feeRaw = toUsdc(fee,dec);
+      key = pendingKey();
+      pending = readPending(key);
+    } catch (e) { return toast('Check payment details and browser storage', 'error'); }
+    if (!isAddr(recipient) || /^0x0{40}$/i.test(recipient) || raw <= 0n) return toast('Invalid payment request', 'error');
+    function checkIdentity(){
+      if (!account || payer.toLowerCase() !== account.toLowerCase() || chainId !== target)
+        throw new Error('Wallet or network changed');
+    }
 
     paying = true;
     hideNotice();
@@ -633,18 +701,26 @@
 
     var usdcRead, tx, feeTxHash = null;
 
-    Promise.resolve()
+    var submission = Promise.resolve()
       .then(function(){ return ensureChain(); })
+      .then(async function(){
+        checkIdentity();
+        if (Number(await window.ethereum.request({method:'eth_chainId'})) !== target ||
+            (await signer.getAddress()).toLowerCase() !== payer.toLowerCase()) throw new Error('Wallet or network changed');
+        if (pending) { tx = {hash:pending.txHash}; return; }
+      });
+    if (!pending) submission = submission
       .then(function(){
         // Balance check using the correct USDC address for this chain
         usdcRead = new ethers.Contract(usdcAddr, USDC_ABI, provider);
         return usdcRead.balanceOf(account);
       })
       .then(function(bal){
-        var need = toUsdc((amount + fee).toFixed(dec), dec);
+        checkIdentity();
+        var need = raw + feeRaw;
         if (bal < need) {
           var have = ethers.formatUnits(bal, dec);
-          throw new Error('Insufficient ' + tk + '. You have ' + parseFloat(have).toFixed(2) + ', need ' + (amount + fee).toFixed(2));
+          throw new Error('Insufficient ' + tk + '. You have ' + parseFloat(have).toFixed(2) + ', need ' + ethers.formatUnits(need, dec));
         }
         setBtn('<i class="ti ti-loader-2 spin"></i> Confirm in wallet…', { disabled:true });
 
@@ -652,18 +728,19 @@
         if (destChainId === ARC_CHAIN_ID) {
           // Arc: use memo-wrapped transfer (on-chain record)
           var iface = new ethers.Interface(['function transfer(address to, uint256 amount) returns (bool)']);
-          var data  = iface.encodeFunctionData('transfer', [recipient, toUsdc(amount.toFixed(dec), dec)]);
+          var data  = iface.encodeFunctionData('transfer', [recipient, raw]);
           var memoStr = 'ELLIGENTT|PAYMENT|' + (link.id || 'PAY') + '|' + tk + '|' + amount;
           var memoWrite = new ethers.Contract(MEMO_CONTRACT, MEMO_ABI, signer);
           return memoWrite.memo(usdcAddr, data, ethers.id(String(link.id || 'payment')), ethers.toUtf8Bytes(memoStr));
         } else {
           // Non-Arc chains: direct ERC-20 transfer (memo contract not deployed here)
           var usdcWrite = new ethers.Contract(usdcAddr, USDC_ABI, signer);
-          return usdcWrite.transfer(recipient, toUsdc(amount.toFixed(dec), dec));
+          return usdcWrite.transfer(recipient, raw);
         }
       })
       .then(function(t){
         tx = t;
+        remember(key, {txHash:t.hash, paidBy:payer});
         setBtn('<i class="ti ti-loader-2 spin"></i> Confirming ' + shortHash(tx.hash) + '…', { disabled:true });
         toast('Transaction submitted', 'info');
         return Promise.race([
@@ -676,27 +753,29 @@
 
         // Fee transfer — only on Arc (memo contract + treasury vault)
         var destChainId = Number(link.chainId) || ARC_CHAIN_ID;
-        if (fee > 0 && isAddr(TREASURY_VAULT) && destChainId === ARC_CHAIN_ID) {
-          var usdcAddr2 = (chainCfg && chainCfg.usdc) || '0x3600000000000000000000000000000000000000';
+        checkIdentity();
+        if (feeRaw > 0n && isAddr(TREASURY_VAULT) && destChainId === ARC_CHAIN_ID) {
+          var usdcAddr2 = usdcAddr;
           var dec2      = Number(link.tokenDecimals) || 6;
           var iface2    = new ethers.Interface(['function transfer(address to, uint256 amount) returns (bool)']);
-          var feeData   = iface2.encodeFunctionData('transfer', [TREASURY_VAULT, toUsdc(fee.toFixed(dec2), dec2)]);
+          var feeData   = iface2.encodeFunctionData('transfer', [TREASURY_VAULT, feeRaw]);
           var feeMemo   = 'ELLIGENTT|FEE|' + (link.id || 'PAY') + '|' + tk + '|' + fee;
           var memoFee   = new ethers.Contract(MEMO_CONTRACT, MEMO_ABI, signer);
           setBtn('<i class="ti ti-loader-2 spin"></i> Settling network fee…', { disabled:true });
           return memoFee.memo(usdcAddr2, feeData, ethers.id('fee-' + String(link.id || 'payment')), ethers.toUtf8Bytes(feeMemo))
-            .then(function(ft){ feeTxHash = ft.hash; return ft.wait().catch(function(){}); });
+            .then(function(ft){ feeTxHash = ft.hash; remember(key, {txHash:tx.hash, paidBy:payer, feeTxHash:ft.hash}); return ft.wait(); });
         }
         return null;
+      });
+    submission
+      .then(function(){
+        checkIdentity();
+        return verifyCheckoutReceipt(readPending(key), asset, raw);
       })
       .then(function(){
-        // Notify backend for on-chain verification + status update
-        return fetch('/api/payment/' + encodeURIComponent(token), {
-          method:'POST', headers:{ 'Content-Type':'application/json' },
-          body: JSON.stringify({ txHash: tx.hash, feeTxHash: feeTxHash, paidBy: account })
-        }).catch(function(){});
-      })
-      .then(function(){
+        checkIdentity();
+        localStorage.removeItem(key);
+        delete pendingPayments[key];
         paying = false;
         link.status = 'Paid'; link.paidTx = tx.hash;
         $('s-status').innerHTML = statusBadge('Paid');
@@ -706,15 +785,16 @@
       })
       .catch(function(e){
         paying = false;
-        if (e && e._pending && tx) {
-          setBtn('<i class="ti ti-clock"></i> Confirmation pending', { disabled:false });
-          showNotice('info', 'Transaction sent, awaiting confirmation.' + explorerLink(tx.hash));
+        if (tx) {
+          setBtn('<i class="ti ti-clock"></i> Verify payment', { disabled:false });
+          showNotice('info', 'Transaction sent. Verification pending. Do not resend.' + explorerLink(tx.hash));
           return;
         }
         var rejected = e && (e.code === 4001 || (e.message||'').toLowerCase().indexOf('reject') !== -1 || (e.message||'').toLowerCase().indexOf('denied') !== -1);
         var msg = rejected ? 'Transaction rejected' : (e && (e.shortMessage || e.message) ? (e.shortMessage || e.message) : 'Payment failed');
         setBtn('<i class="ti ti-refresh"></i> Payment failed — Try again', { disabled:false, cls:'error' });
-        showNotice('bad', msg);
+        showNotice('bad', '');
+        $('notice').textContent = msg;
         toast(rejected ? 'Transaction rejected' : 'Payment failed', 'error');
         setTimeout(function(){ if (!paying && link.status !== 'Paid') renderPrimary(); }, 4000);
       });

@@ -1,4 +1,4 @@
-import { ethers } from 'ethers';
+import { units, decimal, digest } from '../lib/billing-amounts.mjs';
 import { RELAYER_CONFIG } from './shared-config.mjs';
 import { checkPaymentLimit } from './rate-limit.mjs';
 
@@ -81,21 +81,11 @@ export async function onRequestPost(context) {
     if (!id || !TOKEN_RE.test(id)) {
       return new Response(JSON.stringify({ error: 'Invalid invoice token' }), { status: 400, headers });
     }
-    if (!recipient || !ADDR_RE.test(recipient)) {
+    if (!recipient || /^0x0{40}$/i.test(recipient) || !ADDR_RE.test(recipient)) {
       return new Response(JSON.stringify({ error: 'Invalid recipient address' }), { status: 400, headers });
     }
 
-    const recipientAmount = parseFloat(amount);
-    if (!(recipientAmount > 0)) {
-      return new Response(JSON.stringify({ error: 'Invalid amount' }), { status: 400, headers });
-    }
-
-    let fee = parseFloat(feeAmount);
-    if (!Number.isFinite(fee) || fee < 0) fee = 0;
-    if (fee > recipientAmount) {
-      return new Response(JSON.stringify({ error: 'Fee exceeds amount' }), { status: 400, headers });
-    }
-
+    const requestDigest = digest([number,label,amount,feeAmount,recipient,recipientName,desc,token,chain,bodyChainId,expiresAt,body.subtotal,body.taxPct]);
     const KV = context.env.PAYMENT_LINKS;
     if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
@@ -115,7 +105,10 @@ export async function onRequestPost(context) {
         // Different user or legacy record without owner — deny.
         return new Response(JSON.stringify({ error: 'Invoice ID conflict' }), { status: 409, headers });
       }
-      if (existing.status === 'Paid') {
+      if ((existing.ownerWallet && existing.ownerWallet.toLowerCase() !== auth.user.walletAddress?.toLowerCase()) ||
+          (existing.requestDigest && existing.requestDigest !== requestDigest))
+        return Response.json({error:'Invoice payload conflict'},{status:409,headers});
+      if (existing.requestDigest || existing.status === 'Paid' || existing.recipient) {
         return new Response(JSON.stringify({ ok: true, link: _publicView(existing), existed: true }), { status: 200, headers });
       }
     }
@@ -141,23 +134,32 @@ export async function onRequestPost(context) {
       resolvedChainId = Number(bodyChainId);
       resolvedChain   = registry[resolvedChainId].name;
     }
-    if (chain && typeof chain === 'string' && chain !== 'Arc Mainnet' && !nameToId[chain]) {
+    if ((bodyChainId != null && Number(bodyChainId) !== resolvedChainId) ||
+        (chain && !Object.hasOwn(nameToId, chain) && chain !== 'Arc Mainnet')) {
       return new Response(JSON.stringify({ error: 'Unsupported destination chain' }), { status: 400, headers });
     }
 
     // Resolve decimals AFTER chain resolution so resolvedChainId is correct.
-    // Default to 6 (USDC/EURC) when token or chain is not in the registry.
-    const _tokenSym   = (typeof token === 'string' && token.trim()) ? token.trim().toUpperCase() : 'USDC';
-    const _chainEntry = registry[resolvedChainId];
-    const _tokenEntry = _chainEntry ? (_chainEntry.tokens[_tokenSym] || _chainEntry.tokens['USDC']) : null;
-    const _decimals   = _tokenEntry ? _tokenEntry.decimals : 6;
-
-    const amountRaw   = ethers.parseUnits(recipientAmount.toFixed(_decimals), _decimals);
-    const feeRaw      = ethers.parseUnits(fee.toFixed(_decimals), _decimals);
-    const totalAmount = parseFloat(ethers.formatUnits(amountRaw + feeRaw, _decimals));
+    const _tokenSym = (token || 'USDC').trim().toUpperCase();
+    const entry = registry[resolvedChainId]?.tokens[_tokenSym];
+    if (!entry?.address) return Response.json({error:'Unsupported token'},{status:400,headers});
+    const _decimals = entry.decimals;
+    const amountRaw = units(amount, _decimals);
+    if (!amountRaw) throw new RangeError('Zero invoice');
+    // The platform fee applies to the pre-tax subtotal. Match invoice
+    // rounding to the nearest token unit, distinct from link fee flooring.
+    const subtotal = units(body.subtotal ?? amount, _decimals);
+    const tax = units(body.taxPct ?? 0, 6);
+    if (!subtotal || subtotal + (subtotal * tax + 50000000n) / 100000000n !== amountRaw)
+      throw new RangeError('Invoice subtotal mismatch');
+    const feeRaw = (subtotal * BigInt(feeBps) + 5000n) / 10000n;
+    if (feeAmount != null && units(feeAmount,_decimals) > amountRaw) throw new RangeError('Invalid fee');
+    const recipientAmount = decimal(amountRaw, _decimals);
+    const fee = decimal(feeRaw, _decimals);
+    const totalAmount = decimal(amountRaw + feeRaw, _decimals);
 
     const link = {
-      id,
+      id, requestDigest,
       kind: 'invoice',
       type: 'fixed',
       // OWNERSHIP fields — server-side, never from client body.
@@ -197,6 +199,7 @@ export async function onRequestPost(context) {
 
     return new Response(JSON.stringify({ ok: true, link: _publicView(link) }), { status: 201, headers });
   } catch (e) {
+    if (e instanceof RangeError || e.code === 'NUMERIC_FAULT') return Response.json({error:'Invalid amount or precision'},{status:400,headers});
     return new Response(JSON.stringify({ error: 'Server error' }), { status: 500, headers });
   }
 }
@@ -205,6 +208,6 @@ export async function onRequestPost(context) {
 // userId, ownerEmail, ownerWallet, createdBy are server-side only.
 function _publicView(link) {
   // eslint-disable-next-line no-unused-vars
-  const { ownerEmail, ownerWallet, userId, createdBy, ...pub } = link;
+  const { ownerEmail, ownerWallet, userId, createdBy, requestDigest, ...pub } = link;
   return pub;
 }

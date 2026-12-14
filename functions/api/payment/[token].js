@@ -1,3 +1,4 @@
+import { units } from '../../lib/billing-amounts.mjs';
 import { ethers } from 'ethers';
 import { RELAYER_CONFIG } from '../shared-config.mjs';
 import { checkPaymentLimit } from '../rate-limit.mjs';
@@ -30,7 +31,7 @@ function resolveChainToken(chainId, tokenSymbol) {
 }
 
 function toRaw(amount, decimals) {
-  return ethers.parseUnits(String(amount), decimals || 6);
+  return units(amount, decimals || 6);
 }
 
 function addrMatch(a, b) {
@@ -39,7 +40,7 @@ function addrMatch(a, b) {
 }
 
 function findTransfer(receipt, tokenAddr, toAddr, expectedRaw, toleranceUnits) {
-  toleranceUnits = toleranceUnits || 1n;
+  toleranceUnits = toleranceUnits ?? 1n;
   const token = tokenAddr.toLowerCase();
   const to = toAddr.toLowerCase();
   for (const log of (receipt.logs || [])) {
@@ -61,7 +62,7 @@ export async function onRequestOptions(context) {
 
 // Strip server-side ownership fields before returning to any client.
 function publicView(link) {
-  const { ownerEmail, ownerWallet, userId: _uid, ...pub } = link;
+  const { ownerEmail, ownerWallet, createdBy, userId: _uid, requestDigest, ...pub } = link;
   return pub;
 }
 
@@ -69,6 +70,8 @@ export async function onRequestGet(context) {
   const headers = getCorsHeaders(context.request, context.env);
   try {
     const token = context.params.token;
+    if (token && !/^[a-zA-Z0-9_-]+$/.test(token))
+      return Response.json({error:'Unknown public token'},{status:404,headers});
     if (!token) return new Response(JSON.stringify({ error: 'Token required' }), { status: 400, headers });
 
     const KV = context.env.PAYMENT_LINKS;
@@ -81,7 +84,6 @@ export async function onRequestGet(context) {
 
     if (link.expiresAt && new Date(link.expiresAt) < new Date() && link.status === 'Active') {
       link.status = 'Expired';
-      await KV.put(token, JSON.stringify(link));
       return new Response(JSON.stringify({ ok: true, link: publicView(link), expired: true }), { status: 200, headers });
     }
 
@@ -89,15 +91,28 @@ export async function onRequestGet(context) {
       return new Response(JSON.stringify({ ok: true, link: publicView(link), expired: true }), { status: 200, headers });
     }
 
-    link.scans = (link.scans || 0) + 1;
-    await KV.put(token, JSON.stringify(link));
+    // A concurrent checkout GET must never replace a Paid record with Active.
+    const asset = resolveChainToken(link.chainId || RELAYER_CONFIG.ARC_CHAIN_ID, link.token);
+    if (!asset) return Response.json({error:'Unsupported payment asset'},{status:422, headers});
+    link.tokenAddress = asset.tokenAddress;
+    link.tokenDecimals = asset.decimals;
+    const counter = 'views:' + token;
+    const previous = Number(await KV.get(counter)) || 0;
+    link.scans = Number(link.scans || 0) + previous + 1;
+    const ttl = link.expiresAt ? Math.max(86400,Math.ceil((Date.parse(link.expiresAt)-Date.now())/1000)+86400) : undefined;
+    try {
+      await KV.put(counter,String(previous+1),ttl ? {expirationTtl:ttl} : undefined);
+    } catch {
+      console.warn('Payment view counter unavailable');
+      link.scans -= 1;
+    }
 
     link.feeReceiver = RELAYER_CONFIG.TREASURY_VAULT;
     link.feeBps = RELAYER_CONFIG.PAYLINK_FEE_BPS || 200;
 
     return new Response(JSON.stringify({ ok: true, link: publicView(link) }), { status: 200, headers });
   } catch (e) {
-    return new Response(JSON.stringify({ error: 'Server error: ' + (e.message || '') }), { status: 500, headers });
+    return new Response(JSON.stringify({ error: 'Payment verification unavailable' }), { status: 500, headers });
   }
 }
 
@@ -112,6 +127,8 @@ export async function onRequestPost(context) {
 
   try {
     const token = context.params.token;
+    if (token && !/^[a-zA-Z0-9_-]+$/.test(token))
+      return Response.json({error:'Unknown public token'},{status:404,headers});
     if (!token) return new Response(JSON.stringify({ error: 'Token required' }), { status: 400, headers });
 
     const KV = context.env.PAYMENT_LINKS;
@@ -126,10 +143,6 @@ export async function onRequestPost(context) {
       return new Response(JSON.stringify({ error: 'Payment already completed' }), { status: 409, headers });
     }
     if (link.status === 'Expired' || (link.expiresAt && new Date(link.expiresAt) < new Date())) {
-      if (link.status !== 'Expired') {
-        link.status = 'Expired';
-        await KV.put(token, JSON.stringify(link));
-      }
       return new Response(JSON.stringify({ error: 'Payment link expired' }), { status: 410, headers });
     }
     if (link.status === 'Disabled') {
@@ -175,6 +188,8 @@ export async function onRequestPost(context) {
       });
       const claimBody = await claimRes.json();
 
+      if (!claimRes.ok || ![true,false,'same'].includes(claimBody.claimed))
+        return Response.json({error:'Receipt claim unavailable'},{status:503,headers});
       if (claimBody.claimed === false) {
         // Different token already holds this txHash — hard reject.
         return new Response(JSON.stringify({ error: 'Transaction already used for a different payment' }), { status: 409, headers });
@@ -221,7 +236,7 @@ export async function onRequestPost(context) {
     const rpcUrl = (destChainId === RELAYER_CONFIG.ARC_CHAIN_ID && context.env.ARC_RPC_URL)
       ? context.env.ARC_RPC_URL
       : chainToken.rpc;
-    const provider = new ethers.JsonRpcProvider(rpcUrl);
+    const provider = new ethers.JsonRpcProvider(rpcUrl, Number(destChainId));
 
     const receipt = await provider.getTransactionReceipt(txHash);
     if (!receipt) {
@@ -232,7 +247,8 @@ export async function onRequestPost(context) {
     }
 
     const expectedAmount = toRaw(link.amount, chainToken.decimals);
-    const transfer = findTransfer(receipt, chainToken.tokenAddress, link.recipient, expectedAmount, 2n);
+    if (expectedAmount <= 0n) return Response.json({error:'Unresolved amount'},{status:422,headers});
+    const transfer = findTransfer(receipt, chainToken.tokenAddress, link.recipient, expectedAmount, link.requestDigest ? 0n : 2n);
     if (!transfer) {
       // Release DO lock on validation failure so payment can be retried with correct data.
       if (useDO && doStub) {
@@ -247,7 +263,7 @@ export async function onRequestPost(context) {
       }), { status: 422, headers });
     }
 
-    const feeAmount = parseFloat(link.feeAmount) || 0;
+    const feeAmount = toRaw(link.feeAmount ?? '0', chainToken.decimals);
     let feeVerified = feeAmount <= 0;
 
     if (feeAmount > 0) {
@@ -281,9 +297,9 @@ export async function onRequestPost(context) {
         return new Response(JSON.stringify({ error: 'Fee transaction failed on-chain (reverted)' }), { status: 422, headers });
       }
 
-      const expectedFee = toRaw(feeAmount, chainToken.decimals);
-      const feeTransfer = findTransfer(feeReceipt, chainToken.tokenAddress, RELAYER_CONFIG.TREASURY_VAULT, expectedFee, 2n);
-      if (!feeTransfer) {
+      const expectedFee = feeAmount;
+      const feeTransfer = findTransfer(feeReceipt, chainToken.tokenAddress, RELAYER_CONFIG.TREASURY_VAULT, expectedFee, link.requestDigest ? 0n : 2n);
+      if (!feeTransfer || !addrMatch(transfer.from,feeTransfer.from)) {
         if (useDO && doStub) {
           await doStub.fetch('https://do/lock', {
             method: 'POST', body: JSON.stringify({ action: 'release', token }),
@@ -292,7 +308,7 @@ export async function onRequestPost(context) {
         }
         return new Response(JSON.stringify({
           error: 'On-chain validation failed: no matching ' + destToken + ' fee transfer to TreasuryVault',
-          expected: { treasury: RELAYER_CONFIG.TREASURY_VAULT, feeAmount, rawFee: expectedFee.toString(), chain: destChainId }
+          expected: { treasury: RELAYER_CONFIG.TREASURY_VAULT, feeAmount:link.feeAmount, rawFee: expectedFee.toString(), chain: destChainId }
         }), { status: 422, headers });
       }
       feeVerified = true;
@@ -301,10 +317,12 @@ export async function onRequestPost(context) {
     // All verifications passed. Commit the idempotency claim permanently.
     if (useDO && doStub) {
       // DO: upgrade "processing" to "committed" — cancels the 60-second alarm.
-      await doStub.fetch('https://do/lock', {
+      const commit = await doStub.fetch('https://do/lock', {
         method: 'POST', body: JSON.stringify({ action: 'commit', token }),
         headers: { 'Content-Type': 'application/json' },
       });
+      if (!commit.ok || (await commit.json()).ok !== true)
+        return Response.json({error:'Receipt lock not committed'},{status:409,headers});
     } else {
       // KV fallback: overwrite sentinel with permanent 7-day claim.
       await KV.put(idempotencyKey, token, { expirationTtl: 604800 });
@@ -313,7 +331,7 @@ export async function onRequestPost(context) {
     link.status = 'Paid';
     link.paidTx = txHash;
     link.feeTxHash = feeTxHash || null;
-    link.paidBy = paidBy || null; // informational only — never used for authorization
+    link.paidBy = transfer.from; // derived from the verified log
     link.paidAt = new Date().toISOString();
     link.payments = (link.payments || 0) + 1;
     link.verification = {
@@ -327,6 +345,6 @@ export async function onRequestPost(context) {
 
     return new Response(JSON.stringify({ ok: true, link: publicView(link) }), { status: 200, headers });
   } catch (e) {
-    return new Response(JSON.stringify({ error: 'Server error: ' + (e.message || '') }), { status: 500, headers });
+    return new Response(JSON.stringify({ error: 'Payment verification unavailable' }), { status: 500, headers });
   }
 }

@@ -215,7 +215,7 @@ describe('Fix 2 — resolveChainToken in payment/[token].js', () => {
   it('Polygon resolves correctly', () => {
     const r = resolveChainToken(reg, 137, 'USDC');
     expect(r).toBeTruthy();
-    expect(r.rpc).toBe('https://polygon-rpc.com');
+    expect(r.rpc).toBe('https://polygon-bor-rpc.publicnode.com');
   });
 });
 

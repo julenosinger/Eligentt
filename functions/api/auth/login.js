@@ -161,7 +161,7 @@ export async function onRequestPost(context) {
   console.log('[AUTH] password login successful');
 
   const ownerId = env.OWNER_USER_ID || '';
-  const headers = getAuthCors(request, env);
+  const headers = new Headers(getAuthCors(request, env));
   headers.set('Set-Cookie', `elligente_sid=${sessionToken}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=86400`);
 
   return new Response(JSON.stringify({

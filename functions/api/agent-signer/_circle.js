@@ -37,7 +37,7 @@ const CHAIN_RPC = {
   8453: 'https://mainnet.base.org',
   42161: 'https://arb1.arbitrum.io/rpc',
   10: 'https://mainnet.optimism.io',
-  137: 'https://polygon-rpc.com',
+  137: 'https://polygon-bor-rpc.publicnode.com',
 };
 
 const DEFAULT_ALLOWED_ORIGINS = 'https://execdaat.xyz,https://elligentt.xyz,https://elligente.pages.dev,https://elligentttest.pages.dev';

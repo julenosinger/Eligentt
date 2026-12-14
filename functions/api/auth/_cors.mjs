@@ -20,7 +20,10 @@ export function getAuthCors(request, env) {
   const origin = (request && request.headers && request.headers.get('Origin')) || '';
 
   let allowOrigin = allowed[0];
-  if (origin && allowed.includes(origin)) {
+  if (env?.GATEWAY_ENV === 'preview' && request?.url && origin === new URL(request.url).origin &&
+      new URL(origin).hostname.endsWith('.elligentttest.pages.dev')) {
+    allowOrigin = origin;
+  } else if (origin && allowed.includes(origin)) {
     allowOrigin = origin;
   } else if (origin && env && env.ALLOW_LOCALHOST === 'true' && isLocalhost(origin)) {
     allowOrigin = origin;
