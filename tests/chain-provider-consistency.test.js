@@ -74,8 +74,8 @@ describe('Swap balance reader — chain-aware', () => {
   });
 
   it('swap balance marks unavailable tokens/RPCs as "—" (never a fake balance)', () => {
-    const fn = between(html, 'async function updateSwapBalancesDisplay()', 'function swapTokens()');
-    expect(fn).toContain("return { text: '—', offline: true }");
+    const fn = between(html, 'async function _swpReadBal(', 'async function updateSwapBalancesDisplay()');
+    expect(fn).toContain("var failText = cached != null ? cached : '—';");
     expect(fn).toContain("'RPC offline'");
   });
 
@@ -88,7 +88,7 @@ describe('Swap balance reader — chain-aware', () => {
   it('Base active (8453) → Base RPC + Base token addresses are registered', () => {
     const registry = between(html, 'const CHAIN_REGISTRY = {', '// ── Derived helpers');
     expect(registry).toContain('chainId: 8453');
-    expect(registry).toContain("rpc: 'https://mainnet.base.org'");
+    expect(registry).toContain("rpc: '/api/rpc/base'");
     expect(registry).toContain("USDC: { address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'");
   });
 });

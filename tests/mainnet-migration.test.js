@@ -205,7 +205,7 @@ describe('LI.FI — real router, Mainnet chain ids', () => {
 
   it('the frontend adapter resolves token addresses from the Mainnet registry', () => {
     const a = read('shared/LiFiAdapter.js');
-    expect(a).toContain('getTokenAddressForChain(chainId, symbol)');
+    expect(a).toContain('getTokenAddressForChain(chainId, sym)');
     expect(a).toContain('/api/lifi/quote');
     expect(a).not.toContain('5042002');
   });

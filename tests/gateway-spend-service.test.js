@@ -1236,7 +1236,7 @@ describe('GSS13 — P0/P1.5: atomicity, authorisation, state machine, fail-safe'
     expect(doSrc).toContain('failed:     []');
     expect(doSrc).toContain('invalid_transition');
     // confirmed can only follow accepted
-    expect(doSrc).toContain("accepted:   ['confirmed', 'failed']");
+    expect(doSrc).toContain("accepted:   ['confirmed', 'failed', 'minting']");
   });
 
   // ── GSS13.4: DO /reserve returns 409 for duplicate salt ──────────────────
@@ -1866,7 +1866,7 @@ describe('GSS16 — P0/P1.9: reconciliação, PATCH transitions, queryGatewaySal
   // ── GSS16.4: txHash must be 32-byte hex in /confirm ──────────────────────────
   it('GSS16.4 — txHash validated as 0x + 64 hex chars in /confirm endpoint', () => {
     const i = proxySrc.indexOf('onRequestPostConfirm');
-    const block = proxySrc.slice(i, i + 800);
+    const block = proxySrc.slice(i, proxySrc.indexOf('\n}', i));
     expect(block).toContain('/^0x[0-9a-fA-F]{64}$/');
   });
 

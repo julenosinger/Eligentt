@@ -173,7 +173,7 @@ describe('Treasury integration (index.html)', () => {
   });
 });
 
-describe('Manage Funds Phase 0 is presentation only', () => {
+describe('Manage Funds delegates execution', () => {
   const manage = fs.readFileSync(path.join(root, 'shared/capitalHubManage.js'), 'utf8');
   it('defines the five Quick Actions in order, Deposit selected first', () => {
     const keys = [...manage.matchAll(/\{ k: '([a-z]+)',\s+t: '([^']+)'/g)].map((m) => m[1] + ':' + m[2]);
@@ -183,9 +183,10 @@ describe('Manage Funds Phase 0 is presentation only', () => {
   it('contains no signing, sending, approval, burn, mint or network code', () => {
     ['fetch(', 'XMLHttpRequest', 'signTypedData', 'eth_sign', 'eth_send', 'sendTransaction', 'ethers', '.approve(', 'depositForBurn', 'gatewayMint', '/v1/transfer', '/api/', 'GatewaySpendService', 'setInterval', 'setTimeout'].forEach((w) => expect(manage, w).not.toContain(w));
   });
-  it('primary action buttons are rendered disabled and say native execution is not enabled', () => {
+  it('primary actions are disabled until the selected flow is ready', () => {
     expect(manage).toMatch(/class="ch-act ch-act-primary ch-wide" disabled aria-disabled="true"/);
-    expect(manage).toContain('Native execution is not enabled yet');
+    expect(manage).toContain('var ready = native && isReady(k, g)');
+    expect(manage).toContain(`(ready ? '' : ' disabled aria-disabled="true"')`);
   });
   it('existing flows are reached only through the existing launchers', () => {
     expect(manage).toContain('UI.launch(');

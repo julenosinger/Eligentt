@@ -493,11 +493,11 @@ describe('AUTONOMA-0 — end-to-end broadcast guard (_agentExecuteOp payment)', 
 
     const R = { sep: () => '', section: () => '', row: () => '' };
     const win = {};
-    const documentStub = {
+    const documentStub = { createElement: () => ({ get innerHTML() { return this.textContent; } }),
       getElementById: () => ({ insertAdjacentHTML() {}, scrollTop: 0, scrollHeight: 0 }),
     };
     const params = ['window', 'R', 'AgentWalletManager', 'AgentAuthorization', 'AutonomaExecutionGate', 'AgentAudit', 'AgentReputation', 'ethers', 'document', 'ScheduleEngine'];
-    const fn = new Function(...params, block);
+    const fn = new Function(...params, srcHtml.match(/function esc\(s\) \{ const d=document\.createElement[^\n]+/)[0] + '\n' + block);
     fn.call(null, win, R, env.wm, env.AgentAuthorization, env.gate, { recordExecution: () => {} }, { recordSuccess: () => {} }, realEthers, documentStub, env.engine);
 
     return { win, probe, provider, env };

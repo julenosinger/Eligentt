@@ -181,8 +181,12 @@ describe('AUTONOMA-2 — signing is centralized (single signing authority)', () 
     expect(wmSrc).toContain('return new ethers.Wallet(key, p)');
   });
 
-  it('index.html has no raw-key signing path (no signer.signTransaction, no getSessionKey)', () => {
-    expect(srcHtml).not.toContain('signer.signTransaction');
+  it('no raw-key signing outside the validated CPN bank payout', () => {
+    // The separate CPN bank payout signs a validated transaction. Autonoma must never sign directly.
+    const cpn = srcHtml.slice(srcHtml.indexOf('async function saExecuteCPNPayout('), srcHtml.indexOf('function _cpnUsdcStringToRaw('));
+    expect(cpn).toContain('_saCPNValidateTxObject(');
+    expect(cpn.match(/signer\.signTransaction\(rawTx\)/g)).toHaveLength(1);
+    expect(srcHtml.replace(cpn, '')).not.toContain('signer.signTransaction');
     expect(srcHtml).not.toContain('getSessionKey');
     expect(srcHtml).not.toContain('new ethers.Wallet(sessionKey');
   });

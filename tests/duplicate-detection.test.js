@@ -49,6 +49,7 @@ function makeContext(rows) {
   const context = { recipients: [] };
   vm.createContext(context);
   vm.runInContext(code, context);
+  context.isAddr = vm.runInContext('isAddr', context);
   rows.forEach(r => context.recipients.push(r));
   return context;
 }

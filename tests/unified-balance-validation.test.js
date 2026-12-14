@@ -271,7 +271,7 @@ describe('UI — no NaN / undefined / fabricated $0', () => {
       totalUSD: 0, aggregateStatus: 'partial', hasValuedUSD: false,
     });
     eng.ubRenderAssets();
-    const html = eng.ui('ub-asset-tbody').innerHTML;
+    const html = eng.ui('ub-asset-cards').innerHTML;
     expect(html).not.toContain('NaN');
     expect(html).not.toContain('undefined');
     expect(html).toContain('—'); // unavailable usd shown as dash

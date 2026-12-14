@@ -16,6 +16,11 @@ function mockKV() {
   };
 }
 
+// Isolate the internal Pages Function boundary: ethers JsonRpcProvider
+// uses its own transport, independent of the global fetch stub.
+const mint = vi.hoisted(() => vi.fn());
+vi.mock('../../functions/api/relayer/mint.js', () => ({ onRequest: mint }));
+
 const BURN_TX = '0x' + 'ab'.repeat(32);
 
 function baseIntent(over = {}) {
@@ -86,12 +91,11 @@ describe('Settlement — Iris attestation fetch', () => {
 
 describe('Settlement — driveSettlement (shared pipeline continuation)', () => {
   it('continues the pipeline past Fulfill: attestation received + SETTLEMENT ledger + reimbursement attempted', async () => {
-    const env = { CORE_KV: mockKV(), TURBO_RELAYER_PRIVATE_KEY: '0x' + '1'.repeat(64) };
+    const env = { CORE_KV: mockKV(), TURBO_RELAYER_PRIVATE_KEY: 'fixture-only' };
+    mint.mockResolvedValueOnce(Response.json({ success: false, error: 'fixture offline' }, { status: 503 }));
     await saveIntent(env, baseIntent());
 
-    // The attestation poll uses the injected fetch; the reimbursement (mint.js)
-    // uses global fetch for its RPC — stub it to fail fast so no real network is
-    // hit. The KEY assertion is that the pipeline CONTINUED past Fulfill.
+    // Iris uses the injected transport. Reject accidental global requests too.
     vi.stubGlobal('fetch', async () => { throw new Error('no-network-in-test'); });
 
     const fetchImpl = async () => new Response(JSON.stringify({
@@ -109,7 +113,12 @@ describe('Settlement — driveSettlement (shared pipeline continuation)', () => 
     const stages = ledger.map(e => e.stage);
     expect(stages).toContain(LEDGER_STAGES.SETTLEMENT);
     // Reimbursement cannot confirm without RPC in a unit env, but it WAS attempted.
-    expect(['reimbursement_error', 'reimbursement_failed', 'settled']).toContain(res.status);
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(await mint.mock.calls[0][0].request.json()).toMatchObject({
+      intentId: 'INT-TEST-1', messageBytes: '0x' + '11'.repeat(20), attestationSignature: '0x' + '22'.repeat(20),
+    });
+    expect(res.status).toBe('reimbursement_failed');
+    expect(rec.status).not.toBe(INTENT_STATUS.SETTLED);
   });
 
   it('is idempotent when already settled', async () => {
@@ -153,7 +162,8 @@ describe('Settlement — driveSettlement (shared pipeline continuation)', () => 
   });
 
   it('resumes on a later call: completes once Iris returns the attestation', async () => {
-    const env = { CORE_KV: mockKV(), TURBO_RELAYER_PRIVATE_KEY: '0x' + '1'.repeat(64) };
+    const env = { CORE_KV: mockKV(), TURBO_RELAYER_PRIVATE_KEY: 'fixture-only' };
+    mint.mockResolvedValueOnce(Response.json({ success: false, error: 'fixture offline' }, { status: 503 }));
     await saveIntent(env, baseIntent());
 
     // First call: Iris not ready → stays FULFILLED / pending_attestation.

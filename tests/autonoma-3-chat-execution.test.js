@@ -130,6 +130,7 @@ function bootGate(opts = {}) {
   globalThis.AgentAuthorization = AgentAuthorization;
   globalThis.PolicyEngine = PolicyEngine;
   globalThis.AgentWalletManager = wm;
+  globalThis.CircleAgent = { resolveAddress: async () => wm.getAgentAddress() };
   globalThis.walletAddress = opts.walletAddress !== undefined ? opts.walletAddress : USER_ADDR;
 
   const gateWin = {};
@@ -164,6 +165,7 @@ beforeEach(() => {
   delete globalThis.AgentAuthorization;
   delete globalThis.PolicyEngine;
   delete globalThis.AgentWalletManager;
+  delete globalThis.CircleAgent;
   delete globalThis.walletAddress;
   delete globalThis.getCachedProvider;
   delete globalThis._agentStateMsg;
@@ -339,6 +341,15 @@ describe('AUTONOMA-3 — Chat Bridge routes (both directions)', () => {
     expect(res.ok).toBe(true);
   });
 
+  it('does not accept a synthetic bridge simulation marker', async () => {
+    const env = bootGate();
+    grant(env.AgentAuthorization);
+    const result = await env.gate.authorizeAutonomaExecution(
+      bridgeIntent({ executionId: 'br_marker', simulationHash: '0xsim_123' }), {});
+    expect(result).toMatchObject({ ok:false, code:'policy_denied' });
+    expect(env.probe.broadcasts).toBe(0);
+  });
+
   it('bridge WITHOUT a simulation hash → policy blocks (policy is NOT bypassed)', async () => {
     const env = bootGate();
     grant(env.AgentAuthorization);
@@ -475,9 +486,9 @@ describe('AUTONOMA-3 — Chat Send broadcast count (end-to-end adapter)', () => 
 
     const R = { sep: () => '', section: () => '', row: () => '' };
     const win = {};
-    const documentStub = { getElementById: () => ({ insertAdjacentHTML() {}, scrollTop: 0, scrollHeight: 0 }) };
+    const documentStub = { createElement: () => ({ get innerHTML() { return this.textContent; } }), getElementById: () => ({ insertAdjacentHTML() {}, scrollTop: 0, scrollHeight: 0 }) };
     const params = ['window', 'R', 'AgentWalletManager', 'AgentAuthorization', 'AutonomaExecutionGate', 'AgentAudit', 'AgentReputation', 'ethers', 'document', 'ScheduleEngine'];
-    const fn = new Function(...params, block);
+    const fn = new Function(...params, srcHtml.match(/function esc\(s\) \{ const d=document\.createElement[^\n]+/)[0] + '\n' + block);
     fn.call(null, win, R, env.wm, env.AgentAuthorization, env.gate, { recordExecution: () => {} }, { recordSuccess: () => {} }, realEthers, documentStub, env.engine);
 
     return { win, probe, provider, env };

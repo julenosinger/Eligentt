@@ -18,8 +18,8 @@ import { resolve } from 'path';
 
 /* ── Load real modules ────────────────────────────────────────────────────── */
 // fetchPrice and deduplicateTransfers are exported from report.js
-const REPORT_PATH = resolve('/home/user/app/functions/api/tax/report.js');
-const SCAN_PATH   = resolve('/home/user/app/functions/api/tax/scan.js');
+const REPORT_PATH = resolve('./functions/api/tax/report.js');
+const SCAN_PATH   = resolve('./functions/api/tax/scan.js');
 
 // We import dynamically so we can inject the fetch mock before module evaluation
 // For fetch mocking we use globalThis.fetch override per test

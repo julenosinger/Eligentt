@@ -12,7 +12,7 @@
 import { readFileSync } from 'fs';
 import { describe, it, expect } from 'vitest';
 
-const html = readFileSync('/home/user/app/index.html', 'utf8');
+const html = readFileSync('./index.html', 'utf8');
 
 // Extract _swpFmtBal body from the source.
 function fnBlock(text, name, size) {
@@ -45,13 +45,14 @@ describe('_swpFmtBal — existence', () => {
     expect(readBal).not.toContain('parseFloat(v).toFixed');
   });
 
-  it('FMT1.3: RPC failure path shows 0 not perpetual dash', () => {
+  it('FMT1.3: RPC failure preserves cache and distinguishes unknown from confirmed zero', () => {
     const readBal = fnBlock(html, '_swpReadBal', 1400);
-    // The v == null branch must set '0' as fallback, not hard-code a '—' as el.textContent
+    // A zero can be a real cached value; never synthesize one on RPC failure.
     const nullBranch = readBal.slice(readBal.indexOf('if (v == null)'), readBal.indexOf('if (v == null)') + 250);
     // The el.textContent assignment must not be a bare '—' string literal
     expect(nullBranch).not.toContain("el.textContent = '—'");
-    expect(nullBranch).toContain("'0'");
+    expect(nullBranch).toContain("cached != null ? cached : '—'");
+    expect(nullBranch).toContain("el.title = 'RPC offline'");
   });
 });
 

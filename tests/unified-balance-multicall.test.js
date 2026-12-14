@@ -92,6 +92,7 @@ function makeEthers({ multicall = true, balanceOf, getBalance, aggregate3 } = {}
 function load({ balanceOf, getBalance, aggregate3, chains, multicall = true, timeoutMs, retries } = {}) {
   const { ethersMock, calls } = makeEthers({ multicall, balanceOf, getBalance, aggregate3 });
   const globals = {
+    ubGatewaySyncRefresh: () => Promise.resolve(), // independent Gateway projection
     ethers: ethersMock,
     getCachedProvider: (rpc) => new ethersMock.JsonRpcProvider(rpc),
     Multicall: { MULTICALL3 },

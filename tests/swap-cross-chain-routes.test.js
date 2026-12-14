@@ -349,11 +349,11 @@ describe('SwapUiModes — route cards use real tool names', () => {
       tokenOut: { symbol: 'USDC', decimals: 6 },
       fromChainId: 5042, toChainId: 8453,
     });
-    const bestCount = (html.match(/swp-rbadge-best/g) || []).length;
+    const bestCount = (html.match(/brs-best-badge">Best Rate/g) || []).length;
     expect(bestCount).toBe(1);
     // The best badge should be in the Stargate card section
     const stargatePos = html.indexOf('Stargate');
-    const bestPos     = html.indexOf('swp-rbadge-best');
+    const bestPos     = html.indexOf('brs-best-badge">Best Rate');
     expect(bestPos).toBeLessThan(stargatePos + 500); // within same card block
   });
 

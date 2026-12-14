@@ -88,12 +88,17 @@ function stripJsonComments(text) {
 }
 
 function run(cmd) {
-  execSync(cmd, { cwd: root, encoding: 'utf8', stdio: 'inherit' });
+  // Never pass deployment credentials into installation, tests or the browser.
+  const env = { ...process.env };
+  delete env.CLOUDFLARE_API_TOKEN;
+  delete env.CLOUDFLARE_ACCOUNT_ID;
+  execSync(cmd, { cwd: root, env, encoding: 'utf8', stdio: 'inherit' });
 }
 
-function runCapture(cmd) {
-  const r = spawnSync(cmd, { cwd: root, shell: true, encoding: 'utf8' });
-  return ((r.stdout || '') + '\n' + (r.stderr || '')).replace(/\x1b\[[0-9;]*m/g, '');
+function runCapture(args) {
+  const r = spawnSync('npx', ['--no-install', 'wrangler', ...args], { cwd: root, encoding: 'utf8' });
+  if (r.error || r.status !== 0) throw new Error('Wrangler failed to deploy (status ' + r.status + ')');
+  return (r.stdout || '').replace(/\x1b\[[0-9;]*m/g, '');
 }
 
 function gitCurrentBranch() {
@@ -111,16 +116,16 @@ async function checkSecrets(project, envName) {
   const token = process.env.CLOUDFLARE_API_TOKEN;
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
   if (!token || !accountId) {
-    console.warn('[WARN] CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID not set — skipping secret presence check.');
-    return true;
+    console.error('[BLOCKED] Missing Cloudflare API token or account ID for secret checks.');
+    return false;
   }
   try {
     const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/${project}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) {
-      console.warn(`[WARN] could not query project config (HTTP ${res.status}) — skipping secret presence check.`);
-      return true;
+      console.error(`[BLOCKED] Project config check failed (HTTP ${res.status}).`);
+      return false;
     }
     const data = await res.json();
     const envVars = (data.result.deployment_configs[envName] || {}).env_vars || {};
@@ -132,8 +137,8 @@ async function checkSecrets(project, envName) {
     console.log(`[OK] ${project} ${envName} has all ${REQUIRED_SECRETS.length} required secrets (names only).`);
     return true;
   } catch (err) {
-    console.warn(`[WARN] secret check error (${err.message}) — proceeding.`);
-    return true;
+    console.error('[BLOCKED] Secret check failed');
+    return false;
   }
 }
 
@@ -218,13 +223,6 @@ if (!envVars || !envVars.GATEWAY_RPC_URLS || !envVars.CORE_ALLOWED_ORIGINS) {
 }
 console.log(`[OK] ${target} -> kv_namespaces (${envKv.length}) + vars (${Object.keys(envVars).length}) present`);
 
-// 3. Wrangler version.
-let wranglerVersion = '';
-try {
-  wranglerVersion = execSync('npx wrangler --version', { cwd: root, encoding: 'utf8' }).trim().split('\n')[0];
-} catch (_) {}
-console.log(`[OK] wrangler ${wranglerVersion || '(unknown)'}`);
-
 // 4. Branch guard.
 const currentBranch = gitCurrentBranch();
 if (t.requireBranch) {
@@ -237,19 +235,28 @@ if (t.requireBranch) {
   process.exit(1);
 }
 
-// 5. Required secrets present.
-const secretsOk = await checkSecrets(t.project, t.envName);
-if (!secretsOk) process.exit(1);
-
-// 6. Build.
-console.log('Building...');
-run('npm run build');
-
-// 7. Deploy (capture output to extract the deployment URL).
+if (!currentBranch || currentBranch === 'HEAD') throw new Error('A named branch is required');
+const git = args => execSync('git ' + args, {cwd:root, encoding:'utf8'}).trim();
+const commit = git('rev-parse HEAD');
+function verifyCheckout() {
+  if (git('status --porcelain') || git('rev-parse HEAD') !== commit || gitCurrentBranch() !== currentBranch ||
+      (process.env.GITHUB_SHA && process.env.GITHUB_SHA !== commit)) {
+    throw new Error('Deployment requires a clean, unchanged checkout of the intended commit');
+  }
+}
+verifyCheckout();
+run('npm ci');
+run('npm ci --prefix functions');
+run('npx --no-install wrangler --version');
+run('npx --no-install playwright install chromium');
+process.env.RWA_LAYOUT_E2E = '1';
+run('npm run verify');
+verifyCheckout();
+if (!await checkSecrets(t.project, t.envName)) process.exit(1);
+run('npm run check:artifacts');
+if (process.env.VALIDATED_MANIFEST && !readFileSync(process.env.VALIDATED_MANIFEST).equals(readFileSync(resolve(root,'node_modules/.cache/elligentt-build.json')))) throw new Error('Build differs from validated CI artifact');
 const branch = t.branch || currentBranch;
-const cmd = `npx wrangler pages deploy public --project-name ${t.project} --branch ${branch}`;
-console.log(`Deploying: ${cmd}`);
-const out = runCapture(cmd);
+const out = runCapture(['pages','deploy','public','--project-name',t.project,'--branch',branch,'--commit-hash',commit]);
 const urlMatch = out.match(/https:\/\/[a-z0-9]+\.(?:elligentttest|elligente)\.pages\.dev/);
 const deployUrl = urlMatch ? urlMatch[0] : null;
 console.log(`[INFO] deployment URL: ${deployUrl || '(not parsed)'}`);
@@ -264,7 +271,7 @@ if (!verifyUrl) {
 console.log(`[VERIFY] polling health: ${verifyUrl}/api/gateway/health`);
 const health = await pollHealth(`${verifyUrl}/api/gateway/health`, target === 'production' ? 'production' : undefined);
 if (!health.ok) {
-  console.error(`[FAIL] post-deploy health verification failed: ${JSON.stringify(health.last || {})}`);
+  console.error('[FAIL] Post-deploy health verification failed');
   console.error(`[FAIL] ${target} deployed but NOT verified — DO NOT declare success.`);
   process.exit(1);
 }

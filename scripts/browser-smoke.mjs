@@ -1,0 +1,94 @@
+import { chromium } from 'playwright';
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+
+const root = path.resolve(process.argv[2] || 'public');
+const out = process.argv[3];
+if (out) fs.mkdirSync(out, { recursive: true });
+import { serveOffline } from './offline-assets.mjs';
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+const failures = [];
+try {
+  for (const width of [360,390,768,1280,1440]) {
+    const page = await browser.newPage({ viewport:{width,height:900}, serviceWorkers:'block' });
+    const errors = [], logs = [], missing = [], scripts = [], captures = {};
+    let rpc = 0;
+    page.on('pageerror', e => errors.push(String(e)));
+    page.on('console', m => { if (m.type() === 'error') logs.push(m.text().slice(0,140)); });
+    await page.routeWebSocket('**/*', ws => ws.close());
+    await page.route('**/*', route => {
+      const request = route.request();
+      const {pathname} = new URL(request.url());
+      if (/jsonrpc/.test(request.postData() || '') || pathname.includes('/api/rpc/')) rpc++;
+      return serveOffline(route, root, missing, scripts);
+    });
+    await page.clock.setFixedTime(new Date('2026-12-01T12:00:00Z'));
+    const start = Date.now();
+    await page.goto('http://localhost/');
+    const initial = await page.evaluate(loadMs => ({
+      ready:typeof window.showPage, page:document.querySelector('.page.active')?.id,
+      loadMs,
+      modules:window.__ELLIGENTT_BUNDLE?.files.length
+    }),Date.now()-start);
+    await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
+    await page.evaluate(() => document.fonts.ready);
+    for (const theme of ['dark','light']) {
+      if (await page.evaluate(() => (document.documentElement.dataset.theme || 'dark')) !== theme)
+        await page.evaluate(() => toggleTheme());
+      for (const id of ['swap','bridge','send','capital-hub','autonoma']) {
+        await page.evaluate(id => {showPage(id)},id);
+        const panel = page.locator('#page-'+id);
+        await panel.waitFor({state:'visible',timeout:3000});
+        if (id === 'send' && !(await page.locator('#sa-mtab-bank').isVisible())) failures.push({width, theme, bank:false});
+        if (id === 'swap') {
+          const scroll = await page.locator('#swap-route-list').evaluate(el => getComputedStyle(el).overflowY);
+          if (scroll !== 'auto') failures.push({width, theme, scroll});
+        }
+        if (id === 'autonoma') {
+          await page.locator('#aut-circle-agent-card').getByText('offline fixture', {exact:true}).first().waitFor({state:'attached',timeout:3500});
+        }
+        const key = [width,theme,id].join('-');
+        const checks = await panel.evaluate(el => ({
+          blank:!el.innerText.trim(), overflow:document.documentElement.scrollWidth - innerWidth,
+          active:document.querySelectorAll('.page.active').length, theme:document.documentElement.dataset.theme || 'dark'
+        }));
+        if (checks.blank || checks.overflow > 1 || checks.active !== 1 || checks.theme !== theme) failures.push({key,checks});
+        if (out) {
+          const png = await page.screenshot({path:path.join(out,key+'.png'),animations:'disabled',caret:'hide'});
+          captures[key] = createHash('sha256').update(png).digest('hex');
+        }
+      }
+    }
+    // Exercise controls after capturing the unchanged initial state.
+    await page.evaluate(() => showPage('send'));
+    for (const tab of ['bank','x402','send']) {
+      const button = page.locator('#sa-mtab-' + tab);
+      await button.click({timeout:3000});
+      assert(await button.evaluate(el => el.classList.contains('sa-mode-active')),tab);
+    }
+    await page.evaluate(() => { showPage('swap'); openTokenSelector('in'); });
+    assert(await page.locator('#tok-modal-overlay.open').isVisible());
+    await page.evaluate(() => closeTokenSelector());
+    assert.equal(await page.locator('#tok-modal-overlay.open').count(),0);
+    if (initial.modules !== 146) failures.push({width, modules:initial.modules});
+    if (initial.modules === 146) {
+      const before = scripts.length;
+      const loaded = await page.evaluate(async () => {
+        const files = window.__ELLIGENTT_BUNDLE.files;
+        await window.ModuleLoader.loadList(files.map(name => name.slice(1)));
+        return files.every(name => window.ModuleLoader.isLoaded(name)) && new Set(files).size === files.length;
+      });
+      assert(loaded && scripts.length === before, 'Bundled modules must never reload');
+    }
+    const duplicates = scripts.filter((x,i) => scripts.indexOf(x)!==i);
+    const stats = {width,initial,rpc,errors,missing,duplicates,consoleErrors:logs.length,logs:[...new Set(logs)],captures};
+    console.log(JSON.stringify(stats));
+    if (errors.length || missing.length || duplicates.length) failures.push({width,errors,missing,duplicates});
+    await page.close();
+  }
+  assert.deepEqual(failures, []);
+} finally {
+  await browser.close();
+}

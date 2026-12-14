@@ -50,12 +50,12 @@ describe('AUTONOMA-6B — SecureSignerProvider (unit)', () => {
     delete globalThis.localStorage;
   });
 
-  it('browser is the DEFAULT provider', () => {
+  it('Circle is the DEFAULT provider', () => {
     const win = makeWindow();
     const p = evalProvider(win);
-    expect(p.getMode()).toBe('browser');
-    expect(p.isBrowserMode()).toBe(true);
-    expect(p.isCircleMode()).toBe(false);
+    expect(p.getMode()).toBe('circle');
+    expect(p.isBrowserMode()).toBe(false);
+    expect(p.isCircleMode()).toBe(true);
   });
 
   it('setMode switches browser <-> circle; invalid mode throws', () => {
@@ -76,6 +76,7 @@ describe('AUTONOMA-6B — SecureSignerProvider (unit)', () => {
     };
     const win = makeWindow();
     const p = evalProvider(win);
+    p.setMode('browser');
     const txHash = await p.broadcast({}, {}, { type: 2 });
     expect(txHash).toBe('0x' + 'ab'.repeat(32));
     expect(delegated).toBe(1);
@@ -89,6 +90,7 @@ describe('AUTONOMA-6B — SecureSignerProvider (unit)', () => {
     };
     const win = makeWindow();
     const p = evalProvider(win);
+    p.setMode('browser');
     expect(await p.nextNonce({}, RCPT)).toBe('0x2a');
   });
 
@@ -238,7 +240,11 @@ describe('AUTONOMA-6B — structural invariants', () => {
     expect(srcHtml).toContain('_agentBroadcast');
     expect(srcHtml).toContain('_agentNextNonce');
     expect(srcHtml).toContain('_agentWaitReceipt');
-    expect(srcHtml).not.toContain('signer.signTransaction');
+    // The separate CPN bank payout signs a validated transaction. Autonoma must never sign directly.
+    const cpn = srcHtml.slice(srcHtml.indexOf('async function saExecuteCPNPayout('), srcHtml.indexOf('function _cpnUsdcStringToRaw('));
+    expect(cpn).toContain('_saCPNValidateTxObject(');
+    expect(cpn.match(/signer\.signTransaction\(rawTx\)/g)).toHaveLength(1);
+    expect(srcHtml.replace(cpn, '')).not.toContain('signer.signTransaction');
     expect(srcHtml).not.toContain('eth_sendRawTransaction');
   });
 

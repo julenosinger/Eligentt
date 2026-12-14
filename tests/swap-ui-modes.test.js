@@ -7,6 +7,7 @@
  * when params change / provider becomes invalid, and (d) the existing execution
  * architecture is preserved (no duplication, no hardcoded Tower winner).
  */
+import { JSDOM } from 'jsdom';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import path from 'path';
@@ -171,7 +172,9 @@ describe('SwapUiModes — ROUTES list rendering (real quotes, no mock)', () => {
     }, 'local', OPTS);
     expect(h).toContain('Reference');
     // The tower row must not carry a selection onclick.
-    const towerRow = h.slice(h.indexOf('data-source="tower"'));
+    const dom = new JSDOM(h);
+    const towerRow = dom.window.document.querySelector('[data-source="tower"]').outerHTML;
+    dom.window.close();
     expect(towerRow).not.toContain('swpSelectRoute');
   });
 

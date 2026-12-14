@@ -284,6 +284,7 @@ describe('Fix 2 — Idempotency sentinel in payment/[token].js', () => {
     const req = makeRequest({ body: { txHash } });
     const ctx = { request: req, env, params: { token: tokenB } };
     const res = await payPost(ctx);
+    expect(await kv.get(idKey)).toBe(`processing:${tokenA}`);
     // Request B should be rejected because the sentinel already exists for tokenA
     expect(res.status).toBe(409);
     const data = await res.json();

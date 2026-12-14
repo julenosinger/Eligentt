@@ -93,16 +93,18 @@ describe('Send Assets — gas check follows the network (bug 2)', () => {
     expect(dgv).toContain('getChainId: function(){ return safeGet(function(){ return saDestChainId; }); }');
   });
 
-  it('checks SOURCE gas on activeChainId for cross-chain sends (Arc → Base / Base → Arc each side)', () => {
+  it('checks destination gas for the connected sender on the selected cross-chain route (8d80d0a)', () => {
     const dgv = between('DESTINATION GAS SAFETY CHECK', 'AUTONOMA CHAT COMPOSER');
-    expect(dgv).toContain('saSrcCtl');
-    expect(dgv).toContain("title: 'Source Gas Check'");
-    expect(dgv).toContain('getChainId: function(){ return safeGet(function(){ return activeChainId; }); }');
+    expect(dgv).not.toContain('saSrcCtl');
+    const send = dgv.slice(dgv.indexOf('var saCtl ='), dgv.indexOf('var controllers'));
+    expect(send).toContain('saIsCrossChain()');
+    expect(send).toContain('walletAddress');
+    expect(send).toContain('getChainId: function(){ return safeGet(function(){ return saDestChainId; }); }');
   });
 
-  it('gates the Send button on both source and destination gas', () => {
+  it('gates the Send button on destination gas only', () => {
     const dgv = between('DESTINATION GAS SAFETY CHECK', 'AUTONOMA CHAT COMPOSER');
-    expect(dgv).toContain("if (t.closest('#sa-send-btn')) { saCtl.gate(e); saSrcCtl.gate(e); return; }");
+    expect(dgv).toContain("if (t.closest('#sa-send-btn')) { saCtl.gate(e); return; }");
   });
 
   it('re-runs the gas check immediately on chain change via the exposed hook', () => {

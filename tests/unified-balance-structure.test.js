@@ -30,7 +30,7 @@ describe('Unified Balance — reorganized page composition', () => {
     expect(html).not.toContain('id="ub-system-card"');
     // Unified Activity + Assets remain.
     expect(html).toContain('id="ub-activity"');
-    expect(html).toContain('id="ub-asset-tbody"');
+    expect(html).toContain('id="ub-asset-cards"');
   });
 
   it('Unified Balance has an Arc Mainnet network guard (FASE 3)', () => {
@@ -42,7 +42,7 @@ describe('Unified Balance — reorganized page composition', () => {
 
   it('order: Quick Actions after Screen Live, then Assets, then extended merchant hub', () => {
     const qa = html.indexOf('id="ub-quick-actions"');
-    const assets = html.indexOf('id="ub-asset-tbody"');
+    const assets = html.indexOf('id="ub-asset-cards"');
     const hub = html.indexOf('id="ub-merchant-hub"');
     expect(qa).toBeGreaterThan(-1);
     expect(assets).toBeGreaterThan(-1);

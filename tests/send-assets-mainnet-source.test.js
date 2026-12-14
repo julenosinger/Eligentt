@@ -28,7 +28,7 @@ describe('Send Assets — Arc Mainnet in the chain registry', () => {
     expect(reg).toContain("id: 'Arc_Mainnet'");
     expect(reg).toContain('name: \'Arc Mainnet\'');
     expect(reg).toContain('chainId: 5042');
-    expect(reg).toContain("rpc: 'https://rpc.mainnet.arc.io'");
+    expect(reg).toContain("rpc: '/api/rpc/arc'");
     expect(reg).toContain("explorer: 'https://explorer.arc.io'");
   });
 

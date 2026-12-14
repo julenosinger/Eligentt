@@ -152,7 +152,7 @@ describe('swpSyncToActiveChain — UI update calls', () => {
 // ── N7: trigger points ────────────────────────────────────────────────────────
 describe('swpSyncToActiveChain — registered on all trigger points', () => {
   it('N7.1: called in chainChanged handler', () => {
-    const chainChangedBlock = blockAt(html, 'raw.on(\'chainChanged\'', 1100);
+    const chainChangedBlock = html.slice(html.indexOf("raw.on('chainChanged'"), html.indexOf("raw.on('disconnect'", html.indexOf("raw.on('chainChanged'")));
     expect(chainChangedBlock).toContain('swpSyncToActiveChain');
   });
 

@@ -266,6 +266,12 @@
     var chainOperation = intent.chainOperation || operation;
     if (!_chainAllowed(chainOperation, chainId)) return _block('wrong_chain');
 
+    // Chat bridge plans are prepared before this check. A missing or
+    // synthetic plan hash cannot stand in for the prepared calldata.
+    if (operation === 'bridge' && !/^0x[0-9a-fA-F]{64}$/.test(intent.simulationHash || '')) {
+      return _block('policy_denied', 'Missing bridge simulation hash');
+    }
+
     // 5. Policy — explicit decision, fail closed.
     var pReport;
     try {

@@ -196,6 +196,12 @@
   }
 
   /* ── ENHANCED DETAIL MODAL ────────────────────────────────────────── */
+  function quickSend(cid) {
+    const contact = contacts.find(c => c.id === cid);
+    if (!contact) return;
+    _rcpOpenSend(contact);
+  }
+
   function openContactCard(cid) {
     var c = contacts.find(function (x) { return x.id === cid; });
     if (!c) return;
@@ -209,7 +215,7 @@
     var chain = CHAINS.find(function (ch) { return ch.id === (c.chainId || 'Arc_Mainnet'); }) || { name: 'Unknown', color: '#888' };
     var isActive = activeContactId === cid;
 
-    var html = '<div style="position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.7);z-index:9999;display:flex;align-items:center;justify-content:center" onclick="if(event.target===this)this.remove()">' +
+    var html = '<div data-contact-detail style="position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.7);z-index:9999;display:flex;align-items:center;justify-content:center" onclick="if(event.target===this)this.remove()">' +
       '<div style="background:var(--card);border:1px solid var(--border2);border-radius:14px;padding:0;width:500px;max-width:95vw;max-height:88vh;overflow:hidden" onclick="event.stopPropagation()">' +
 
       // Header
@@ -284,7 +290,7 @@
       // Footer actions
       '<div style="padding:10px 18px;border-top:1px solid var(--border);display:flex;gap:6px;flex-wrap:wrap">' +
         (isActive ? '<button class="btn" style="font-size:8.5px;padding:4px 9px;color:var(--purple)" onclick="ContactsHub.clearActiveContact()"><i class="ti ti-x"></i>Deselect</button>' : '<button class="btn primary" style="font-size:8.5px;padding:4px 9px" onclick="ContactsHub.setActiveContact(\'' + cid + '\')"><i class="ti ti-user-check"></i>Select Contact</button>') +
-        '<button class="btn" style="font-size:8.5px;padding:4px 9px" onclick="ContactsHub.quickSend(\'' + cid + '\')"><i class="ti ti-send"></i>Send</button>' +
+        '<button class="btn" style="font-size:8.5px;padding:4px 9px" onclick="this.closest(&quot;[data-contact-detail]&quot;).remove();ContactsHub.quickSend(\'' + cid + '\')"><i class="ti ti-send"></i>Send</button>' +
         '<button class="btn" style="font-size:8.5px;padding:4px 9px" onclick="addToCurrentBatch(\'' + cid + '\')"><i class="ti ti-plus"></i>Batch</button>' +
         '<button class="btn" style="font-size:8.5px;padding:4px 9px;color:var(--red)" onclick="var el=this.closest(\'[style*=fixed]\');if(el)el.remove();deleteContact(\'' + cid + '\')"><i class="ti ti-trash"></i></button>' +
       '</div>' +

@@ -69,6 +69,7 @@ function load({ balanceOf, getBalance, chains, store } = {}) {
   };
   const doc = makeDoc();
   const globals = {
+    ubGatewaySyncRefresh: () => Promise.resolve(), // independent Gateway projection
     ethers: ethersMock,
     getCachedProvider: (rpc) => new ethersMock.JsonRpcProvider(rpc),
     localStorage: localStorageMock,

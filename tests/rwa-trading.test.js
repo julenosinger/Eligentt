@@ -22,6 +22,7 @@ const html = fs.readFileSync(path.resolve(__dirname, '../index.html'), 'utf8');
 
 function fnBlock(src, name, size) {
   var idx = src.indexOf('function ' + name + '(');
+  if (idx >= 0 && name === 'rwaExecuteTrade') return src.slice(idx, src.indexOf('function rwaRenderHistory(', idx));
   if (idx === -1) idx = src.indexOf('async function ' + name + '(');
   if (idx === -1) return '';
   return src.slice(idx, idx + (size || 3000));
@@ -114,7 +115,7 @@ describe('N2 — Page HTML structure', () => {
 describe('N3 — CSS scoping', () => {
   // Extract the RWA style block
   const rwaStyleStart = html.indexOf('RWA ADVANCED TRADING — scoped CSS');
-  const rwaStyleEnd = html.indexOf('</style>', rwaStyleStart);
+  const rwaStyleEnd = html.indexOf('#page-tax{', rwaStyleStart);
   const rwaCSS = rwaStyleStart > -1 ? html.slice(rwaStyleStart, rwaStyleEnd) : '';
 
   it('RWA CSS block exists', () => {
@@ -143,7 +144,7 @@ describe('N3 — CSS scoping', () => {
 
 describe('N4 — JS functions present', () => {
   const rwaJsStart = html.indexOf('RWA ADVANCED TRADING — JavaScript');
-  const rwaJS = rwaJsStart > -1 ? html.slice(rwaJsStart, rwaJsStart + 55000) : '';
+  const rwaJS = rwaJsStart > -1 ? html.slice(rwaJsStart, html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript'))) : '';
 
   it('RWA JS block exists', () => {
     expect(rwaJS.length).toBeGreaterThan(1000);
@@ -168,7 +169,7 @@ describe('N4 — JS functions present', () => {
 // ── N5: Policy handling ───────────────────────────────────────────────────────
 
 describe('N5 — Policy handling', () => {
-  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('RWA ADVANCED TRADING — JavaScript') + 55000);
+  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript')));
 
   it('_rwaShowPolicy handles allowed/blocked/unknown', () => {
     expect(rwaJS).toContain("status === 'allowed'");
@@ -194,7 +195,7 @@ describe('N5 — Policy handling', () => {
 // ── N6: Quote and route fetch ─────────────────────────────────────────────────
 
 describe('N6 — Quote and route fetch', () => {
-  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('RWA ADVANCED TRADING — JavaScript') + 55000);
+  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript')));
   const quoteBlock = fnBlock(rwaJS, 'rwaFetchQuote', 7000);
 
   it('uses LiFiAdapter.getRoutes (not a custom fetch)', () => {
@@ -233,7 +234,7 @@ describe('N6 — Quote and route fetch', () => {
 // ── N7: History safety ────────────────────────────────────────────────────────
 
 describe('N7 — History safety', () => {
-  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('RWA ADVANCED TRADING — JavaScript') + 55000);
+  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript')));
 
   it('_rwaRecord deduplicates by txHash', () => {
     const block = fnBlock(rwaJS, '_rwaRecord', 500);
@@ -276,7 +277,7 @@ describe('N7 — History safety', () => {
 // ── N8: XSS safety ───────────────────────────────────────────────────────────
 
 describe('N8 — XSS safety', () => {
-  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('RWA ADVANCED TRADING — JavaScript') + 55000);
+  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript')));
 
   it('_rwaEsc function exists and escapes HTML entities', () => {
     expect(rwaJS).toContain('function _rwaEsc(');
@@ -308,7 +309,7 @@ describe('N8 — XSS safety', () => {
 // ── N9: Scope isolation ───────────────────────────────────────────────────────
 
 describe('N9 — Scope isolation (no changes to other modules)', () => {
-  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING \u2014 JavaScript'), html.indexOf('RWA ADVANCED TRADING \u2014 JavaScript') + 55000);
+  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING \u2014 JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript')));
 
   it('rwa JS does not modify swapHistRender or swpAddHistory', () => {
     expect(rwaJS).not.toContain('swpAddHistory');
@@ -339,7 +340,7 @@ describe('N9 — Scope isolation (no changes to other modules)', () => {
 // ── N10: showPage hook ────────────────────────────────────────────────────────
 
 describe('N10 — showPage lazy-load hook', () => {
-  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('RWA ADVANCED TRADING — JavaScript') + 55000);
+  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript')));
 
   it('hook initializes only once (_rwaInitialized guard)', () => {
     expect(rwaJS).toContain('_rwaInitialized');
@@ -359,7 +360,7 @@ describe('N10 — showPage lazy-load hook', () => {
 // ── N11: LI.FI token endpoint used for discovery ─────────────────────────────
 
 describe('N11 — Token discovery via LI.FI proxy', () => {
-  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('RWA ADVANCED TRADING — JavaScript') + 55000);
+  const rwaJS = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript')));
   const loadBlock = fnBlock(rwaJS, 'rwaLoadMarkets', 3000);
 
   it('uses /api/lifi/tokens proxy (not a public API call)', () => {
@@ -384,7 +385,7 @@ describe('N11 — Token discovery via LI.FI proxy', () => {
 // ── FIX-MARKETS: tags=rwa forwarded through proxy + no false policy badge ────
 
 describe('FIX-MARKETS — tags=rwa forwarding and accurate empty state', () => {
-  const rwaFull2 = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('RWA ADVANCED TRADING — JavaScript') + 55000);
+  const rwaFull2 = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript')));
   const loadBlock2 = fnBlock(rwaFull2, 'rwaLoadMarkets', 3000);
   const tokensProxy = fs.readFileSync(path.resolve(__dirname, '../functions/api/lifi/tokens.js'), 'utf8');
 
@@ -456,7 +457,7 @@ describe('FIX-MARKETS — tags=rwa forwarding and accurate empty state', () => {
 
 // ── AUDIT TESTS — D1-D7 fixes ─────────────────────────────────────────────────
 
-const rwaFull = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('RWA ADVANCED TRADING — JavaScript') + 55000);
+const rwaFull = html.slice(html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript')));
 
 describe('A1 — D1: amtRaw precision fix (no Math.round for BigInt conversion)', () => {
   const quoteBlock = fnBlock(rwaFull, 'rwaFetchQuote', 3000);
@@ -626,8 +627,7 @@ describe('P1 — tokens.js proxy preserves tags field for RWA discovery', () => 
   });
   it('rwaLoadMarkets checks t.tags array for rwa tag', () => {
     const rwaFull = html.slice(
-      html.indexOf('RWA ADVANCED TRADING — JavaScript'),
-      html.indexOf('RWA ADVANCED TRADING — JavaScript') + 55000
+      html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript'))
     );
     const loadBlock = fnBlock(rwaFull, 'rwaLoadMarkets', 3000);
     expect(loadBlock).toContain("t.tags.indexOf('rwa')");
@@ -643,8 +643,7 @@ describe('P1 — tokens.js proxy preserves tags field for RWA discovery', () => 
     // without an rwa tag are skipped — semantically equivalent but guard is
     // expressed as !t.tags rather than t.tags &&.
     const rwaFull = html.slice(
-      html.indexOf('RWA ADVANCED TRADING — JavaScript'),
-      html.indexOf('RWA ADVANCED TRADING — JavaScript') + 55000
+      html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript'))
     );
     const loadBlock = fnBlock(rwaFull, 'rwaLoadMarkets', 3000);
     // Either form of the guard must be present to prevent tokens without tags from passing.
@@ -683,8 +682,7 @@ describe('P2 — LiFiAdapter.getRoutes() propagates unavailableRoutes to callers
   });
   it('rwaFetchQuote reads unavailableRoutes from the LiFiAdapter.getRoutes result', () => {
     const rwaFull = html.slice(
-      html.indexOf('RWA ADVANCED TRADING — JavaScript'),
-      html.indexOf('RWA ADVANCED TRADING — JavaScript') + 55000
+      html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript'))
     );
     // rwaFetchQuote calls LiFiAdapter.getRoutes and stores result as routeRes,
     // then accesses routeRes.unavailableRoutes.filteredOut.
@@ -694,8 +692,7 @@ describe('P2 — LiFiAdapter.getRoutes() propagates unavailableRoutes to callers
   });
   it('policy block is differentiated from empty routes (no fabrication of message)', () => {
     const rwaFull = html.slice(
-      html.indexOf('RWA ADVANCED TRADING — JavaScript'),
-      html.indexOf('RWA ADVANCED TRADING — JavaScript') + 55000
+      html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript'))
     );
     const quoteBlock = fnBlock(rwaFull, 'rwaFetchQuote', 7000);
     // policyBlock is true only when filteredOut contains reason with 'rwa' or 'policy'
@@ -717,8 +714,7 @@ describe('P2 — LiFiAdapter.getRoutes() propagates unavailableRoutes to callers
 
 describe('P3 — BigInt conversion consistent in approval check (no Math.round)', () => {
   const rwaFull = html.slice(
-    html.indexOf('RWA ADVANCED TRADING — JavaScript'),
-    html.indexOf('RWA ADVANCED TRADING — JavaScript') + 55000
+    html.indexOf('RWA ADVANCED TRADING — JavaScript'), html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript'))
   );
   // rwaExecuteTrade is ~8000 chars; include enough to reach the approval section
   const execBlock = fnBlock(rwaFull, 'rwaExecuteTrade', 9000);
@@ -731,10 +727,10 @@ describe('P3 — BigInt conversion consistent in approval check (no Math.round)'
     expect(approvalSection).not.toContain('Math.pow(10, ');
   });
   it('approval block uses same split-integer/fraction pattern as rwaFetchQuote', () => {
-    const approvalSection = blockAt(execBlock, 'P3-fix', 500);
+    const approvalSection = blockAt(execBlock, '_aprvAmtRaw = (function', 500);
     expect(approvalSection).toContain('10n ** BigInt(d)');
-    expect(approvalSection).toContain('fracPart');
-    expect(approvalSection).toContain('intPart');
+    expect(approvalSection).toContain('var fp = s.slice(dot + 1)');
+    expect(approvalSection).toContain('var ip = s.slice(0, dot)');
   });
   it('rwaFetchQuote quote conversion also uses split-string BigInt (D1-fix still intact)', () => {
     const quoteBlock = fnBlock(rwaFull, 'rwaFetchQuote', 7000);
@@ -744,7 +740,7 @@ describe('P3 — BigInt conversion consistent in approval check (no Math.round)'
   });
   it('approval amtRaw is computed from the UI input value, not a hardcoded fallback', () => {
     const approvalSection = blockAt(execBlock, 'amtNum', 400);
-    expect(approvalSection).toContain('parseFloat(amtEl.value)');
+    expect(approvalSection).toContain('amtEl2.value.trim()');
   });
   it('approval uses token-specific decimals, not hardcoded 6 or 18', () => {
     // _aprvDec reads _rwaFromToken.decimals
@@ -753,8 +749,8 @@ describe('P3 — BigInt conversion consistent in approval check (no Math.round)'
   });
   it('truncates excess decimal places for tokens with fewer decimals (no silent rounding)', () => {
     // fracPart.length > d → fracPart = fracPart.slice(0, d) — truncate, not round
-    const approvalSection = blockAt(execBlock, 'P3-fix', 600);
-    expect(approvalSection).toContain('fracPart.slice(0, d)');
+    const approvalSection = blockAt(execBlock, '_aprvAmtRaw = (function', 600);
+    expect(approvalSection).toContain('fp.slice(0, d)');
   });
 });
 
@@ -766,7 +762,7 @@ describe('P3 — BigInt conversion consistent in approval check (no Math.round)'
 // ─────────────────────────────────────────────────────────────────────────────
 describe('BAL — _rwaUpdateBalances real balanceOf implementation', () => {
   const _rwaStart = html.indexOf('RWA ADVANCED TRADING \u2014 JavaScript');
-  const rwaFull  = html.slice(_rwaStart, _rwaStart + 55000);
+  const rwaFull  = html.slice(_rwaStart, html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript')));
   const updateFn = fnBlock(rwaFull, '_rwaUpdateBalances', 3500);
   const fetchFn  = fnBlock(rwaFull, '_rwaFetchTokenBalance', 1000);
 
@@ -882,16 +878,16 @@ describe('BAL — _rwaUpdateBalances real balanceOf implementation', () => {
 
 describe('BAL — wallet event listeners and post-trade refresh', () => {
   const _rwaStart2 = html.indexOf('RWA ADVANCED TRADING \u2014 JavaScript');
-  const rwaFull  = html.slice(_rwaStart2, _rwaStart2 + 55000);
+  const rwaFull  = html.slice(_rwaStart2, html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript')));
 
   it('registers WALLET_CONNECTED listener in init block', () => {
-    const initBlock = blockAt(rwaFull, '_rwaInitialized = true', 900);
+    const initBlock = rwaFull.slice(rwaFull.indexOf('_rwaInitialized = true'), rwaFull.indexOf('// Expose globals'));
     expect(initBlock).toContain("'WALLET_CONNECTED'");
     expect(initBlock).toContain('_rwaUpdateBalances');
   });
 
   it('registers WALLET_SWITCHED listener in init block', () => {
-    const initBlock = blockAt(rwaFull, '_rwaInitialized = true', 900);
+    const initBlock = rwaFull.slice(rwaFull.indexOf('_rwaInitialized = true'), rwaFull.indexOf('// Expose globals'));
     expect(initBlock).toContain("'WALLET_SWITCHED'");
   });
 
@@ -915,7 +911,7 @@ describe('BAL — wallet event listeners and post-trade refresh', () => {
 // ── FIX-BALANCE: all chains use internal RPC proxy ────────────────────────────
 describe('FIX-BALANCE — all chains use same-origin RPC proxies', () => {
   const _rwaStart3 = html.indexOf('RWA ADVANCED TRADING \u2014 JavaScript');
-  const rwaFull3   = html.slice(_rwaStart3, _rwaStart3 + 55000);
+  const rwaFull3   = html.slice(_rwaStart3, html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript')));
   const fetchFn    = fnBlock(rwaFull3, '_rwaFetchTokenBalance', 900);
 
   it('_rwaFetchTokenBalance exists in RWA block', () => {
@@ -995,7 +991,7 @@ describe('FIX-SLIPPAGE — routes.js must NOT forward "auto" string to /advanced
 // ── FIX-BALANCE-ADDRESS: _resolveAddr resolves null address via CHAIN_REGISTRY ─
 describe('FIX-BALANCE-ADDRESS — _resolveAddr resolves null address via CHAIN_REGISTRY', () => {
   const _rwaStart4 = html.indexOf('RWA ADVANCED TRADING \u2014 JavaScript');
-  const rwaFull4   = html.slice(_rwaStart4, _rwaStart4 + 55000);
+  const rwaFull4   = html.slice(_rwaStart4, html.indexOf('</script>', html.indexOf('RWA ADVANCED TRADING — JavaScript')));
   const updateFn   = fnBlock(rwaFull4, '_rwaUpdateBalances', 3000);
 
   it('_resolveAddr helper exists inside _rwaUpdateBalances', () => {

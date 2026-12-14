@@ -62,6 +62,7 @@ function makeEthers(balanceOf, getBalance) {
 function load({ balanceOf, getBalance, chains, timeoutMs, retries } = {}) {
   const { ethersMock, calls } = makeEthers(balanceOf, getBalance);
   const globals = {
+    ubGatewaySyncRefresh: () => Promise.resolve(), // independent Gateway projection
     ethers: ethersMock,
     getCachedProvider: (rpc) => new ethersMock.JsonRpcProvider(rpc),
     UB_TOKEN_META: {

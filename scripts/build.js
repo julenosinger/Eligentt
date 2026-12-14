@@ -39,12 +39,9 @@ const SYNC_MAP = [
 // PHASE 1.5: VENDOR BUNDLE (Circle Bridge Kit)
 // ═══════════════════════════════════════
 // Bundles the ESM-only Circle Bridge Kit + viem adapter into a single IIFE
-// (classic script) exposing window.__BridgeKitVendor. Skipped gracefully when
-// the SDK is not installed or the entry is missing.
+// (classic script) exposing window.__BridgeKitVendor. Required for CCTP.
 function bundleVendor() {
-  if (!fs.existsSync(VENDOR_ENTRY)) { log('Bridge Kit entry missing — vendor bundle skipped', 'warn'); return false; }
-  let esbuild;
-  try { esbuild = require('esbuild'); } catch (_) { log('esbuild unavailable — vendor bundle skipped', 'warn'); return false; }
+  const esbuild = require('esbuild');
   ensureDir(VENDOR_DIR);
   try {
     const res = esbuild.buildSync({
@@ -112,7 +109,7 @@ function syncSourceToPublic() {
   for (const mapping of SYNC_MAP) {
     const srcDir = path.join(ROOT, mapping.from);
     const dstDir = path.join(ROOT, mapping.to);
-    if (!fs.existsSync(srcDir)) { log(`Source missing: ${mapping.from}`, 'warn'); continue; }
+    if (!fs.existsSync(srcDir)) throw new Error('Source missing: ' + mapping.from);
     const files = walkDir(srcDir, srcDir);
     for (const rel of files) {
       const sf = path.join(srcDir, rel);
@@ -250,12 +247,12 @@ async function buildBundle(scripts, name) {
   let content = [
     '/**',
     ` * Elligentt ${name} Bundle — Auto-generated`,
-    ` * ${new Date().toISOString()}`,
     ` * ${scripts.length} modules`,
     ' */',
     '',
     '(function() {',
     '  "use strict";',
+    `  if (window.__ELLIGENTT_BUNDLE?.files?.includes(${JSON.stringify(scripts[0].src)})) return;`,
     ''
   ].join('\n');
 
@@ -270,13 +267,17 @@ async function buildBundle(scripts, name) {
     }
   }
 
-  // Bundle registry for ModuleLoader — marks all bundled modules as already loaded
-  content += '\n  window.__ELLIGENTT_BUNDLE = {\n';
-  content += `    version: "${new Date().toISOString().slice(0, 10)}",\n`;
-  content += `    total: ${bundledPaths.length},\n`;
-  content += '    files: ' + JSON.stringify(bundledPaths) + ',\n';
-  content += '  };\n';
-  content += '\n})();\n';
+  if (missing.length) throw new Error('Missing scripts: ' + missing.join(', '));
+  // Merge registration in execution order. Never overwrite the core registry.
+  content += `
+    const previousFiles = (window.__ELLIGENTT_BUNDLE || {}).files || [];
+    const registeredFiles = Array.from(new Set(previousFiles.concat(${JSON.stringify(bundledPaths)})));
+    window.__ELLIGENTT_BUNDLE = {
+      version: "${contentHash(content)}",
+      total: registeredFiles.length,
+      files: registeredFiles
+    };
+  })();`;
 
   // Minify with terser (comment/whitespace only — safe mode)
   const rawSize = content.length;
@@ -290,8 +291,7 @@ async function buildBundle(scripts, name) {
     });
     if (result.code) minified = result.code;
   } catch (e) {
-    minified = content;
-    log(`Minify skipped for ${name} bundle (syntax issue)`, 'h2');
+    throw new Error('Cannot minify ' + name, { cause: e });
   }
   const minSize = minified.length;
 
@@ -304,7 +304,7 @@ async function buildBundle(scripts, name) {
 function buildCSS(styleBlocks) {
   if (styleBlocks.length === 0) return null;
   let css = '/* Elligentt Styles — Auto-generated */\n';
-  css += `/* ${new Date().toISOString()} — ${styleBlocks.length} blocks */\n\n`;
+  css += `/* ${styleBlocks.length} blocks */\n\n`;
   for (let i = 0; i < styleBlocks.length; i++) {
     css += `/* Block ${i + 1} */\n`;
     css += styleBlocks[i].content.trimEnd() + '\n\n';
@@ -422,7 +422,7 @@ function rebuildHTML(html, coreBundle, appBundle, classResult, cssResult, extrac
   // Find </head> in cleaned HTML
   const bodyIdx2 = out.indexOf('<body');
   const headEnd2 = bodyIdx2 !== -1 ? out.lastIndexOf('</head>', bodyIdx2) : out.indexOf('</head>');
-  if (headEnd2 === -1) { log('FATAL: Lost </head> during cleanup', 'error'); return out; }
+  if (headEnd2 === -1) throw new Error('Lost </head> during cleanup');
 
   // Insert bundles + CSS before </head>
   let insert = '';
@@ -459,47 +459,6 @@ function rebuildHTML(html, coreBundle, appBundle, classResult, cssResult, extrac
 }
 
 // ═══════════════════════════════════════
-// MODULE LOADER PATCH
-// ═══════════════════════════════════════
-
-function patchModuleLoader(allBundledPaths) {
-  const loaderPath = path.join(PUBLIC, 'shared', 'moduleLoader.js');
-  if (!fs.existsSync(loaderPath)) { log('moduleLoader.js not found', 'warn'); return; }
-
-  let content = readText(loaderPath).replace(/\r\n/g, '\n');
-
-  if (content.includes('window.__ELLIGENTT_BUNDLE')) {
-    log('ModuleLoader already patched', 'h2');
-    return;
-  }
-
-  const search = '    if (loaded[path]) return Promise.resolve();\n' +
-    '    if (pending[path]) return pending[path];\n' +
-    '\n' +
-    '    // Skip dormant modules';
-
-  const replace = '    if (loaded[path]) return Promise.resolve();\n' +
-    '    if (pending[path]) return pending[path];\n' +
-    '\n' +
-    '    if (window.__ELLIGENTT_BUNDLE && window.__ELLIGENTT_BUNDLE.files &&\n' +
-    '        window.__ELLIGENTT_BUNDLE.files.indexOf(path) !== -1) {\n' +
-    '      loaded[path] = true;\n' +
-    '      return Promise.resolve();\n' +
-    '    }\n' +
-    '\n' +
-    '    // Skip dormant modules';
-
-  if (content.includes(search)) {
-    content = content.replace(search, replace);
-    if (readText(loaderPath).includes('\r\n')) content = content.replace(/\n/g, '\r\n');
-    writeText(loaderPath, content);
-    log('ModuleLoader patched', 'info');
-  } else {
-    log('ModuleLoader patch signature not found', 'warn');
-  }
-}
-
-// ═══════════════════════════════════════
 // BROTLI SIZE ESTIMATE (Cloudflare auto-compresses)
 // ═══════════════════════════════════════
 
@@ -525,12 +484,20 @@ async function main() {
 
   // ── Phase 2: Sync ──
   log('Syncing source → public/', 'h1');
+  // Remove only generated outputs, never the tracked Pages assets or Functions.
+  for (const dir of [...SYNC_MAP.map(m => path.join(ROOT,m.to)), BUNDLE_DIR, VENDOR_DIR]) {
+    fs.rmSync(dir, { recursive:true, force:true });
+  }
+  for (const file of [SRC_HTML, BACKUP_HTML, path.join(PUBLIC, 'app.css')]) fs.rmSync(file, {force:true});
   const syncStats = syncSourceToPublic();
+  if (syncStats.errors) throw new Error('Incomplete source sync');
+  const loader = path.join(PUBLIC, 'shared/moduleLoader.js');
+  writeText(loader, require('./loader-transform.cjs')(readText(loader)));
   log(`Synced: ${syncStats.synced} | Skipped: ${syncStats.skipped} | Errors: ${syncStats.errors}`, 'h2');
 
   // ── Phase 1.5: Vendor bundle (Circle Bridge Kit) ──
   log('Bundling vendor SDK (Circle Bridge Kit)...', 'h1');
-  bundleVendor();
+  if (!bundleVendor()) throw new Error('Missing required Bridge Kit bundle');
 
   // ── Verify ──
   if (!fs.existsSync(SOURCE_HTML)) { log('source index.html not found', 'error'); process.exit(1); }
@@ -550,7 +517,13 @@ async function main() {
 
   // ── Parse ──
   const allScripts = parseScriptTags(originalHTML);
-  const localScripts = allScripts.filter(s => s.isLocal);
+  // Cloudflare injects email-decode at the edge. The source snapshot has
+  // no obfuscated email payload. Do not treat the edge script as a local SDK.
+  const edge = '/cdn-cgi/scripts/5c5dd728/cloudflare-static/email-decode.min.js';
+  if (originalHTML.includes('data-cfemail=')) throw new Error('Unexpected obfuscated email');
+  const localScripts = allScripts.filter(s => s.isLocal && s.src !== edge);
+  if (new Set(localScripts.map(s => s.src)).size !== localScripts.length) throw new Error('Duplicate script');
+  if (!tiers.core.length || !tiers.dormant.length) throw new Error('Unrecognized ModuleLoader tiers');
   const extCount = allScripts.filter(s => s.isExternal).length;
   const inlineCount = allScripts.filter(s => s.isInline).length;
   log(`Parsed ${allScripts.length} scripts (${localScripts.length} local, ${extCount} CDN, ${inlineCount} inline)`, 'h2');
@@ -592,12 +565,6 @@ async function main() {
     classResult.skipped.forEach(s => log(`  skipped: ${s.src}`, 'info'));
   }
 
-  // All bundled paths for ModuleLoader patch
-  const allBundledPaths = [
-    ...coreBundle.bundledPaths,
-    ...(appBundle ? appBundle.bundledPaths : [])
-  ];
-
   // ── CSS ──
   log('Extracting CSS...', 'h1');
   const styleBlocks = parseStyleBlocks(originalHTML);
@@ -635,9 +602,6 @@ async function main() {
   const pct = ((1 - newHTML.length / originalHTML.length) * 100).toFixed(1);
   log(`HTML: ${(newHTML.length / 1024).toFixed(0)} KB (was ${(originalHTML.length / 1024).toFixed(0)} KB, ${pct}% reduction)`, 'h2');
 
-  // ── Patch ModuleLoader ──
-  patchModuleLoader(allBundledPaths);
-
   // ── Summary ──
   const elapsed = ((Date.now() - start) / 1000).toFixed(1);
   const totalMin = coreBundle.content.length + (appBundle ? appBundle.content.length : 0) +
@@ -657,4 +621,4 @@ async function main() {
   console.log('  ' + '='.repeat(45) + '\n');
 }
 
-main();
+main().catch(error => { console.error(error); process.exitCode = 1; });

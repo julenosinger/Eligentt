@@ -108,14 +108,15 @@ describe('SwapAggregator — excludeLocal (Unified Balance EVM swap)', () => {
     // excluded; only LI.FI is executable.
     globalThis.TowerAdapter = { getQuote: async () => towerQuote('tower', { tokenOut: 'USDC', chainId: 1, calldata: '0xabcd', to: ADDR, spender: ADDR }) };
     globalThis.LocalAdapter = { getQuote: async () => towerQuote('local', { tokenOut: 'USDC', executionType: 'local' }) };
-    globalThis.LiFiAdapter = { getQuote: async () => lifiQuote({ fromChainId: 1, toChainId: 8453 }) };
+    globalThis.LiFiAdapter = { getRoutes: async () => ({ ok: true, routes: [{ routeId: 'evm', toAmountRaw: 1000000n, stepsData: [{ tool: 'bridge' }] }] }) };
     const agg = loadAggregator();
     const r = await agg.getBestQuote({
       tokenIn: 'USDC', tokenOut: 'USDC', amountInRaw: 1000000n, slippageBps: 50,
       fromChainId: 1, toChainId: 8453, excludeLocal: true,
     });
     expect(r.bestExecutable).toBeTruthy();
-    expect(r.bestExecutable.source).toBe('lifi');
+    expect(r.bestExecutable.source).toBe('lifi-evm');
+    expect(r.bestExecutable._needsStepTx).toBe(true);
   });
 
   it('normal swap (no excludeLocal) still allows LocalAdapter as a candidate', async () => {
@@ -204,7 +205,9 @@ describe('Unified Balance EVM — bridge routing (source inspection)', () => {
 
   it('executeBridgeOrTurbo never falls back to Turbo (CCTP → LI.FI only)', () => {
     const fn = html.slice(html.indexOf('function executeBridgeOrTurbo'), html.indexOf('async function executeBridgeViaCCTP'));
-    expect(fn).toContain('BridgeKitRouter.route');
+    expect(fn).toContain("route.provider === 'cctp'");
+    expect(fn).toContain("route.provider === 'lifi'");
+    expect(fn).toContain('_selectedBridgeRoute');
     expect(fn).toContain('executeBridgeViaCCTP()');
     expect(fn).toContain('executeBridgeViaLiFi()');
     expect(fn).not.toContain('executeTurbo');
@@ -296,7 +299,7 @@ describe('Unified Balance EVM — LI.FI execution chain (source inspection)', ()
   it('executeSwap dispatches a selected LI.FI quote to swpExecuteLiFi', () => {
     const start = html.indexOf('async function executeSwap()');
     const fn = html.slice(start, html.indexOf('function swpAddHistory', start));
-    expect(fn).toContain("SWP._towerQuoteData.source === 'lifi'");
+    expect(fn).toContain("_execSrc === 'lifi' || (_execSrc && _execSrc.indexOf('lifi-') === 0)");
     expect(fn).toContain('swpExecuteLiFi(');
     expect(fn).toContain('swpExecuteTowerOnly(');
   });
@@ -312,7 +315,7 @@ describe('Unified Balance EVM — LI.FI execution chain (source inspection)', ()
 
   it('updateSwapRate records the selected LI.FI provider and preserves its quote data', () => {
     const fn = html.slice(html.indexOf('async function updateSwapRate'), html.indexOf('function calcRoutePriceImpact'));
-    expect(fn).toContain("source = 'LI.FI'");
+    expect(fn).toContain("source = _selLifiLabel");
     expect(fn).toContain('SWP._towerQuoteData = selected.calldata ? selected : null');
   });
 });
@@ -356,7 +359,7 @@ describe('Unified Balance EVM — swap quote lifecycle (never stuck in Loading)'
   it('shows an explicit "No route available" state (never 0.00 as a valid quote)', () => {
     const fn = html.slice(html.indexOf('function _ubSwapNoRoute'), html.indexOf('function _ubSwapProviderLabel'));
     expect(fn).toContain("'No route available'");
-    expect(fn).toContain("outEl.value = '—'");
+    expect(fn).toContain("if (o) o.value = '—'");
   });
 
   it('the debounced call catches any rejection (never stuck Loading)', () => {

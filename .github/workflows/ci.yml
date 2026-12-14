@@ -1,84 +1,71 @@
-name: CI/CD — Test, Security & Deploy
+name: Elligentt integrity
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      preview:
+        description: Publish a validated Cloudflare Preview of the selected branch
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
-  syntax:
-    runs-on: ubuntu-latest
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
-        with: { node-version: '20' }
-      - run: |
-          echo "=== Syntax validation ==="
-          find shared tests functions -name "*.js" -exec node -c {} \; 2>&1 | tee syntax.log
-          FAIL=$(grep -c "SyntaxError" syntax.log || true)
-          if [ "$FAIL" -gt 0 ]; then echo "FAILED: $FAIL syntax errors"; exit 1; fi
-          echo "PASSED: 0 syntax errors"
-
-  bundle-check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          echo "=== Script tag balance ==="
-          OPEN=$(grep -o '<script' index.html | wc -l)
-          CLOSE=$(grep -o '</script>' index.html | wc -l)
-          echo "Open: $OPEN  Close: $CLOSE"
-          if [ "$OPEN" != "$CLOSE" ]; then echo "UNBALANCED script tags!"; exit 1; fi
-          echo "BALANCED: $OPEN script tags"
-
-  security:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Secret scan
-        run: |
-          echo "=== Secret scan ==="
-          if grep -r "0x[0-9a-fA-F]\{64\}" shared/ 2>/dev/null; then
-            echo "WARNING: Potential private keys found in shared/"
-          else
-            echo "CLEAN: No private keys in shared/"
-          fi
-      - name: Dependency check
-        run: |
-          echo "=== Dependency verification ==="
-          echo "CDN deps: ethers, qrcodejs, web3modal, dompurify"
-          grep -c "ethers" index.html > /dev/null && echo "  ethers: OK" || echo "  ethers: MISSING"
-          grep -c "dompurify" index.html > /dev/null && echo "  dompurify: OK" || echo "  dompurify: MISSING"
-
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: '20' }
+        with: { node-version: '24', cache: npm }
       - run: npm ci
-      - name: Token-logo contract + Swap/Balance regression tests
+      - run: npm ci --prefix functions
+      - run: npx --no-install playwright install --with-deps chromium
+      - name: Syntax, dependencies, typecheck, build, full financial and browser suites
+        run: npm run verify
+        env:
+          RWA_LAYOUT_E2E: '1'
+      - name: Rebuild cleanly and compare every file
         run: |
-          npx vitest run \
-            tests/swap-token-logo-contract.test.js \
-            tests/swap-token-modal-balances.test.js \
-            tests/swap-native-balance-fix.test.js \
-            tests/balance-service.test.js \
-            tests/swap-standard-routing.test.js \
-            tests/swap-route-picker.test.js \
-            tests/swap-stale-route.test.js \
-            tests/fast-balance-engine.test.js \
-            tests/alchemy-balance.test.js \
-            tests/instant-balance-logos.test.js
+          cp node_modules/.cache/elligentt-build.json "$RUNNER_TEMP/first.json"
+          npm run build
+          npm run check:artifacts
+          cmp "$RUNNER_TEMP/first.json" node_modules/.cache/elligentt-build.json
+          git diff --exit-code --quiet
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-manifest
+          path: node_modules/.cache/elligentt-build.json
+          include-hidden-files: true
+          if-no-files-found: error
 
   deploy-preview:
-    needs: [syntax, bundle-check, security, test]
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && inputs.preview && github.ref_type == 'branch' && github.ref_name != 'main'
+    environment: preview
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Deploy Preview
-        uses: cloudflare/wrangler-action@v3
         with:
-          apiToken: ${{ secrets.CF_API_TOKEN }}
-          command: pages deploy ./public --project-name elligente --branch preview-${{ github.sha }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: '24', cache: npm }
+      - uses: actions/download-artifact@v4
+        with:
+          name: validated-manifest
+          path: ${{ runner.temp }}
+      - run: git switch -c "$GITHUB_REF_NAME" "$GITHUB_SHA"
+      - name: Rebuild, compare and verify the isolated preview
+        run: npm run deploy:preview
+        env:
+          VALIDATED_MANIFEST: ${{ runner.temp }}/elligentt-build.json
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
