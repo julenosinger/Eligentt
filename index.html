@@ -45789,7 +45789,9 @@ async function _executeTreasuryDeposit(asset, rawAmount, amount) {
     else if (asset === 'eurc') tx = await contract.depositEURC(rawAmount);
     else tx = await contract.depositCirBTC(rawAmount);
     showToast('Depositing to Treasury Vault...', 'info');
-    await tx.wait();
+    const receipt=await tx.wait();
+    TreasuryIntegrity.transfer(ethers,receipt,{token:tokenAddr,from:depositor,to:TREASURY_VAULT_ADDRESS,amount:rawAmount});
+    VaultChain.engine.invalidateAsset(asset);
     showToast(`Deposited ${amount} ${asset.toUpperCase()} to Treasury`, 'success');
     vaultRefreshAll();
   } catch (e) {
@@ -45808,7 +45810,9 @@ async function _executeTreasuryWithdraw(asset, rawAmount, amount) {
     else if (asset === 'eurc') tx = await contract.withdrawEURC(rawAmount);
     else tx = await contract.withdrawCirBTC(rawAmount);
     showToast('Withdrawing from Treasury Vault...', 'info');
-    await tx.wait();
+    const receipt=await tx.wait();
+    TreasuryIntegrity.transfer(ethers,receipt,{token:TREASURY_ASSETS[asset],from:TREASURY_VAULT_ADDRESS,to:owner,amount:rawAmount});
+    VaultChain.engine.invalidateAsset(asset);
     showToast(`Withdrew ${amount} ${asset.toUpperCase()}`, 'success');
     vaultRefreshAll();
   } catch (e) {
@@ -47489,32 +47493,21 @@ const TreasurySettlementExecutor = (() => {
 const RebalancingEngine = (() => {
   function trigger(asset, reason) {
     VaultSecurity.checkRole('REBALANCER');
-    const cfg    = VaultStore.get().rebalConfig;
+    const cfg=VaultStore.get().rebalConfig;
+    const existing=VaultStore.get().rebalHistory.find(r=>r.asset===asset&&r.reason===reason&&r.status==='Awaiting confirmation'&&String(r.targetAmount)===String(cfg.target));
+    if(existing)return existing;
     const entry  = {
       id:         'RBL-' + Date.now().toString(36).toUpperCase(),
       asset, reason: reason || 'Manual',
       targetAmount: cfg.target,
-      status: 'Initiated',
+      status: 'Awaiting confirmation',
       createdAt: Date.now(), completedAt: null
     };
-    VaultStore.mutate(s => {
-      s.rebalHistory.unshift(entry);
-      if (s.rebalHistory.length > 100) s.rebalHistory.pop();
-    });
-    showToast('Rebalancing initiated: ' + asset.toUpperCase() + ' (' + reason + ')', 'success');
+    VaultStore.mutate(s=>{s.rebalHistory.unshift(entry);});
+    showToast('Rebalancing request recorded locally. Awaiting operator confirmation.', 'info');
     vaultRefreshUI();
-
-    // Simulate CCTP rebalance completing in ~12s
-    setTimeout(async () => {
-      VaultStore.mutate(s => {
-        const rb = s.rebalHistory.find(r => r.id === entry.id);
-        if (rb) { rb.status = 'Completed'; rb.completedAt = Date.now(); }
-      });
-      // Re-fetch to capture updated balance
-      await VaultChain.fetchVaultBalances();
-      vaultRefreshUI();
-    }, 12000);
-
+    // This control records a request. No cross-chain transaction is sent
+    // here, so neither elapsed time nor an unrelated deposit can settle it.
     return entry;
   }
 
@@ -48690,9 +48683,13 @@ function toggleRebalancing(enabled) {
 }
 
 function saveRebalConfig() {
-  const min    = parseFloat(document.getElementById('rebal-min')?.value    || 10000);
-  const target = parseFloat(document.getElementById('rebal-target')?.value || 50000);
-  const emerg  = parseFloat(document.getElementById('rebal-emerg')?.value  || 5000);
+  const read=id=>TreasuryIntegrity.parse(document.getElementById('rebal-'+id).value.trim(),6);
+  let min,target,emerg;
+  try{
+    [min,target,emerg]=['min','target','emerg'].map(read);
+    if(emerg>min || min>target)throw Error('Expected emergency ≤ minimum ≤ target');
+    [min,target,emerg]=[min,target,emerg].map(v=>TreasuryIntegrity.format(v,6));
+  }catch(e){showToast(e.message,'error');return;}
   const tog    = document.getElementById('rebal-toggle');
   RebalancingEngine.saveConfig(min, target, emerg, tog?.checked || false);
 }
@@ -48702,7 +48699,7 @@ function triggerRebalance(chain, asset) {
 }
 
 async function vaultRefreshAll() {
-  showToast('Refreshing Treasury Vault data from chain...', 'success');
+  showToast('Refreshing Treasury Vault data from chain...', 'info');
   await VaultChain.fetchVaultBalances();
 
   vaultRefreshUI();
@@ -48963,12 +48960,13 @@ function _renderRebalancing() {
   _setEl('rcr-arc-balance',  usdcPool.spendable ? _fmt(usdcPool.available)+' USDC' : '—');
   _setEl('rcr-base-balance', '—'); // Source chain (Base/Eth/Arb) liquidity is external to this Treasury
 
-  _setEl('rcr-arc-min',    '$' + _fmt(cfg.min));
-  _setEl('rcr-arc-target', '$' + _fmt(cfg.target));
-  _setEl('rcr-arc-emerg',  '$' + _fmt(cfg.emergency));
-  _setEl('rcr-base-min',    '$' + _fmt(cfg.min * 0.5));
-  _setEl('rcr-base-target', '$' + _fmt(cfg.target * 0.4));
-  _setEl('rcr-base-emerg',  '$' + _fmt(cfg.emergency * 0.4));
+  const threshold=(n,pct=100n)=>TreasuryIntegrity.format(TreasuryIntegrity.fee(TreasuryIntegrity.parse(n,6),pct*100n),6)+' USDC';
+  _setEl('rcr-arc-min',threshold(cfg.min));
+  _setEl('rcr-arc-target',threshold(cfg.target));
+  _setEl('rcr-arc-emerg',threshold(cfg.emergency));
+  _setEl('rcr-base-min',threshold(cfg.min,50n));
+  _setEl('rcr-base-target',threshold(cfg.target,40n));
+  _setEl('rcr-base-emerg',threshold(cfg.emergency,40n));
 
   // Toggle state
   const tog = document.getElementById('rebal-toggle');
@@ -49044,7 +49042,7 @@ async function vaultInit() {
     VaultStore.load();VaultChain.engine.invalidate();VaultStore.hydrateReplaySet();vaultRefreshUI();
   });
   VaultSecurity.load();
-  VaultStore.load();
+  VaultStore.get(); // never reset observations made during bootstrap
   VaultStore.hydrateReplaySet();
 
   vaultRefreshUI();
@@ -49054,9 +49052,8 @@ async function vaultInit() {
   try { TreasurySettlementExecutor.forceProcess(); } catch(e) { _warn('catch', e?.message||e); }
 
   await VaultChain.fetchVaultBalances();
-
-  vaultRefreshUI();
-
+  await vaultRefreshUI();
+  vaultInit.ready=true;
   _chainSyncTreasury();
 
   document.getElementById('nav-treasury')?.addEventListener('click', async () => {

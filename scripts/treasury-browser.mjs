@@ -52,15 +52,21 @@ for (const width of [360,390,768,1280,1440]) {
   });
   await page.goto('http://localhost/');
   await page.addStyleTag({content:'*,*::after,*::before{transition:none!important;animation:none!important}'});
-  await page.evaluate(async()=>{showPage('treasury');await VaultChain.fetchVaultBalances();await vaultRefreshUI();await document.fonts.ready;});
   const upgraded=await page.evaluate(()=>typeof TreasuryIntegrity!=='undefined');
   if(!upgraded && !process.env.BASELINE_CAPTURE) throw Error('Treasury integrity module missing');
+  // The app may schedule vaultInit after DOMContentLoaded. Running a second
+  // load during the first observation races its LOADING → FRESH transition.
+  if(upgraded)await page.waitForFunction(()=>vaultInit.ready===true,null,{timeout:3000});
+  await page.evaluate(async()=>{showPage('treasury');await VaultChain.fetchVaultBalances();await vaultRefreshUI();await document.fonts.ready;});
   for (const theme of ['dark','light']) {
     await page.evaluate(t=>{if((document.documentElement.dataset.theme||'dark')!==t)toggleTheme();},theme);
     for(const tab of ['overview','vault','liquidity','fast-bridge','analytics','fee-revenue','bridge']){
       await page.evaluate(async s=>{if(s==='bridge')showPage('bridge');else{showPage('treasury');showTrsSection(s);await vaultRefreshUI()}},tab);
       const panel=page.locator(tab==='bridge'?'#page-bridge':'#trs-'+tab);
       await panel.waitFor({state:'visible',timeout:3000});
+      if(upgraded && tab!=='bridge'){
+        await page.waitForFunction(()=>TreasuryIntegrity.assets.every(a=>VaultAccounting.getAssetMetrics(a).status==='FRESH'),null,{timeout:3000});
+      }
       const m=await panel.evaluate(el=>({overflow:document.documentElement.scrollWidth-innerWidth,empty:!el.innerText.trim(),active:document.querySelectorAll('.page.active').length,tvl:document.querySelector('#ov-tvl')?.textContent,available:document.querySelector('#liq-usdc-avail')?.textContent}));
       metrics.push({theme,tab,...m});
       if(m.overflow>1||m.empty||m.active!==1)issues.push({theme,tab,m});
@@ -118,6 +124,12 @@ for (const width of [360,390,768,1280,1440]) {
       return m.spendable&&m.availableAtomic==='100000000';
     });
     assert.equal(eligible,true);
+    const request=await page.evaluate(async()=>{
+      const a=RebalancingEngine.trigger('usdc','Manual — ARC');
+      const b=RebalancingEngine.trigger('usdc','Manual — ARC');
+      return {idempotent:a===b,status:b.status,count:VaultStore.get().rebalHistory.length};
+    });
+    assert.deepEqual(request,{idempotent:true,status:'Awaiting confirmation',count:1});
   }
   console.log(JSON.stringify({width,upgraded,calls,errors,issues,missing,metrics}));
   assert.deepEqual([errors,issues,missing],[[],[],[]]);

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import vm from 'node:vm';
 import { describe,it,expect,vi } from 'vitest';
 import { ethers as eth } from 'ethers';
 import { config, balances, fixture, hex, proof, event, T } from './treasury-fixtures.js';
@@ -319,4 +321,20 @@ describe('Pages Functions',()=>{
     const r=await fees({request:new Request('https://local/'),env:{PAYMENT_LINKS:kv}});
     expect(await r.json()).toMatchObject({pendingAtomic:{usdc:'1000000',eurc:'0',cirbtc:'100000'},totalFees:null,unreconciled:1});
   });
+});
+
+it('does not manufacture completion after 12 seconds or truncate a previous request',()=>{
+  const html=fs.readFileSync('index.html','utf8');
+  const start=html.indexOf('const RebalancingEngine =');
+  const code=html.slice(start,html.indexOf('})();',start)+5);
+  const s={rebalConfig:{target:'100'},rebalHistory:Array.from({length:100},(_,i)=>({id:String(i)}))};
+  const timer=vi.fn(),checkRole=vi.fn();
+  const e=vm.runInNewContext(code+'\nRebalancingEngine',{VaultStore:{get:()=>s,mutate:fn=>fn(s)},VaultSecurity:{checkRole},
+    setTimeout:timer,showToast:vi.fn(),vaultRefreshUI:vi.fn()});
+  const entry=e.trigger('usdc','Manual');
+  expect(e.trigger('usdc','Manual')).toBe(entry);
+  expect(checkRole).toHaveBeenCalledWith('REBALANCER');
+  expect(timer).not.toHaveBeenCalled();
+  expect(s.rebalHistory).toHaveLength(101);
+  expect(entry).toMatchObject({completedAt:null,status:'Awaiting confirmation'});
 });
