@@ -298,3 +298,19 @@ it.each(['link','invoice'])('routes a Capital Hub %s to its authenticated endpoi
   expect(result.charge.feeReceiver).toBe(config.TREASURY_VAULT);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it('preserves all 600000 v2 iterations when the hosted WebCrypto limit differs from local workerd',async()=>{
+  const {hashPassword}=await import('../functions/lib/password-kdf.mjs');
+  const {pbkdf2Sync}=await import('node:crypto');
+  const input='local-ação-🚀',salt='f9a0738d0995ac44';
+  const expected=pbkdf2Sync(input,salt,600000,32,'sha256').toString('hex');
+  expect(await hashPassword(input,salt,600000)).toEqual(expected);
+  vi.spyOn(crypto.subtle,'deriveBits').mockRejectedValue(new DOMException('Iteration limit','NotSupportedError'));
+  expect(await hashPassword(input,salt,600000)).toEqual(expected);
+  await expect(hashPassword(input,salt,100000)).rejects.toMatchObject({name:'NotSupportedError'});
+});
+it('never treats unrelated cryptographic failures as a successful verification',async()=>{
+  const {hashPassword}=await import('../functions/lib/password-kdf.mjs');
+  vi.spyOn(crypto.subtle,'deriveBits').mockRejectedValue(new Error('runtime error'));
+  await expect(hashPassword('fixture','test',600000)).rejects.toThrow('runtime error');
+});

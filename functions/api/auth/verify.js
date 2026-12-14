@@ -1,3 +1,4 @@
+import { hashPassword } from '../../lib/password-kdf.mjs';
 import { challenge, fingerprint } from '../../lib/auth-challenge.mjs';
 import { ethers } from 'ethers';
 
@@ -32,15 +33,6 @@ async function encryptData(plaintext, cryptoKey, saltStr) {
   return JSON.stringify({ iv: Array.from(iv), ct: Array.from(new Uint8Array(cipher)), salt: saltStr, version: 2 });
 }
 
-async function hashPassword(password, salt, iterations) {
-  const enc = new TextEncoder();
-  const material = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: enc.encode(salt), iterations: iterations || 100000, hash: 'SHA-256' },
-    material, 256
-  );
-  return Array.from(new Uint8Array(bits)).map(b => b.toString(16).padStart(2, '0')).join('');
-}
 
 const PBKDF2_V2 = 600000;
 const HASH_PREFIX_V2 = 'v2:';
