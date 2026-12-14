@@ -147,3 +147,23 @@ it.each([
 ])('legacy destination in %s matches the versioned configuration',(file,pattern)=>{
   T.validateDestination(readFileSync(file,'utf8').match(pattern)?.[1]);
 });
+
+it('uses Pages-compatible uncached JSON-RPC POSTs and verifies empty code with both providers',async()=>{
+  const head={number:'0x12',hash:hex('2'),timestamp:ethers.toQuantity(Math.floor(Date.now()/1000))};
+  const spy=vi.spyOn(globalThis,'fetch').mockImplementation(async(_,init)=>{
+    if('cache' in init)throw Error('Unsupported RequestInit.cache');
+    const calls=JSON.parse(init.body);
+    return Response.json(calls.map(({id,method})=>({jsonrpc:'2.0',id,
+      result:({eth_chainId:chain,eth_getBlockByNumber:head,eth_getCode:'0x'})[method]})));
+  });
+  try{
+    expect((await inspect({TREASURY_COORDINATOR_REQUIRED:'true'})).status).toBe('NO_CONTRACT_CODE');
+    expect(spy).toHaveBeenCalledTimes(3);
+    expect(new Set(spy.mock.calls.slice(1).map(([url])=>new URL(url).hostname)).size).toBe(2);
+    for(const [,init] of spy.mock.calls){
+      expect(init.method).toBe('POST');
+      expect(init.headers['Cache-Control']).toBe('no-store');
+      expect(init).not.toHaveProperty('cache');
+    }
+  }finally{spy.mockRestore();}
+});

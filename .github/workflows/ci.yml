@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, work/elligentt-phase-1.0-stabilization, work/elligentt-phase-1.1-treasury-integrity, work/elligentt-phase-1.1.1-operational-integrity]
+    branches: [main, work/elligentt-phase-1.0-stabilization, work/elligentt-phase-1.1-treasury-integrity, work/elligentt-phase-1.1.1-operational-integrity, work/elligentt-phase-1.1.2-vault-mainnet-recovery]
   workflow_dispatch:
     inputs:
       preview:
@@ -32,6 +32,8 @@ jobs:
         run: npm run verify
         env:
           RWA_LAYOUT_E2E: '1'
+      - name: Compile Pages Functions and Workers and verify Preview isolation
+        run: npm run check:preview
       - name: Rebuild cleanly and compare every file
         run: |
           cp node_modules/.cache/elligentt-build.json "$RUNNER_TEMP/first.json"

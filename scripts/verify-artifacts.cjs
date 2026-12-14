@@ -47,7 +47,19 @@ function checkAll() {
       assert(el.src.endsWith('.' + digest + '.js'), 'Fingerprint mismatch ' + el.src);
       bundles.push(path.basename(el.src));
     }
-    for (const dep of ['ethers@','qrcodejs@','@web3modal/','dompurify@','@tabler/']) {
+    // Web3Modal's ESM entry has unresolved bare imports in a classic script.
+    // Verify the actual lazy WalletConnect provider and its pinned SRI instead.
+    assert(!doc.querySelector('script[src*="@web3modal/"]'));
+    const provider = '/vendor/walletconnect-2.17.0.js';
+    assert.equal(createHash('sha384').update(read(provider)).digest('base64'), '7Qb+/jCrGYXWKvwvxwZVjsyWaHtTDbMaMpe+GXm9U++J0xkWh68Swh8bq7naDFXt');
+    assert(!read(provider).includes('process.env.NODE_ENV'));
+    const loaders = scripts.filter(el => read(el.src).toString().includes(provider));
+    assert.equal(loaders.length, 1);
+    const loader = read(loaders[0].src).toString();
+    assert(loader.includes("s.integrity = 'sha384-7Qb+/jCrGYXWKvwvxwZVjsyWaHtTDbMaMpe+GXm9U++J0xkWh68Swh8bq7naDFXt'"));
+    assert(loader.includes("s.crossOrigin = 'anonymous'"));
+    assert(loader.includes("window['@walletconnect/ethereum-provider']?.EthereumProvider"));
+    for (const dep of ['ethers@','qrcodejs@','dompurify@','@tabler/']) {
       assert(doc.querySelector('[src*="' + dep + '"][integrity],[href*="' + dep + '"][integrity]'), dep);
     }
     const css = read('app.css').toString();
@@ -55,7 +67,7 @@ function checkAll() {
     for (const [,ref] of css.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi)) checkRef(ref);
   }
   assert.deepEqual(files(path.join(dir,'bundles')),bundles.sort());
-  assert.deepEqual(files(path.join(dir,'vendor')),['bridge-kit.js']);
+  assert.deepEqual(files(path.join(dir,'vendor')),['bridge-kit.js','walletconnect-2.17.0.js']);
   const win = {};
   vm.runInNewContext(read('shared/moduleLoader.js').toString(), {window:win});
   const loader = win.ModuleLoader;

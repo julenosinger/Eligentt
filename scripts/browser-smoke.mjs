@@ -83,6 +83,12 @@ try {
       });
       assert(loaded && scripts.length === before, 'Bundled modules must never reload');
     }
+    // Exercise the real on-demand wallet SDK without initiating a connection.
+    if (width === 1280) {
+      assert.equal(await page.evaluate(() => typeof window['@walletconnect/ethereum-provider']), 'undefined');
+      await page.addScriptTag({url:'/vendor/walletconnect-2.17.0.js'});
+      assert.equal(await page.evaluate(() => typeof window['@walletconnect/ethereum-provider']?.EthereumProvider?.init), 'function');
+    }
     const duplicates = scripts.filter((x,i) => scripts.indexOf(x)!==i);
     const stats = {width,initial,rpc,errors,missing,duplicates,consoleErrors:logs.length,logs:[...new Set(logs)],captures};
     console.log(JSON.stringify(stats));
