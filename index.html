@@ -45771,6 +45771,7 @@ async function trsConfirmAmount() {
 }
 
 async function _executeTreasuryDeposit(asset, rawAmount, amount,requestId) {
+  let attached;
   try {
     const tokenAddr = asset === 'usdc' ? '0x3600000000000000000000000000000000000000' :
                       asset === 'eurc' ? '0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1' :
@@ -45799,7 +45800,7 @@ async function _executeTreasuryDeposit(asset, rawAmount, amount,requestId) {
       VaultSecurity.requireUnlocked();
       const r=VaultStore.get().rebalHistory.find(x=>x.id===requestId);
       if(!r||r.asset!==asset||VaultStore.get().storageError)throw Error('Reconciliation required');
-      VaultStore.mutate(s=>TreasuryIntegrity.attachDeposit(s,TreasuryConfig,requestId,depositor,rawAmount));
+      VaultStore.mutate(s=>{attached=TreasuryIntegrity.attachDeposit(s,TreasuryConfig,requestId,depositor,rawAmount);});
     }
     let tx;
     if (asset === 'usdc') tx = await contract.depositUSDC(rawAmount);
@@ -45814,6 +45815,15 @@ async function _executeTreasuryDeposit(asset, rawAmount, amount,requestId) {
     showToast(`Deposited ${amount} ${asset.toUpperCase()} to Treasury`, 'success');
     vaultRefreshAll();
   } catch (e) {
+    if(attached){
+      if(!attached.txHash && e.code==='ACTION_REJECTED'){
+        VaultStore.mutate(()=>{attached.status='Awaiting confirmation';delete attached.from;delete attached.atomic;});
+        showToast('Deposit cancelled', 'info');
+      }else{
+        showToast('Deposit requires receipt reconciliation', 'info');
+      }
+      return;
+    }
     showToast('Deposit failed: ' + (e.shortMessage || e.message), 'error');
   }
 }
@@ -47471,6 +47481,10 @@ const TreasurySettlementExecutor = (() => {
           _saveQueue(); continue;
         }
 
+        if(intent._mintDeclined && !intent._mintStarted){
+          task.lastError='Mint cancelled — awaiting manual retry';
+          _saveQueue();continue;
+        }
         if(intent._mintStarted||intent._mintTxHash||intent.mintTxHash){
           task.lastError='Awaiting mint reconciliation';
           _saveQueue();continue;
@@ -50256,8 +50270,9 @@ function mcRefreshQueue() {
     const attHash = (i._attestationSig || '').slice(0, 12) + '…';
     const nonce = i._attestationSubmitted ? '✓' : 'Pending';
     const nonceColor = i._attestationSubmitted ? 'var(--green)' : 'var(--yellow)';
-    const status = 'Ready for Mint';
-    const statusColor = 'var(--green)';
+    const pending = i._mintStarted || i._mintTxHash || i.mintTxHash;
+    const status = pending ? 'Awaiting reconciliation' : i._mintDeclined ? 'Manual retry' : 'Ready for Mint';
+    const statusColor = pending || i._mintDeclined ? 'var(--yellow)' : 'var(--green)';
     const disabled = '';
     return '<tr style="border-bottom:1px solid rgba(255,255,255,.03)">' +
       '<td style="padding:8px;font-family:monospace;font-size:8.5px;color:var(--muted2)">' + id + '</td>' +
@@ -50280,7 +50295,9 @@ async function mcExecuteMint(intentId) {
   if (!intent._attestationMsg || !intent._attestationSig) { _mcLog('No attestation data for: ' + intentId); return; }
 
   // SECURITY: only owner or operator wallet can execute (verified on-chain)
-  const isOp = await checkOnChainOperator(walletAddress);
+  const account=walletAddress;
+  const isOp = await checkOnChainOperator(account);
+  if(account!==walletAddress)return;
   const isOwner = (walletAddress && TREASURY_OWNER_ADDRESS)
     ? walletAddress.toLowerCase() === TREASURY_OWNER_ADDRESS.toLowerCase() : false;
   if (!isOp && !isOwner) {
@@ -50296,6 +50313,7 @@ async function mcExecuteMint(intentId) {
 
   _mcLog('Preparing receiveMessage() for intent ' + intentId + '…');
 
+  let started=false;
   try {
     // Pre-check nonce
     const arcCfg = CCTP_CONFIG[ARC_MAINNET_ID];
@@ -50311,13 +50329,14 @@ async function mcExecuteMint(intentId) {
     }
 
     // Execute receiveMessage wrapped via Arc Memo contract
-    _mcLog('Transaction submitted — signing with operator wallet…');
+    _mcLog('Checking mint before signing…');
     const destMtAbi = ['function receiveMessage(bytes message, bytes attestation) returns (bool)'];
     const memoStr = (typeof ElligenteMemo !== 'undefined') ? ElligenteMemo.generate('REPAY', intentId, intent.asset ?? 'usdc', intent.amount ?? 0) : null;
-    const account=walletAddress;
+    await TreasuryIntegrity.requireVault(ARC_READ_PROVIDER,TREASURY_VAULT_ADDRESS);
     await verifyTreasurySigner(account);
     if(intent._mintTxHash||intent.mintTxHash)throw Error('Awaiting mint receipt');
     beginTreasurySubmission(intent,'_mintStarted');
+    started=true;
     let mintTx;
     let memoOnChain = false;
     if (memoStr && activeChainId === 5042) {
@@ -50347,7 +50366,7 @@ async function mcExecuteMint(intentId) {
     VaultStore.mutate(()=>{intent._mintTxHash=mintTx.hash;});
     const mintReceipt = await mintTx.wait();
     if (mintReceipt && mintReceipt.status === 1) {
-      _mcLog('MINT COMPLETED — TX: ' + mintTx.hash + ' block: ' + mintReceipt.blockNumber + (memoStr ? ' memo: ' + memoStr : '') + ' onChain: ' + memoOnChain);
+      _mcLog('MINT RECEIPT — TX: ' + mintTx.hash + ' block: ' + mintReceipt.blockNumber + (memoStr ? ' memo: ' + memoStr : '') + ' onChain: ' + memoOnChain);
       VaultStore.mutate(s => {
         const i = s.intents.find(x => x.id === intentId || x.intentId === intentId);
         if (i) { i._attestationSubmitted = true; i._mintTxHash = mintTx.hash; i.settlementTxHash = mintTx.hash; i.settlementError = null; i.lastAttempt = Date.now(); i.mintBlockNumber = mintReceipt.blockNumber; i.memo = memoStr ?? i.memo; i.memoOnChain = memoOnChain; }
@@ -50369,9 +50388,15 @@ async function mcExecuteMint(intentId) {
     }
   } catch(e) {
     const em = (e.shortMessage || e.message || String(e)).toLowerCase();
-    if (em.includes('duplicate') || em.includes('nonce') || em.includes('already')) {
+    if(started && e.code==='ACTION_REJECTED' && !intent._mintTxHash && !intent.mintTxHash){
+      VaultStore.mutate(()=>{delete intent._mintStarted;intent._mintDeclined=true;});
+      showToast('Mint cancelled. Retry manually in Mint Console.', 'info');
+    } else if (em.includes('duplicate') || em.includes('nonce') || em.includes('already')) {
       const check=await RepaymentContract.verifyAndSettle(intentId,{message:intent._attestationMsg});
       _mcLog(check.status);
+    } else if(intent._mintStarted || intent._mintTxHash || intent.mintTxHash){
+      _mcLog('Mint requires receipt reconciliation');
+      showToast('Awaiting mint reconciliation', 'info');
     } else {
       _mcLog('MINT FAILED: ' + (e.shortMessage || e.message || 'Unknown').slice(0, 200));
       showToast('Mint failed: ' + (e.shortMessage || e.message), 'error');
@@ -50399,7 +50424,7 @@ function mcToggleAutoMint() {
     _mcLog('Auto Mint ENABLED — scanning every 10s');
     _mcAutoTimer = setInterval(() => {
       const intents = RepaymentContract.getAll().filter(i =>
-        i._attestationMsg && i._attestationSig && !i._attestationSubmitted &&
+        i._attestationMsg && i._attestationSig && !i._attestationSubmitted && !i._mintDeclined && !i._mintStarted &&
         !['Settled','Failed'].includes(i.status)
       );
       if (intents.length === 0) return;

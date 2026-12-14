@@ -283,3 +283,75 @@ describe('Bridge offline counterparts to live-only scenarios',()=>{
     expect(calls).toEqual([[config.tokens.eurc,account,1234567n]]);
   });
 });
+
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
+describe('Mint Console, no broadcast',()=>{
+  const src=readFileSync('index.html','utf8');
+  function panel(code,send){
+    const intent={id:'a',_attestationMsg:hex('5',376),_attestationSig:'0x19'};
+    const state={intents:[intent]};
+    const signer={};
+    const owner=hex('8',20);
+    const notices=[];
+    const context={RepaymentContract:{getAll:()=>state.intents},walletAddress:owner,signer,
+      checkOnChainOperator:async()=>true,TREASURY_OWNER_ADDRESS:owner,activeChainId:5042,
+      ARC_MAINNET_ID:5042,ARC_READ_PROVIDER:{getNetwork:async()=>({chainId:5042}),getCode:async()=>code},
+      CCTP_CONFIG:{5042:{messageTransmitter:hex('6',20)}},TREASURY_VAULT_ADDRESS:config.vault,
+      TreasuryIntegrity:T,VaultStore:{get:()=>state,mutate:fn=>fn(state)},
+      ethers:{...eth,Contract:class{usedNonces(){return 0n;}receiveMessage(){return send();}}},
+      verifyTreasurySigner:async expected=>expect(expected).toBe(owner),verifiedAttestation:async()=>{},
+      _mcLog:()=>{},showToast:(msg,type)=>notices.push({msg,type}),mcRefreshQueue:()=>{},vaultRefreshUI:()=>{}};
+    const part=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)));
+    const execute=runInNewContext(part('function beginTreasurySubmission','async function recheckTreasuryPayout')+
+      part('async function mcExecuteMint','function mcToggleAutoMint')+'\nmcExecuteMint',context);
+    return {execute,intent,notices};
+  }
+  it('never requests mint for a Vault without deployed code',async()=>{
+    const send=vi.fn();
+    const {execute,intent}=panel('0x',send);
+    await execute('a');
+    expect(send).not.toHaveBeenCalled();
+    expect(intent._mintStarted).toBeUndefined();
+  });
+  it('permits a new manual attempt after explicit rejection and stops on uncertain submission',async()=>{
+    const send=vi.fn().mockRejectedValueOnce(Object.assign(Error('Rejected'),{code:'ACTION_REJECTED'}))
+      .mockRejectedValue(Error('connection reset'));
+    const {execute,intent,notices}=panel('0x6112',send);
+    await execute('a');
+    expect(intent._mintStarted).toBeUndefined();
+    expect(intent._mintDeclined).toBe(true);
+    await execute('a');
+    expect(intent._mintStarted).toBeGreaterThan(0);
+    expect(notices.at(-1).type).toBe('info');
+    await execute('a');
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Rebalance deposit after simulated approval',()=>{
+  for(const code of ['ACTION_REJECTED','NETWORK_ERROR']){
+    it('distinguishes refusal from uncertain transport '+code,async()=>{
+      const src=readFileSync('index.html','utf8');
+      const vault={...config,tokens:{...config.tokens,usdc:'0x3600000000000000000000000000000000000000'}};
+      const state=T.migrate({rebalConfig:{target:"10"},rebalHistory:[]},vault);
+      const entry=T.rebalance(state,vault,'usdc','Manual','arc','one',Date.now());
+      const depositUSDC=vi.fn().mockRejectedValue(Object.assign(Error('fixture'),{code}));
+      const execute=runInNewContext(src.slice(src.indexOf('async function _executeTreasuryDeposit('),
+        src.indexOf('async function _executeTreasuryWithdraw('))+'\n_executeTreasuryDeposit',{
+        VaultStore:{get:()=>state,mutate:fn=>fn(state)},TreasuryConfig:vault,TreasuryIntegrity:T,
+        walletAddress:hex('a',20),signer:{},TREASURY_VAULT_ADDRESS:vault.vault,
+        VaultSecurity:{checkRole:()=>{},requireUnlocked:()=>{}},showToast:()=>{},
+        ARC_READ_PROVIDER:{getCode:async()=>'0x6100',getNetwork:async()=>({chainId:5042})},
+        verifyTreasurySigner:async()=>{},getTreasuryVaultContract:()=>({depositUSDC}),
+        ethers:{Contract:class{approve(){return {wait:async()=>({status:1})};}}}
+      });
+      await execute('usdc',1000000n,'1','one');
+      expect(depositUSDC).toHaveBeenCalledWith(1000000n);
+      expect(entry.status).toBe(code==='ACTION_REJECTED'?'Awaiting confirmation':'Awaiting receipt');
+      expect(entry.atomic).toBe(code==='ACTION_REJECTED'?undefined:'1000000');
+      expect(entry.completedAt).toBeNull();
+    });
+  }
+});
