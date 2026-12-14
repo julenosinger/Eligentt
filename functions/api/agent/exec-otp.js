@@ -77,20 +77,7 @@ function extractSessionToken(req) {
   return m ? m[1].trim() : null;
 }
 
-async function resolveSession(KV, req) {
-  const token = extractSessionToken(req);
-  if (!token || token.length < 16) return null;
-  try {
-    const raw = await KV.get('session:' + token);
-    if (!raw) return null;
-    const sess = JSON.parse(raw);
-    if (!sess || !sess.userId) return null;
-    if (sess.expiresAt && Date.now() > sess.expiresAt) return null;
-    return sess; // { userId, email, circleWalletId, circleWalletAddress, ... }
-  } catch (_) { return null; }
-}
-
-// ── Email delivery (same as register.js) ────────────────────────────────────
+import {verifySession} from '../agent-signer/_session.mjs';
 
 async function deliverExecOTP(env, email, code, operation, amount, asset) {
   const apiKey = env && env.RESEND_API_KEY;
@@ -158,8 +145,9 @@ async function handleExecOTP(context, json, correlationId) {
   const { request, env } = context;
   const KV = env.AUTH_KV;
 
-  const sess = await resolveSession(KV, request);
-  if (!sess) return json({ error: 'Unauthorized', correlationId }, 401);
+  const auth = await verifySession(env,request);
+  if (!auth.ok) return json({ error:auth.reason,correlationId },auth.status);
+  const sess = {...auth,circleWalletId:auth.user.circleWalletId,circleWalletAddress:auth.user.circleWalletAddress};
 
   let body;
   try { body = await request.json(); } catch (_) {

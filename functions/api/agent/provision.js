@@ -1,3 +1,4 @@
+import { extractToken, verifySession, resolveUserWallet } from '../agent-signer/_session.mjs';
 /**
  * POST /api/agent/provision
  * ═══════════════════════════════════════════════════════════════════════
@@ -28,14 +29,6 @@ function json(data, status = 200) {
   });
 }
 
-function extractToken(request) {
-  const authHeader = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
-  if (authHeader && authHeader.length >= 32) return authHeader;
-  const cookie = request.headers.get('Cookie') || '';
-  const m = cookie.match(/elligente_sid=([^;]+)/);
-  return m ? m[1].trim() : '';
-}
-
 export async function onRequest({ request, env }) {
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS });
@@ -47,28 +40,9 @@ export async function onRequest({ request, env }) {
   const KV = env.AUTH_KV;
   if (!KV) return json({ ok: false, error: 'AUTH_KV not configured' }, 503);
 
-  const token = extractToken(request);
-  if (!token || token.length < 32) return json({ ok: false, error: 'Unauthorized' }, 401);
-
-  let session;
-  try {
-    const raw = await KV.get('session:' + token);
-    if (!raw) return json({ ok: false, error: 'Session expired or invalid' }, 401);
-    session = JSON.parse(raw);
-  } catch (_) {
-    return json({ ok: false, error: 'Session read error' }, 500);
-  }
-
-  if (!session || !session.email) return json({ ok: false, error: 'Unauthorized' }, 401);
-
-  let user;
-  try {
-    const raw = await KV.get('user:' + session.email);
-    if (!raw) return json({ ok: false, error: 'User not found' }, 404);
-    user = JSON.parse(raw);
-  } catch (_) {
-    return json({ ok: false, error: 'User read error' }, 500);
-  }
+  const session = await verifySession(env,request);
+  if (!session.ok) return json({ok:false,error:session.reason},session.status);
+  const {user,token} = session;
 
   // Idempotent: already has a Circle wallet
   if (user.circleWalletId && user.circleWalletAddress) {

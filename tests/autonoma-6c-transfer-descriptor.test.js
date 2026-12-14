@@ -193,7 +193,8 @@ describe('AUTONOMA-6C — /broadcast Circle-side 502 + idempotency', () => {
   it('authorize requires operation + executionId (Smart Wallet regression guard)', async () => {
     const env = makeEnv();
     const SESSION_TOKEN = 'abcdef'.repeat(6);
-    await env.AUTH_KV.put('session:' + SESSION_TOKEN, JSON.stringify({ userId: 'USR-1', email: 'a@b.c', walletAddress: WALLET_ADDRESS }));
+    await env.AUTH_KV.put('session:' + SESSION_TOKEN, JSON.stringify({ userId: 'USR-1', email: 'a@b.c', createdAt: Date.now(), walletAddress: WALLET_ADDRESS }));
+    await env.AUTH_KV.put('user:a@b.c', JSON.stringify({id:'USR-1',wallet:{address:WALLET_ADDRESS},circleWalletAddress:WALLET_ADDRESS,circleWalletId:WALLET_ID}));
     const headers = { 'Content-Type': 'application/json', Cookie: 'elligente_sid=' + SESSION_TOKEN };
     const req = new Request('https://example.com/api/agent-signer/authorize', { method: 'POST', headers, body: JSON.stringify({ chainId: 5042, request: { type: 'transfer', tokenAddress: USDC, to: RCPT, amount: '20000' } }) });
     const resp = await authorizePost({ request: req, env });

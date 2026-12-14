@@ -68,7 +68,8 @@ function makeEnv(over = {}) {
   };
 }
 async function seedSession(env) {
-  await env.AUTH_KV.put('session:' + SESSION_TOKEN, JSON.stringify({ userId: 'USR-1', email: 'a@b.c', walletAddress: WALLET_ADDRESS }));
+  await env.AUTH_KV.put('session:' + SESSION_TOKEN, JSON.stringify({ userId: 'USR-1', email: 'a@b.c', createdAt:Date.now(),walletAddress: WALLET_ADDRESS }));
+  await env.AUTH_KV.put('user:a@b.c',JSON.stringify({id:'USR-1',wallet:{address:WALLET_ADDRESS},circleWalletId:WALLET_ID,circleWalletAddress:WALLET_ADDRESS}));
 }
 function req(body) {
   return new Request('https://example.com/api/agent-signer/status', {

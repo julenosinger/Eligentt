@@ -35,7 +35,7 @@
   var TX_GAS_LIMIT = 120000;
   var MAX_FEE_GWEI = '20';
   var PRIORITY_FEE_GWEI = '1';
-  var GAS_MULTIPLIER = 1.5;
+  var GAS_MULTIPLIER = 15n; // tenths, existing 1.5x policy
   var GAS_MAX_GWEI = 80;
   var SUPPORTED_TYPES = ['payment', 'multisend', 'swap', 'bridge', 'crosschain'];
   var MANUAL_TYPES = ['link_payment'];
@@ -62,9 +62,10 @@
   var _lastStatus = { lastTickAt: null, lastSummary: null, blockedReason: null };
 
   /* ÔöÇÔöÇ Persistence ÔöÇÔöÇ */
+  function scopedKey(k) { return typeof window !== 'undefined' && window.AgentFinance ? window.AgentFinance.key(k) : k; }
   function _loadLedger(){
-    try { var r = localStorage.getItem(LEDGER_KEY); if (r) ledger = JSON.parse(r) || {}; } catch(e){ ledger = {}; }
-    try { var n = localStorage.getItem(NOTIF_KEY); if (n) notifications = JSON.parse(n) || []; } catch(e){ notifications = []; }
+    try { var r = localStorage.getItem(scopedKey(LEDGER_KEY)); if (r) ledger = JSON.parse(r) || {}; } catch(e){ ledger = {}; }
+    try { var n = localStorage.getItem(scopedKey(NOTIF_KEY)); if (n) notifications = JSON.parse(n) || []; } catch(e){ notifications = []; }
   }
 
   function _saveLedger(){
@@ -74,7 +75,7 @@
         keys.sort(function(a, b){ return (ledger[a].ts || 0) - (ledger[b].ts || 0); });
         for (var i = 0; i < keys.length - 300; i++) delete ledger[keys[i]];
       }
-      localStorage.setItem(LEDGER_KEY, JSON.stringify(ledger));
+      localStorage.setItem(scopedKey(LEDGER_KEY), JSON.stringify(ledger));
     } catch(e){}
   }
 
@@ -82,13 +83,13 @@
   // latest run state (e.g. a 'submitted' txHash written by another tab) instead
   // of acting on a stale in-memory copy and re-broadcasting.
   function _ledgerRefresh(){
-    try { var r = localStorage.getItem(LEDGER_KEY); if (r) ledger = JSON.parse(r) || {}; } catch(e){}
+    try { var r = localStorage.getItem(scopedKey(LEDGER_KEY)); if (r) ledger = JSON.parse(r) || {}; } catch(e){}
   }
 
   function _saveNotifs(){
     try {
       if (notifications.length > 100) notifications.length = 100;
-      localStorage.setItem(NOTIF_KEY, JSON.stringify(notifications));
+      localStorage.setItem(scopedKey(NOTIF_KEY), JSON.stringify(notifications));
     } catch(e){}
   }
 
@@ -97,13 +98,13 @@
     // so a missing/legacy configuration can never silently stop authorized
     // schedules from running. A read failure also defaults to enabled.
     try {
-      var v = localStorage.getItem(ENABLED_KEY);
+      var v = localStorage.getItem(scopedKey(ENABLED_KEY));
       return v !== 'off';
     } catch(e){ return true; }
   }
 
   function setAutoEnabled(on){
-    try { localStorage.setItem(ENABLED_KEY, on ? 'on' : 'off'); } catch(e){}
+    try { localStorage.setItem(scopedKey(ENABLED_KEY), on ? 'on' : 'off'); } catch(e){}
     return isAutoEnabled();
   }
 
@@ -163,9 +164,17 @@
   function _toRawAmount(amount, symbol){
     var symbolStr = String(symbol || 'USDC').toUpperCase();
     var dec = symbolStr === 'CIRBTC' ? 8 : 6;
-    var floatVal = parseFloat(amount);
-    if (isNaN(floatVal) || floatVal <= 0) return 0n;
-    return BigInt(Math.round(floatVal * Math.pow(10, dec)));
+    if (typeof window !== 'undefined' && window.AgentFinance) return window.AgentFinance.atomic(amount,dec);
+    const parts = String(amount).split('.');
+    if (!/^\d+(?:\.\d+)?$/.test(String(amount)) || (parts[1]||'').length > dec) return 0n;
+    return BigInt(parts[0]+(parts[1]||'').padEnd(dec,'0'));
+  }
+
+  function _addAmounts(a,b,token) {
+    const F = window.AgentFinance;
+    if (!F) return Number(a)+Number(b);
+    const digits = F.units[token];
+    return F.format(F.atomic(a,digits)+F.atomic(b,digits),digits);
   }
 
   /* ÔöÇÔöÇ Notifications ÔöÇÔöÇ */
@@ -191,7 +200,9 @@
   }
 
   /* ÔöÇÔöÇ Schedule helpers ÔöÇÔöÇ */
-  function _execKey(sched){ return sched.id + '|' + sched.nextRun; }
+  function _execKey(sched){
+    return sched.id + '|' + (sched.intentId && sched.freq === 'once' ? 'once' : sched.nextRun);
+  }
 
   function _nextRunAfter(freq, fromIso){
     var d = new Date(fromIso);
@@ -224,6 +235,9 @@
       amount: meta ? meta.amount : null,
       gasUsed: meta ? meta.gasUsed : null,
       rows: meta ? meta.rows : null,
+      occurrence: _execKey(sched),
+      confirmed: status === 'executed' && !!txHash,
+      destinationConfirmed: !!meta?.mintTxHash,
       mintTxHash: meta ? meta.mintTxHash : null,
       chainId: ARC_CHAIN_ID
     });
@@ -291,9 +305,30 @@
   async function _reconcileCrossChain(sched){
     var xc = sched.crossChain;
     if (!xc || xc.status !== 'pending' || !xc.srcTxHash) return;
-    if (typeof LiFiAdapter === 'undefined') return;
     var eng = _engine();
     if (!eng) return;
+    if (xc.tool === 'cctp' || ['bridge','crosschain'].includes(sched.type)) {
+      const cfg = window.ElligenteCCTP?.CCTP_CONFIG?.[xc.toChainId];
+      if (!cfg?.rpc || !xc.mintTxHash) return;
+      try {
+        const endpoint = typeof _resolveRpcUrl === 'function' ? _resolveRpcUrl(cfg.rpc) : cfg.rpc;
+        const provider = new window.ethers.JsonRpcProvider(endpoint);
+        if (Number((await provider.getNetwork()).chainId) !== xc.toChainId) return;
+        const receipt = await provider.getTransactionReceipt(xc.mintTxHash);
+        const fresh = eng.getById(sched.id);
+        if (!receipt || fresh?.crossChain?.status !== 'pending' || fresh.crossChain.srcTxHash !== xc.srcTxHash) return;
+        if (receipt.status !== 1) {
+          eng.update(sched.id,{status:'Paused',crossChain:{...xc,status:'destination_failed'}});
+          _notify(fresh,'failed','Source confirmed, reconcile the reverted mint before retrying','error');
+          return;
+        }
+        eng.update(sched.id,{crossChain:{...xc,status:'confirmed'}});
+        _advanceSchedule(fresh,'Destination receipt verified','executed',xc.srcTxHash,
+          {mintTxHash:xc.mintTxHash,token:fresh.token,amount:fresh.amount});
+      } catch (_) { /* Pending until the next read-only reconciliation. */ }
+      return;
+    }
+    if (typeof LiFiAdapter === 'undefined') return;
     var st = null;
     try {
       st = await LiFiAdapter.getStatus(xc.srcTxHash, { bridge: true, fromChainId: xc.fromChainId || 5042, toChainId: xc.toChainId });
@@ -362,6 +397,8 @@
     var tokenInfo = _tokenInfo(token);
     if (!tokenInfo || !_isAddr(tokenInfo.address)) return { ok: false, reason: 'Unknown token ' + token };
 
+    if (typeof provider?.send === 'function' && window.AgentFinance &&
+        Number(await provider.send('eth_chainId',[])) !== ARC_CHAIN_ID) return {ok:false,reason:'Provider network mismatch'};
     var transfers = [];
     var total = 0;
     if (sched.type === 'payment' || sched.type === 'multisend') {
@@ -370,14 +407,18 @@
       if (!rcpts.length) return { ok: false, reason: 'No recipients defined' };
       for (var i = 0; i < rcpts.length; i++) {
         var to = rcpts[i].addr || rcpts[i].address;
-        var amt = parseFloat(rcpts[i].amount || sched.amount || 0);
+        var amt = rcpts[i].amount ?? sched.amount;
+        if (rcpts[i].token && rcpts[i].token !== token) return {ok:false,reason:'Recipient asset mismatch'};
+        try { if (window.AgentFinance) amt=window.AgentFinance.decimal(amt,tokenInfo.decimals); }
+        catch (_) { return {ok:false,reason:'Invalid recipient amount'}; }
         if (!_isAddr(to)) return { ok: false, reason: 'Invalid recipient #' + (i + 1) + ': ' + to };
         if (!(amt > 0)) return { ok: false, reason: 'Invalid amount for recipient #' + (i + 1) };
         transfers.push({ to: to, amount: amt });
-        total += amt;
+        total = _addAmounts(total,amt,token);
       }
     } else {
-      total = parseFloat(sched.amount || 0);
+      try { total = window.AgentFinance ? window.AgentFinance.decimal(sched.amount,tokenInfo.decimals) : sched.amount; }
+      catch (_) { return {ok:false,reason:'Invalid schedule amount'}; }
       if (!(total > 0)) return { ok: false, reason: 'Invalid schedule amount' };
       if (sched.type === 'bridge' || sched.type === 'crosschain') {
         if ((sched.fromNetwork || 'Arc_Mainnet') !== 'Arc_Mainnet') {
@@ -424,7 +465,7 @@
         var erc20 = new E.Contract(tokenInfo.address, ['function balanceOf(address) view returns (uint256)'], provider);
         var bal = await erc20.balanceOf(agentAddr);
         var balFloat = parseFloat(E.formatUnits(bal, tokenInfo.decimals));
-        if (balFloat < total) {
+        if (bal < _toRawAmount(total,token)) {
           return { ok: false, reason: 'Circle AI Smart Wallet balance ' + balFloat.toFixed(4) + ' ' + token + ' < required ' + total + ' ÔÇö fund the Circle AI Smart Wallet' };
         }
       } catch(e){ return { ok: false, reason: 'Balance check failed: ' + (e.message || 'read error').substring(0, 80) }; }
@@ -435,10 +476,12 @@
     try {
       var native = await provider.getBalance(agentAddr);
       var gasBudget = maxFeeWei * BigInt(TX_GAS_LIMIT) * BigInt(txCount);
-      if (native < gasBudget) {
+      const reserve = sched.intentId && window.AIWallet ? window.AgentFinance.atomic(AIWallet._getGasCfg().minReserve,18) : 0n;
+      const draw = token === 'USDC' ? _toRawAmount(total,token)*10n**12n : 0n;
+      if (native < gasBudget + reserve + draw) {
         return { ok: false, reason: 'Circle AI Smart Wallet has insufficient native gas balance' };
       }
-    } catch(e){}
+    } catch(e){ return {ok:false,reason:"Native balance unavailable"}; }
 
     var pre = wm.validatePreExecution(underlyingOp, E.toBeHex(maxFeeWei), E.toBeHex(TX_GAS_LIMIT), agentAddr);
     if (!pre || !pre.ok) return { ok: false, reason: (pre && pre.reason) || 'Pre-execution validation failed' };
@@ -502,9 +545,8 @@
       maxFee = fallbackMaxFee;
       maxPriorityFee = fallbackPriority;
     } else {
-      var maxFeeGweiFloat = parseFloat(E.formatUnits(maxFee, 'gwei'));
-      var scaledGwei = Math.round(maxFeeGweiFloat * GAS_MULTIPLIER);
-      var cappedGwei = Math.min(scaledGwei, GAS_MAX_GWEI);
+      const rounded = (BigInt(maxFee)*GAS_MULTIPLIER + 5000000000n)/10000000000n;
+      const cappedGwei = rounded > BigInt(GAS_MAX_GWEI) ? BigInt(GAS_MAX_GWEI) : rounded;
       maxFee = E.parseUnits(String(cappedGwei), 'gwei');
       if (!maxPriorityFee || maxPriorityFee === 0n) maxPriorityFee = fallbackPriority;
     }
@@ -543,6 +585,7 @@
         This is the SINGLE execution authority broadcast primitive for Autonoma —
         the only place that calls eth_sendRawTransaction. ── */
   async function _signAndSend(signer, provider, rawTx, opts){
+    if (opts?.scope && opts.scope !== window.AgentFinance?.scope()) throw Error('Wallet changed');
     // [AUTONOMA-6B/6C] Secure signer provider. Browser mode is unchanged (the
     // single broadcast primitive below). Circle mode delegates sign+broadcast
     // to the server (FAIL-CLOSED — SecureSignerProvider throws, never falls
@@ -797,6 +840,7 @@
 
   /* ÔöÇÔöÇ Execute a single due schedule ÔöÇÔöÇ */
   async function _executeSchedule(sched){
+    if (sched.scope && sched.scope !== window.AgentFinance?.scope()) return {ok:false,reason:'Wallet changed'};
     var key = _execKey(sched);
     if (_inFlight[key]) return { status: 'in_flight' };
     _ledgerRefresh();
@@ -1024,6 +1068,7 @@
           // the schedule occurrence key — server-side idempotency prevents duplicate
           // payments if the same occurrence is retried.
           txHash = await _signAndSend(signer, provider, prep.rawTx, {
+            scope: sched.scope,
             operation: 'payment',
             executionId: key,
             amount: String(v.transfers[i].amount),
@@ -1087,7 +1132,7 @@
         }
 
         confirmed++;
-        spent += v.transfers[i].amount;
+        spent = _addAmounts(spent,v.transfers[i].amount,v.token);
         try { gasUsed += Number(rec.receipt.gasUsed || 0); } catch(e){}
         if (eng0 && typeof eng0.renewExecutionClaim === 'function') eng0.renewExecutionClaim(key, 'agent_schedule_executor');
       }
@@ -1096,10 +1141,10 @@
       ledger[key] = { status: 'executed', ts: Date.now(), attempts: attempts, txHash: lastHash, amount: spent, asset: v.token };
       _saveLedger();
       if (eng0 && typeof eng0.updateExecutionClaim === 'function') eng0.updateExecutionClaim(key, 'agent_schedule_executor', { status: 'confirmed', txHash: lastHash || null });
-      _advanceSchedule(sched, 'Executed by Circle AI Smart Wallet ÔÇö ' + spent.toFixed(2) + ' ' + v.token + ' to ' + confirmed + ' recipient(s)', 'executed', lastHash, { sender: agentAddr, recipient: v.transfers.length === 1 ? v.transfers[0].to : (v.transfers.length + ' recipients'), token: v.token, amount: spent, gasUsed: gasUsed });
+      _advanceSchedule(sched, 'Executed by Circle AI Smart Wallet ÔÇö ' + String(spent) + ' ' + v.token + ' to ' + confirmed + ' recipient(s)', 'executed', lastHash, { sender: agentAddr, recipient: v.transfers.length === 1 ? v.transfers[0].to : (v.transfers.length + ' recipients'), token: v.token, amount: spent, gasUsed: gasUsed });
       _recordOutcome(sched, v.auth, spent, v.token, 'success', lastHash, duration, gasUsed, null, { sender: agentAddr, recipient: v.transfers.length === 1 ? v.transfers[0].to : (v.transfers.length + ' recipients'), token: v.token, amount: spent, gasUsed: gasUsed });
       try { if (task) ExecutionQueue.updateStatus(task.id, 'completed', { txHash: lastHash, result: 'success', progress: 100 }); } catch(e){}
-      _notify(sched, 'executed', 'Schedule "' + sched.name + '" executed by Circle AI Smart Wallet ÔÇö ' + spent.toFixed(2) + ' ' + v.token + ' (tx ' + lastHash.slice(0, 10) + '...)', 'success');
+      _notify(sched, 'executed', 'Schedule "' + sched.name + '" executed by Circle AI Smart Wallet ÔÇö ' + String(spent) + ' ' + v.token + ' (tx ' + lastHash.slice(0, 10) + '...)', 'success');
       return { status: 'executed', txHash: lastHash };
     } catch(fatal) {
       var fReason = (fatal && (fatal.shortMessage || fatal.message)) ? String(fatal.shortMessage || fatal.message).substring(0, 140) : 'Unknown executor error';
@@ -1162,7 +1207,7 @@
     for (var i = 0; i < transfers.length; i++) {
       if (rows[i] && rows[i].status === 'completed') {
         confirmed++;
-        spent += transfers[i].amount;
+        spent = _addAmounts(spent,transfers[i].amount,v.token);
         lastHash = rows[i].txHash || lastHash;
         continue; // already confirmed — do not re-send
       }
@@ -1218,6 +1263,7 @@
           // [AUTONOMA-6C] Pass the structured Circle descriptor (per-row executionId
           // for server-side idempotency so a row is never paid twice).
           rowTxHash = await _signAndSend(signer, provider, prep.rawTx, {
+            scope: sched.scope,
             operation: 'payment',
             executionId: key + '_row' + i,
             amount: String(transfers[i].amount),
@@ -1289,7 +1335,7 @@
       }
 
       confirmed++;
-      spent += transfers[i].amount;
+      spent = _addAmounts(spent,transfers[i].amount,v.token);
       rows[i] = { rowIndex: i, status: 'completed', to: transfers[i].to, amount: transfers[i].amount, txHash: rowTxHash };
       try { gasUsed += Number(rec.receipt.gasUsed || 0); } catch(e){}
       if (engM && typeof engM.renewExecutionClaim === 'function') engM.renewExecutionClaim(key, 'agent_schedule_executor');
@@ -1306,7 +1352,7 @@
     _saveLedger();
     var engM2 = _engine();
     if (engM2 && typeof engM2.updateExecutionClaim === 'function') engM2.updateExecutionClaim(key, 'agent_schedule_executor', { status: 'confirmed', txHash: lastHash || null });
-    _advanceSchedule(sched, 'Executed by Circle AI Smart Wallet — MultiSend ' + transfers.length + '/' + transfers.length + ' recipients (' + spent.toFixed(2) + ' ' + v.token + ')', 'executed', lastHash, { sender: agentAddr, recipient: transfers.length + ' recipients', token: v.token, amount: spent, gasUsed: gasUsed, rows: rows });
+    _advanceSchedule(sched, 'Executed by Circle AI Smart Wallet — MultiSend ' + transfers.length + '/' + transfers.length + ' recipients (' + String(spent) + ' ' + v.token + ')', 'executed', lastHash, { sender: agentAddr, recipient: transfers.length + ' recipients', token: v.token, amount: spent, gasUsed: gasUsed, rows: rows });
     _recordOutcome(sched, v.auth, spent, v.token, 'success', lastHash, duration, gasUsed, null, { sender: agentAddr, recipient: transfers.length + ' recipients', token: v.token, amount: spent, gasUsed: gasUsed, rows: rows });
     try { if (task) ExecutionQueue.updateStatus(task.id, 'completed', { txHash: lastHash, result: 'success', progress: 100 }); } catch(e){}
     _notify(sched, 'executed', 'Schedule "' + sched.name + '" MultiSend completed — ' + transfers.length + '/' + transfers.length + ' recipients processed', 'success');
@@ -1322,11 +1368,11 @@
       // Scheduled swap (same-chain + cross-chain) via LI.FI, re-quoted fresh at
       // execution time and executed through the Circle AI Smart Wallet.
       fn = window._agentExecuteScheduledSwap;
-      args = [sched, 'sched_' + sched.id + '_' + Date.now()];
+      args = [sched, key];
     } else if (sched.type === 'swap' && typeof window !== 'undefined' && typeof window._agentExecuteSwap === 'function') {
       // Legacy same-chain swap (pre-LI.FI-schedule) — keep as fallback.
       fn = window._agentExecuteSwap;
-      args = [v.total, v.token, sched.swapToToken || (v.token === 'USDC' ? 'EURC' : 'USDC'), 'sched_' + sched.id + '_' + Date.now()];
+      args = [v.total, v.token, sched.swapToToken || (v.token === 'USDC' ? 'EURC' : 'USDC'), key, key];
     } else if ((sched.type === 'bridge' || sched.type === 'crosschain') && typeof window !== 'undefined' && typeof window._agentExecuteBridge === 'function') {
       var destNet = sched.toNetwork || 'Base';
       var domain = CCTP_FALLBACK_DOMAINS[destNet];
@@ -1347,7 +1393,8 @@
       if (sched.type === 'crosschain') {
         crossRecipient = (sched.recipients && sched.recipients.length && sched.recipients[0].addr) || sched.address || null;
       }
-      args = [v.total, domain, destNet.replace('_', ' '), 'sched_' + sched.id + '_' + Date.now(), ARC_CHAIN_ID, crossRecipient];
+      args = [v.total, domain, destNet.replace('_', ' '), key, ARC_CHAIN_ID, crossRecipient];
+      args.push(key);
     }
 
     if (!fn) {
@@ -1371,7 +1418,11 @@
     try { _prevDeleg = window.__autonomaScheduledDelegation; } catch(_e) {}
     try { window.__autonomaScheduledDelegation = { schedId: sched.id, key: key, ts: Date.now() }; } catch(_e) {}
     try {
+      if (sched.scope && sched.scope !== window.AgentFinance?.scope()) return {status:'interrupted'};
+      if ((sched.type === 'bridge' || sched.type === 'crosschain') && v.token !== 'USDC')
+        return {status:'blocked',reason:'This CCTP request is for USDC. Select a route supporting '+v.token};
       delResult = await fn.apply(null, args);
+      if (sched.scope && sched.scope !== window.AgentFinance?.scope()) return {status:'reconciliation_pending'};
     } catch(delErr) {
       var delFailReason = (delErr.shortMessage || delErr.message || '').substring(0, 140);
       ledger[key] = { status: 'failed', reason: 'Delegated ' + sched.type + ' execution failed: ' + delFailReason, ts: Date.now(), attempts: attempts };
@@ -1399,13 +1450,14 @@
     // Persist the cross-chain context (so reconciliation can finalize via LI.FI
     // status) and DO NOT mark completed / advance nextRun — a cross-chain swap is
     // only complete once the destination confirms.
-    if (delResult.crossChainPending === true) {
+    if (delResult.crossChainPending === true ||
+        ((sched.type === 'bridge' || sched.type === 'crosschain') && sched.intentId && !delResult.destinationConfirmed)) {
       var xcToChainId = delResult.toChainId || null;
       ledger[key] = { status: 'awaiting_crosschain', ts: Date.now(), attempts: attempts, amount: v.total, asset: v.token, txHash: delResult.txHash, toChainId: xcToChainId, fromChainId: 5042 };
       _saveLedger();
       var _engXc = _engine();
       if (_engXc) {
-        try { _engXc.update(sched.id, { crossChain: { status: 'pending', srcTxHash: delResult.txHash, fromChainId: 5042, toChainId: xcToChainId, tool: delResult.tool || null, ts: Date.now() } }); } catch(_e){}
+        try { _engXc.update(sched.id, { crossChain: { status: 'pending', mintTxHash:delResult.mintTxHash, srcTxHash: delResult.txHash, fromChainId: 5042, toChainId: xcToChainId, tool: delResult.tool || null, ts: Date.now() } }); } catch(_e){}
       }
       _notify(sched, 'pending_crosschain', 'Schedule "' + sched.name + '" — source swap confirmed; awaiting cross-chain confirmation on the destination chain', 'info');
       return { status: 'awaiting_crosschain', txHash: delResult.txHash };
@@ -1578,4 +1630,10 @@
 
   if (typeof window !== 'undefined') window.AgentScheduleExecutor = API;
   else if (typeof globalThis !== 'undefined') globalThis.AgentScheduleExecutor = API;
+  if (typeof window !== 'undefined' && window.AgentFinance && window.AgentScheduleExecutor) {
+    window.AgentFinance.bind(window.AgentScheduleExecutor,function () {
+      ledger={}; notifications=[];
+      _loadLedger();
+    });
+  }
 })();

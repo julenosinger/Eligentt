@@ -17,15 +17,22 @@
   var scheduledPermits = [];
   var schedulerInterval = null;
 
+  function permitAtoms(value) {
+    return window.AgentFinance ? window.AgentFinance.atomic(value || 0,18) : Number(value || 0);
+  }
+  function covers(p,n) {
+    return permitAtoms(p.maxAmount) >= permitAtoms(p.usedAmount) + permitAtoms(n);
+  }
+  function scopedKey(k) { return typeof window !== 'undefined' && window.AgentFinance ? window.AgentFinance.key(k) : k; }
   function load(){
-    try { var raw = localStorage.getItem(STORAGE_KEY); if(raw) permits = JSON.parse(raw); } catch(e){ permits = []; }
-    try { var raw2 = localStorage.getItem(AUDIT_KEY); if(raw2) auditLog = JSON.parse(raw2); } catch(e){ auditLog = []; }
-    try { var raw3 = localStorage.getItem(SCHEDULED_KEY); if(raw3) scheduledPermits = JSON.parse(raw3); } catch(e){ scheduledPermits = []; }
+    try { var raw = localStorage.getItem(scopedKey(STORAGE_KEY)); if(raw) permits = JSON.parse(raw); } catch(e){ permits = []; }
+    try { var raw2 = localStorage.getItem(scopedKey(AUDIT_KEY)); if(raw2) auditLog = JSON.parse(raw2); } catch(e){ auditLog = []; }
+    try { var raw3 = localStorage.getItem(scopedKey(SCHEDULED_KEY)); if(raw3) scheduledPermits = JSON.parse(raw3); } catch(e){ scheduledPermits = []; }
     invalidateExpired();
     // Migrate legacy v1 plaintext key to encrypted v2
     try {
       var v1key = localStorage.getItem('elligentt_session_wallet_v1');
-      if (v1key && v1key.indexOf('ENC:') !== 0 && v1key.indexOf('0x') === 0) {
+      if (!window.AgentFinance && v1key && v1key.indexOf('ENC:') !== 0 && v1key.indexOf('0x') === 0) {
         var dk = _permitGetDeviceKey();
         var enc2 = _permitEncrypt(v1key, dk);
         localStorage.setItem('elligentt_session_wallet_v2', 'ENC:' + enc2);
@@ -55,10 +62,10 @@
   }
 
   function save(){
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(permits)); } catch(e){}
-    try { localStorage.setItem(AUDIT_KEY, JSON.stringify(auditLog).substring(0, 50000)); } catch(e){}
+    try { localStorage.setItem(scopedKey(STORAGE_KEY), JSON.stringify(permits)); } catch(e){}
+    try { localStorage.setItem(scopedKey(AUDIT_KEY), JSON.stringify(auditLog)); } catch(e){}
   }
-  function saveScheduled(){ try { localStorage.setItem(SCHEDULED_KEY, JSON.stringify(scheduledPermits)); } catch(e){} }
+  function saveScheduled(){ try { localStorage.setItem(scopedKey(SCHEDULED_KEY), JSON.stringify(scheduledPermits)); } catch(e){} }
 
   function invalidateExpired(){
     var now = Date.now();
@@ -72,7 +79,7 @@
     if(sessionWallet) return sessionWallet;
     try {
       if(typeof ethers !== 'undefined'){
-        var swKey = 'elligentt_session_wallet_v2';
+        var swKey = scopedKey('elligentt_session_wallet_v2');
         var existing = localStorage.getItem(swKey);
         if(existing && existing.indexOf('ENC:') === 0){
           try {
@@ -191,8 +198,8 @@
       if(!condCheck.valid) return {covered:false,permit:p,remaining:0,needsEscalation:false,shortfall:0,conditionsFailed:condCheck.failed};
       if(p.maxUses&&p.useCount>=p.maxUses) return {covered:false,permit:p,remaining:0,needsEscalation:false,shortfall:0,maxUsesReached:true};
       var remaining=p.maxAmount-p.usedAmount;
-      if(remaining<=0) continue;
-      if(remaining>=required) return {covered:true,permit:p,remaining:remaining,needsEscalation:false,shortfall:0};
+      if(permitAtoms(p.usedAmount)>=permitAtoms(p.maxAmount)) continue;
+      if(covers(p,required)) return {covered:true,permit:p,remaining:remaining,needsEscalation:false,shortfall:0};
       else return {covered:false,permit:p,remaining:remaining,needsEscalation:true,shortfall:required-remaining};
     }
     return {covered:false,permit:null,remaining:0,needsEscalation:false,shortfall:required};
@@ -206,8 +213,8 @@
       if(p.asset!==asset) continue; if(p.network!=='*'&&p.network!==network) continue;
       if(p.allowedOps.length>0&&p.allowedOps.indexOf(operation)===-1) continue;
       if(p.contract&&contract&&p.contract!==contract&&p.contract!=='*') continue;
-      var remaining=p.maxAmount-p.usedAmount; if(remaining<=0) continue;
-      if(remaining>=required) return {covered:true,permit:p,remaining:remaining,needsEscalation:false,shortfall:0};
+      var remaining=p.maxAmount-p.usedAmount; if(permitAtoms(p.usedAmount)>=permitAtoms(p.maxAmount)) continue;
+      if(covers(p,required)) return {covered:true,permit:p,remaining:remaining,needsEscalation:false,shortfall:0};
       else return {covered:false,permit:p,remaining:remaining,needsEscalation:true,shortfall:required-remaining};
     }
     return {covered:false,permit:null,remaining:0,needsEscalation:false,shortfall:required};
@@ -217,7 +224,9 @@
   function recordUsage(permitId, amount, operation, result){
     var p=permits.find(function(x){return x.id===permitId;});
     if(p&&p.status==='active'){
-      p.usedAmount=Math.min(p.maxAmount,(p.usedAmount||0)+amount); p.lastUsed=Date.now();
+      p.usedAmount=window.AgentFinance ?
+        window.AgentFinance.format(covers(p,amount)?permitAtoms(p.usedAmount)+permitAtoms(amount):permitAtoms(p.maxAmount),18) :
+        Math.min(p.maxAmount,(p.usedAmount||0)+Number(amount)); p.lastUsed=Date.now();
       p.useCount=(p.useCount||0)+1;
       if(p.usedAmount>=p.maxAmount) p.status='depleted';
       if(p.maxUses&&p.useCount>=p.maxUses) p.status='depleted';
@@ -337,4 +346,10 @@
   };
 
   load(); startScheduler();
+  if (typeof window !== 'undefined' && window.AgentFinance && window.PermitEngine) {
+    window.AgentFinance.bind(window.PermitEngine,function () {
+      permits=[]; auditLog=[]; scheduledPermits=[]; sessionWallet=null;
+      load();
+    });
+  }
 })();

@@ -539,7 +539,7 @@ async function createUserWallet(env, userId, userEmail) {
 /**
  * Resolve effective credentials for a user.
  * If the user has a per-user Circle wallet (user.circleWalletId), use it.
- * Otherwise fall back to the global CIRCLE_WALLET_ID/ADDRESS env secrets.
+ * No personal association means no delegated signer.
  * Returns { apiKey, entitySecret, walletId, walletAddress }.
  */
 function getUserCredentials(env, user) {
@@ -548,14 +548,16 @@ function getUserCredentials(env, user) {
     return {
       apiKey: base.apiKey,
       entitySecret: base.entitySecret,
+      isPerUser:true,
       walletId: user.circleWalletId,
       walletAddress: user.circleWalletAddress,
     };
   }
-  return base;
+  return null;
 }
 
 export {
+  deterministicUUID,
   W3S_BASE, CHAIN_RPC, getCredentials, isConfigured, corsHeaders, json, err,
   createContractExecution, fetchNonce, getTransaction, getReceipt, CANONICAL_CIRCLE_WALLET,
   mapStructuredRequest, isKnownContract, isAddress, SIGN_ALLOWLIST, KNOWN_CONTRACTS,

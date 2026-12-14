@@ -44,20 +44,42 @@
     wfstate: 'elligentt_aiw_wfstate_v1'
   };
 
+  const F = window.AgentFinance;
+  let owner = F?.scope() || '', epoch = 0;
+  const validations = new Map(), dispatches = new Set();
+  const keyOf = k => k + ':v2:' + owner;
+  const current = stamp => stamp === epoch && owner === (F?.scope() || '');
   function lsLoad(key, def) {
     try {
-      const raw = localStorage.getItem(key);
+      const raw = localStorage.getItem(keyOf(key));
       return raw === null ? def : JSON.parse(raw);
     } catch (_e) { return def; }
   }
   function lsSave(key, val) {
-    try { localStorage.setItem(key, JSON.stringify(val)); } catch (_e) { /* quota */ }
+    try {
+      if (!current(epoch)) return false;
+      localStorage.setItem(keyOf(key), JSON.stringify(val));
+      return true;
+    } catch (_e) { notify('Wallet storage unavailable', 'error'); return false; }
   }
 
   /* ── State ────────────────────────────────────────────────────────── */
-  let mode = lsLoad(K.mode, 'hybrid');                 // 'personal' | 'ai' | 'hybrid'
-  let emergencyStop = lsLoad(K.estop, false) === true;
-  const limits = Object.assign({
+  let monitorTimer = null;
+  let mode, emergencyStop, limits, settings, intents, history, usedNonces, nonceCounter, stopPausedIds, portfolioCache, balanceDedup, vault, gasCfg, gasLog, nativeCache, topupLastNotify, approvals, activeProfile, workflows, wfState, chatLog;
+  function loadOwner() {
+    // v1 globals remain recoverable, not implicitly granted to the next login.
+    for (const k of [K.history,K.intents,K.approvals,K.workflows,K.gaslog]) {
+      try {
+        if (localStorage.getItem(keyOf(k)) !== null) continue;
+        const old = JSON.parse(localStorage.getItem(k) || '[]');
+        const mine = Array.isArray(old) && old.filter(x => owner && x?.scope === owner);
+        if (mine?.length) lsSave(k,mine);
+      } catch (_) { notify('Check legacy wallet data', 'error'); }
+    }
+    mode = lsLoad(K.mode, 'hybrid');                 // 'personal' | 'ai' | 'hybrid'
+    try { emergencyStop = lsLoad(K.estop, localStorage.getItem(K.estop) === 'true') === true; }
+    catch (_) { emergencyStop = false; notify('Wallet storage unavailable', 'error'); }
+    limits = Object.assign({
     perOpUsd: 250,
     dailyUsd: 1000,
     monthlyUsd: 10000,
@@ -67,31 +89,30 @@
     hourStart: 0,
     hourEnd: 24
   }, lsLoad(K.limits, {}));
-  const settings = Object.assign({
+    settings = Object.assign({
     autoExecute: false,          // approved intents still need 1 click unless enabled
     maxRisk: 'MEDIUM',           // LOW | MEDIUM | HIGH
     deadlineMinutes: 15,
     requireAgentAuth: true,      // consult AgentAuthorization when available
     lastTab: 'mission'
   }, lsLoad(K.settings, {}));
-  let intents = lsLoad(K.intents, []);
-  let history = lsLoad(K.history, []);
-  const usedNonces = lsLoad(K.usedNonces, {});
-  let nonceCounter = lsLoad(K.nonce, 0);
-  let stopPausedIds = lsLoad(K.stopPaused, []);
-  let portfolioCache = { at: 0, rows: [] };
-  let monitorTimer = null;
-  let balanceDedup = {}; // short-lived RPC dedup: addr:token → {promise,at}
+    intents = lsLoad(K.intents, []);
+    history = lsLoad(K.history, []);
+    usedNonces = lsLoad(K.usedNonces, {});
+    nonceCounter = lsLoad(K.nonce, 0);
+    stopPausedIds = lsLoad(K.stopPaused, []);
+    portfolioCache = { at: 0, rows: [] };
+    balanceDedup = {}; // short-lived RPC dedup: addr:token → {promise,at}
 
   /* Vault allocations (internal ledger over REAL balances — never exceeds them) */
-  const vault = Object.assign({
+    vault = Object.assign({
     USDC: { locked: 0, automation: 0, treasury: 0 },
     EURC: { locked: 0, automation: 0, treasury: 0 },
     cirBTC: { locked: 0, automation: 0, treasury: 0 }
   }, lsLoad(K.vault, {}));
 
   /* Gas manager config — on Arc the gas token IS USDC (native) */
-  const gasCfg = Object.assign({
+    gasCfg = Object.assign({
     minReserve: 1,          // USDC kept untouchable for gas
     topupEnabled: false,
     topupThreshold: 0.5,    // trigger below this
@@ -99,15 +120,41 @@
     topupSource: 'personal',// personal | vault | reserve
     topupPolicy: 'manual'   // [M8 FIX] manual | notify (never automatic — always requires user action)
   }, lsLoad(K.gas, {}));
-  let gasLog = lsLoad(K.gaslog, []);          // [{at, hash, cost}] — real receipts only
-  let nativeCache = { at: 0, bal: null };
-  let topupLastNotify = 0;
-  const approvals = lsLoad(K.approvals, []);  // pending user approvals (never auto-applied)
-  let activeProfile = lsLoad(K.profile, 'custom');
-  const workflows = lsLoad(K.workflows, []);  // workflow DEFINITIONS only — execution always approval-gated
-  const wfState = Object.assign({ lastBalUSDC: null, lastPortfolioUsd: null, lastAuthCount: null, fired: {} }, lsLoad(K.wfstate, {}));
-  const chatLog = [];                          // assistant conversation (session only)
+    gasLog = lsLoad(K.gaslog, []);          // [{at, hash, cost}] — real receipts only
+    nativeCache = { at: 0, bal: null };
+    topupLastNotify = 0;
+    approvals = lsLoad(K.approvals, []);  // pending user approvals (never auto-applied)
+    activeProfile = lsLoad(K.profile, 'custom');
+    workflows = lsLoad(K.workflows, []);  // workflow DEFINITIONS only — execution always approval-gated
+    wfState = Object.assign({ lastBalUSDC: null, lastPortfolioUsd: null, lastAuthCount: null, fired: {} }, lsLoad(K.wfstate, {}));
+    chatLog = [];                          // assistant conversation (session only)
 
+
+    for (const it of intents) {
+      if (!['validating','approved','dispatching'].includes(it.status)) continue;
+      // A schedule already handed to the executor has its own occurrence clock.
+      const scheduled = existingSchedule(it);
+      if (scheduled) { it.status = 'executing'; it.schedId = scheduled.id; continue; }
+      if (!Number.isSafeInteger(it.deadline) || it.deadline <= Date.now() ||
+          it.deadline !== it.createdAt + (it.ttlMs || settings.deadlineMinutes * 60000)) {
+        it.status = 'expired';
+      } else if (it.status !== 'approved') {
+        it.status = 'interrupted'; // requires re-validation on retry
+      }
+    }
+  }
+  function syncOwner(reset) {
+    const next = F?.scope() || '';
+    if (!reset && owner === next) return;
+    owner = next;
+    epoch++;
+    validations.clear();
+    gasCache = {at:0,text:null,running:false};
+    Object.assign(wiz,{step:0,asset:'USDC',amount:0,locked:0,automation:0,treasury:0,approved:false,busy:false});
+    loadOwner();
+    if ($id('page-aiwallet')?.classList?.contains('active')) renderAll();
+  }
+  loadOwner();
   const NETWORKS = {
     Arc_Mainnet: { chainId: 5042, label: 'Arc Mainnet' },
     Ethereum: { chainId: 1, label: 'Ethereum' },
@@ -176,10 +223,20 @@
     try { if (typeof toast === 'function') { toast(msg, kind || 'info'); return; } } catch (_e) { /* ignore */ }
     try { console.log('[AIWallet] ' + msg); } catch (_e) { /* ignore */ }
   }
-  function saveIntents() { lsSave(K.intents, intents.slice(0, 100)); }
+  function saveIntents(changed) {
+    const saved = lsLoad(K.intents, []);
+    const byId = new Map(intents.map(it => [it.id,it]));
+    for (const prev of saved) {
+      const local = byId.get(prev.id);
+      if (!local) intents.push(prev);
+      else if (prev.id !== changed?.id && (prev.revision || 0) > (local.revision || 0)) Object.assign(local,prev);
+    }
+    if (changed) changed.revision = (changed.revision || 0) + 1;
+    return lsSave(K.intents, intents);
+  }
   function pushHistory(entry) {
-    history.unshift(Object.assign({ at: Date.now() }, entry));
-    history = history.slice(0, 200);
+    history = lsLoad(K.history,history);
+    history.unshift(Object.assign({ at: Date.now(), scope:owner }, entry));
     lsSave(K.history, history);
   }
   function spentUsdSince(ms) {
@@ -254,7 +311,17 @@
      permission → balance → risk → policy → schedule → nonce → deadline
      → chain. Every check runs; execution aborts if ANY check fails.
      ══════════════════════════════════════════════════════════════════ */
-  async function validateIntent(it) {
+  function usdAtoms(amount, token) {
+    return F.atomic(amount,18) * F.atomic(usdRate(token),18);
+  }
+  function spentExact(ms) {
+    return history.reduce((n,h) => {
+      if (h.at < Date.now()-ms || h.kind !== 'execution' || h.status !== 'executed') return n;
+      return n + (h.usdAtoms ? BigInt(h.usdAtoms) : F.atomic(h.amountUsd || 0,18)*10n**18n);
+    },0n);
+  }
+  async function validateIntent(it, force = false) {
+    const stamp = epoch;
     var totalStages = 13;
     var stage = 0;
     function nextStage(name, detail) {
@@ -316,13 +383,24 @@
 
     /* 6. Spending limits (per-op / daily / monthly) */
     nextStage('Spending Limits', 'Checking per-op, daily, and monthly limits');
-    var amountUsd = (Number(it.amount) || 0) * usdRate(it.token);
-    add('Per-Op Limit', amountUsd <= limits.perOpUsd, fmtUsd(amountUsd) + ' vs max ' + fmtUsd(limits.perOpUsd));
-    var daily = spentUsdSince(86400000);
-    add('Daily Limit', daily + amountUsd <= limits.dailyUsd, fmtUsd(daily + amountUsd) + ' vs ' + fmtUsd(limits.dailyUsd) + '/day');
-    var monthly = spentUsdSince(2592000000);
-    add('Monthly Limit', monthly + amountUsd <= limits.monthlyUsd, fmtUsd(monthly + amountUsd) + ' vs ' + fmtUsd(limits.monthlyUsd) + '/month');
-    doneStage('Spending Limits', daily + amountUsd <= limits.dailyUsd, '');
+    const digits = F.units[it.token];
+    let amount, price;
+    try {
+      amount = F.atomic(F.decimal(it.amount, digits),digits);
+      price = usdAtoms(it.amount,it.token);
+      if (it.recipients?.length) {
+        const rows = it.recipients.map(r=>F.normalize({...r,token:r.token || it.token}));
+        if (rows.some(r=>r.token !== it.token) || F.atomic(F.totals(rows)[it.token],digits) !== amount) throw Error('Recipient totals differ');
+      } else if (OP_TO_SCHED[it.op] === 'payment') F.normalize(it);
+    } catch (e) { add('Amount / recipient',false,e.message); return {valid:false,checks}; }
+    const limit = v => F.atomic(v,18) * 10n**18n;
+    const amountUsd = Number(F.format(price,36));
+    const withinOp = price <= limit(limits.perOpUsd);
+    add('Per-Op Limit', withinOp, fmtUsd(amountUsd) + ' vs max ' + fmtUsd(limits.perOpUsd));
+    const dayOk = spentExact(86400000) + price <= limit(limits.dailyUsd);
+    add('Daily Limit', dayOk, 'Daily limit ' + fmtUsd(limits.dailyUsd));
+    add('Monthly Limit', spentExact(2592000000) + price <= limit(limits.monthlyUsd), 'Monthly limit ' + fmtUsd(limits.monthlyUsd));
+    doneStage('Spending Limits', dayOk, '');
 
     /* 7. Permission engine */
     nextStage('Permission Engine', 'Checking agent authorization');
@@ -335,7 +413,7 @@
           doneStage('Permission Engine', false, 'No authorization');
         } else {
           var av = AgentAuthorization.validateExecution({
-            operation: authOp, amount: Number(it.amount) || 0, asset: it.token,
+            operation: authOp, amount: it.amount, asset: it.token,
             network: (net && net.label) || 'Arc Mainnet', contract: '', destination: it.to || ''
           });
           add('Permission Engine', !!(av && av.valid), (av && av.reason) || (av && av.valid ? 'Authorized' : 'Denied by authorization scope'));
@@ -352,7 +430,7 @@
     if (typeof RiskEngine !== 'undefined') {
       try {
         var risk = RiskEngine.analyze({
-          operation: OP_TO_AUTH[it.op] || it.op, amount: Number(it.amount) || 0, asset: it.token,
+          operation: OP_TO_AUTH[it.op] || it.op, amount: it.amount, asset: it.token,
           contract: '', destination: it.to || '', network: (net && net.label) || 'Arc Mainnet', purpose: it.name || ''
         });
         var order = { LOW: 0, MEDIUM: 1, HIGH: 2, CRITICAL: 3 };
@@ -362,7 +440,7 @@
         doneStage('Risk Engine', ok, '');
       } catch (e) { add('Risk Engine', false, 'Risk analysis error: ' + (e.message || e)); doneStage('Risk Engine', false, e.message); }
     } else {
-      var heurOk = amountUsd <= limits.perOpUsd;
+      var heurOk = withinOp;
       add('Risk Engine', heurOk, 'RiskEngine unavailable — heuristic amount check');
       doneStage('Risk Engine', heurOk, '');
     }
@@ -371,7 +449,7 @@
     nextStage('Policy Engine', 'Running policy checks');
     if (typeof PolicyEngine !== 'undefined') {
       try {
-        var pv = PolicyEngine.quickCheck(OP_TO_AUTH[it.op] || it.op, Number(it.amount) || 0, it.token, (net && net.label) || 'Arc Mainnet');
+        var pv = PolicyEngine.quickCheck(OP_TO_AUTH[it.op] || it.op, it.amount, it.token, (net && net.label) || 'Arc Mainnet');
         var failed = (pv && pv.failedRules) ? pv.failedRules.map(function (r) { return r.rule; }).join(', ') : '';
         add('Policy Engine', !!(pv && pv.valid), pv && pv.valid ? 'All policy rules passed' : 'Failed: ' + failed);
         doneStage('Policy Engine', !!(pv && pv.valid), '');
@@ -398,47 +476,33 @@
     if (OP_TO_SCHED[it.op] === 'payment' || OP_TO_SCHED[it.op] === 'multisend' || OP_TO_SCHED[it.op] === 'swap') {
       needBal = true;
     }
-    var balPromise = needBal ? tokenBalance(agentAddr(), it.token) : Promise.resolve(null);
-    var gasPromise = nativeBalance(agentAddr(), false);
-    var results = await Promise.allSettled([balPromise, gasPromise]);
-    onchainBal = results[0].status === 'fulfilled' ? results[0].value : null;
-    var gasBal = results[1].status === 'fulfilled' ? results[1].value : null;
-
+    const addr = agentAddr();
+    const [raw, gas] = await Promise.all([needBal ? readAtoms(addr,it.token,force) : null,readAtoms(addr,'native',force)]);
+    if (!current(stamp) || addr !== agentAddr()) {
+      add('Wallet',false,'Identity changed'); return {valid:false,checks};
+    }
+    const reserve = F.atomic(gasCfg.minReserve,18);
     if (needBal) {
-      var need = Number(it.amount) || 0;
-      if (onchainBal === null) add('Balance', false, 'Balance check failed (RPC timeout or unavailable) — failing closed');
-      else add('Balance', onchainBal >= need, 'Agent holds ' + onchainBal.toFixed(2) + ' ' + it.token + ' vs required ' + need);
+      const v = vault[it.token] || {};
+      const automated = (it.freq && it.freq !== 'once') || it.source === 'automation-center';
+      const reserved = F.atomic(v.locked || 0,digits) + F.atomic(v.treasury || 0,digits) +
+        (automated ? 0n : F.atomic(v.automation || 0,digits));
+      add('Balance',raw !== null && raw >= amount,raw === null ? 'RPC unavailable' : F.format(raw,digits)+' '+it.token);
+      // Both interfaces address the same USDC. Keep the reserve once, at native precision.
+      const nativeSpend = it.token === 'USDC' ? (amount + reserved) * 10n**12n : 0n;
+      add('Vault Allocation',raw !== null && raw >= amount + reserved && gas !== null && gas >= nativeSpend + reserve,
+        'Check operational allocation and gas reserve');
     } else {
-      add('Balance', true, 'Checked by bridge executor at execution time');
+      add('Balance',true,'Checked by bridge executor at execution time');
+      add('Vault Allocation',true,'Checked with bridge balance');
     }
-
-    /* 11b. Vault allocation */
-    nextStage('Vault Allocation', 'Checking vault buckets');
-    if (onchainBal !== null) {
-      var vC = vault[it.token] || { locked: 0, automation: 0, treasury: 0 };
-      var operational = Math.max(0, onchainBal - (vC.locked || 0) - (vC.automation || 0) - (vC.treasury || 0));
-      var bucket = (it.freq && it.freq !== 'once') || it.source === 'automation-center' ? 'automation' : 'operational';
-      var available = bucket === 'automation' ? (vC.automation || 0) + operational : operational;
-      var needAmt = Number(it.amount) || 0;
-      add('Vault Allocation', available >= needAmt, 'Bucket "' + bucket + '" has ' + available.toFixed(2) + ' ' + it.token + ' spendable (locked/treasury/gas reserve untouchable)');
-    } else {
-      add('Vault Allocation', OP_TO_SCHED[it.op] === 'bridge' || OP_TO_SCHED[it.op] === 'crosschain', 'Evaluated with balance at execution time');
-    }
-
-    /* 11c. Gas reserve */
-    nextStage('Gas Reserve', 'Checking gas balance');
-    if (gasBal === null) add('Gas Reserve', false, 'Gas balance check failed (RPC) — failing closed');
-    else {
-      var gasOk = gasBal >= gasCfg.minReserve;
-      add('Gas Reserve', gasOk, gasOk ? gasBal.toFixed(4) + ' USDC gas ≥ reserve ' + gasCfg.minReserve : 'Gas ' + gasBal.toFixed(4) + ' below reserve ' + gasCfg.minReserve + ' — use Auto Top-Up (Vault & Gas tab)');
-      if (!gasOk) checkAutoTopup();
-    }
-    doneStage('Balance & Gas', onchainBal !== null && gasBal !== null, '');
+    add('Gas Reserve',gas !== null && gas >= reserve,gas === null ? 'RPC unavailable' : F.format(gas,18)+' USDC vs '+gasCfg.minReserve);
+    doneStage('Balance & Gas', (!needBal || raw !== null) && gas !== null, '');
 
     /* 12. Nonce validation */
     nextStage('Nonce', 'Checking replay protection');
     var nonceFree = !usedNonces[String(it.nonce)];
-    add('Nonce', typeof it.nonce === 'number' && nonceFree, nonceFree ? 'Nonce #' + it.nonce + ' unused' : 'Nonce already consumed (replay blocked)');
+    add('Nonce', (Number.isSafeInteger(it.nonce) || (typeof it.nonce === 'string' && !!it.nonce)) && nonceFree, nonceFree ? 'Nonce #' + it.nonce + ' unused' : 'Nonce already consumed (replay blocked)');
     doneStage('Nonce', nonceFree, '');
 
     /* 13. Deadline validation */
@@ -450,65 +514,54 @@
     return { valid: checks.every(function (c) { return c.passed; }), checks: checks };
   }
 
-  async function tokenBalance(addr, token, retryCount) {
-    var maxRetries = retryCount !== undefined ? retryCount : 1;
-    try {
-      if (!addr || typeof ethers === 'undefined') return null;
-      var meta = arcTokens()[token];
-      if (!meta || !meta.address) return null;
-      var dedupKey = String(addr).toLowerCase() + ':' + token;
-      var cached = balanceDedup[dedupKey];
-      if (cached && (Date.now() - cached.at) < 15000 && cached.val !== null) return cached.val;
-      if (cached && cached._promise && (Date.now() - cached.at) < 30000) {
-        try { var existing = await cached._promise; if (existing !== null) return existing; } catch (_e) {}
-      }
-      var provider = getProvider();
-      if (!provider) return null;
-      var c = new ethers.Contract(meta.address, ERC20_ABI, provider);
-      var promise = c.balanceOf(addr);
-      if (typeof ExecutionWatchdog !== 'undefined' && ExecutionWatchdog.wrapRPC) {
-        promise = ExecutionWatchdog.wrapRPC(promise, 8000, 'balanceOf:' + token);
-      }
-      balanceDedup[dedupKey] = { _promise: promise, at: Date.now() };
-      var raw = await promise;
+  const providers = new WeakMap();
+  let providerIndex = 0;
+  function balanceKey(provider,addr,token) {
+    if (!providers.has(provider)) providers.set(provider,++providerIndex);
+    return [owner,F.chain(),providers.get(provider),addr.toLowerCase(),token,arcTokens()[token]?.address].join('|');
+  }
+  async function readAtoms(addr,token,force) {
+    const provider = getProvider(), stamp = epoch, net = F.chain();
+    if (!addr || !provider || !current(stamp)) return null;
+    const native = token === 'native', meta = arcTokens()[token];
+    if (!native && (!meta?.address || Number(meta.decimals) !== F.units[token])) return null;
+    const key = balanceKey(provider,addr,token);
+    let entry = balanceDedup[key];
+    if (entry?.pending && (!force || entry.force)) return entry.pending;
+    if (!force && entry?.raw !== undefined && Date.now()-entry.at < 15000) return entry.raw;
+    entry = balanceDedup[key] = {force};
+    const fetch = async () => {
+      const actual = Number(provider.send ? await provider.send('eth_chainId',[]) : (await provider.getNetwork()).chainId);
+      if (actual !== net || actual !== 5042) return null;
+      const raw = native ? await provider.getBalance(addr) : await new ethers.Contract(meta.address,ERC20_ABI,provider).balanceOf(addr);
+      if (typeof raw !== 'bigint' || raw < 0n || !current(stamp) || key !== balanceKey(provider,addr,token)) return null;
+      return raw;
+    };
+    let timer;
+    const timeout = new Promise(resolve=>{timer = setTimeout(()=>resolve(null),8000);});
+    entry.pending = Promise.race([fetch(),timeout]).catch(()=>null).then(raw=>{
+      clearTimeout(timer);
+      if (!current(stamp) || balanceDedup[key] !== entry) return null;
+      delete entry.pending;
       if (raw === null) {
-        if (cached && cached.val !== null) { delete balanceDedup[dedupKey]._promise; return cached.val; }
-        if (maxRetries > 0) { delete balanceDedup[dedupKey]._promise; return tokenBalance(addr, token, maxRetries - 1); }
-        delete balanceDedup[dedupKey]._promise;
+        delete balanceDedup[key];
+        if (native) nativeCache = {at:0,bal:null};
         return null;
       }
-      var val = Number(ethers.formatUnits(raw, meta.decimals || 6));
-      balanceDedup[dedupKey] = { val: val, at: Date.now() };
-      if (Object.keys(balanceDedup).length > 50) {
-        var cutoff = Date.now() - 30000;
-        var keys = Object.keys(balanceDedup);
-        for (var i = 0; i < keys.length; i++) {
-          if (balanceDedup[keys[i]].at < cutoff) delete balanceDedup[keys[i]];
-        }
-      }
-      return val;
-    } catch (_e) { return null; }
+      entry.raw = raw; entry.at = Date.now();
+      entry.val = Number(F.format(raw,native ? 18 : meta.decimals));
+      if (native) nativeCache = {at:entry.at,bal:entry.val,key};
+      return raw;
+    });
+    return entry.pending;
   }
-
-  /* ══════════════════════════════════════════════════════════════════
-     GAS ENGINE — real native balance (USDC is the gas token on Arc)
-     Consumption is derived exclusively from real tx receipts.
-     ══════════════════════════════════════════════════════════════════ */
-  async function nativeBalance(addr, force) {
-    if (!force && Date.now() - nativeCache.at < 30000 && nativeCache.bal !== null) return nativeCache.bal;
-    try {
-      if (!addr || typeof ethers === 'undefined') return null;
-      const provider = getProvider();
-      if (!provider) return null;
-      const raw = await provider.getBalance(addr);
-      // On Arc Mainnet (chainId 5042) the native gas token IS USDC — 6 decimals.
-      // On all other EVM chains, native gas is ETH — 18 decimals.
-      var chainId = 0;
-      try { if (typeof activeChainId !== 'undefined') chainId = Number(activeChainId); } catch (_e) {}
-      var nativeDecimals = chainId === 5042 ? 6 : 18;
-      nativeCache = { at: Date.now(), bal: Number(ethers.formatUnits(raw, nativeDecimals)) };
-      return nativeCache.bal;
-    } catch (_e) { return null; }
+  async function tokenBalance(addr,token) {
+    const raw = await readAtoms(addr,token,false);
+    return raw === null ? null : Number(F.format(raw,F.units[token]));
+  }
+  async function nativeBalance(addr,force) {
+    const raw = await readAtoms(addr,'native',force);
+    return raw === null ? null : Number(F.format(raw,18));
   }
 
   function logGas(hash, cost) {
@@ -546,11 +599,13 @@
   }
 
   async function gasStatus(force) {
-    const bal = await nativeBalance(agentAddr(), force);
+    const raw = await readAtoms(agentAddr(),'native',force);
+    const bal = raw === null ? null : Number(F.format(raw,18));
+    const reserve = F.atomic(gasCfg.minReserve,18);
     let status = 'unknown';
     if (bal !== null) {
-      if (bal < gasCfg.minReserve * 0.5) status = 'critical';
-      else if (bal < gasCfg.minReserve) status = 'warning';
+      if (raw * 2n < reserve) status = 'critical';
+      else if (raw < reserve) status = 'warning';
       else status = 'healthy';
     }
     const avg = avgGasPerTx();
@@ -576,10 +631,10 @@
   function agentRealBal(token) {
     // Try fresh on-chain via balanceDedup cache first
     var addr = agentAddr();
-    if (addr && balanceDedup[String(addr).toLowerCase() + ':' + token]) {
-      var dedup = balanceDedup[String(addr).toLowerCase() + ':' + token];
-      if (dedup.val !== undefined && (Date.now() - dedup.at) < 30000) return dedup.val;
-    }
+    const provider = getProvider();
+    const dedup = addr && provider && balanceDedup[balanceKey(provider,addr,token)];
+    if (dedup?.raw !== undefined && Date.now() - dedup.at < 15000) return dedup.val;
+    if (!addr || portfolioCache.scope !== owner || Date.now()-portfolioCache.at > 30000) return null;
     // Fallback to portfolio cache
     var row = portfolioCache.rows.find(function (r) { return r.tag === 'agent'; });
     if (!row) return null;
@@ -590,12 +645,14 @@
   function vaultView(token) {
     const v = vault[token] || { locked: 0, automation: 0, treasury: 0 };
     const real = agentRealBal(token);
-    const allocated = (v.locked || 0) + (v.automation || 0) + (v.treasury || 0);
+    const digits = F.units[token];
+    const buckets = ['locked','automation','treasury'].reduce((sum,k)=>sum+F.atomic(v[k] || 0,digits),0n);
+    const allocated = Number(F.format(buckets,digits));
     return {
       real: real,
-      locked: v.locked || 0,
-      automation: v.automation || 0,
-      treasury: v.treasury || 0,
+      locked: Number(v.locked || 0),
+      automation: Number(v.automation || 0),
+      treasury: Number(v.treasury || 0),
       operational: real === null ? null : Math.max(0, real - allocated),
       overAllocated: real !== null && allocated > real + 1e-9
     };
@@ -604,13 +661,19 @@
   async function setVaultAlloc() {
     if (emergencyStop) { notify('Emergency Stop active — vault allocations are frozen', 'error'); return; }
     const token = ($id('aiw-vault-token') || {}).value || 'USDC';
-    const num = function (id) { const v = parseFloat(($id(id) || {}).value); return isFinite(v) && v >= 0 ? v : 0; };
+    const digits = F.units[token];
+    const num = id=>{
+      try { return F.decimal($id(id)?.value || '0',digits,true); }
+      catch(e) {notify(e.message,'error');return null;}
+    };
     const locked = num('aiw-vault-locked');
     const automation = num('aiw-vault-automation');
     const treasury = num('aiw-vault-treasury');
-    const real = await tokenBalance(agentAddr(), token);
+    if ([locked,automation,treasury].includes(null)) return;
+    const raw = await readAtoms(agentAddr(),token,true);
+    const real = raw === null ? null : Number(F.format(raw,digits));
     if (real === null) { notify('Cannot verify on-chain balance (RPC) — allocation aborted', 'error'); return; }
-    if (locked + automation + treasury > real + 1e-9) {
+    if (F.atomic(locked,digits)+F.atomic(automation,digits)+F.atomic(treasury,digits)>raw) {
       notify('Allocation exceeds real balance (' + real.toFixed(2) + ' ' + token + ') — reduce amounts', 'error');
       return;
     }
@@ -626,7 +689,10 @@
      personal source requires the user's signature (manual approval).
      ══════════════════════════════════════════════════════════════════ */
   function saveGasCfg() {
-    const num = function (id, def) { const v = parseFloat(($id(id) || {}).value); return isFinite(v) && v >= 0 ? v : def; };
+    const num = (id,def) => {
+      try {return F.decimal($id(id)?.value,18,true);}
+      catch(e) {notify(e.message,'error'); return def;}
+    };
     gasCfg.minReserve = num('aiw-gas-minreserve', gasCfg.minReserve);
     gasCfg.topupThreshold = num('aiw-topup-threshold', gasCfg.topupThreshold);
     gasCfg.topupAmount = num('aiw-topup-amount', gasCfg.topupAmount);
@@ -674,11 +740,53 @@
      INTENT LIFECYCLE
      [C3 FIX] Nonce with timestamp + random for replay protection
      ══════════════════════════════════════════════════════════════════ */
+  function existingSchedule(it) {
+    if (typeof ScheduleEngine === 'undefined') return null;
+    const id = it.schedId || 'SCH-' + it.id;
+    return ScheduleEngine.getById?.(id) || ScheduleEngine.getAll?.().find(s=>s.id === id);
+  }
+  function findIntent(id) { return intents.find(x=>x.id === id); }
+  function persisted(id) { return lsLoad(K.intents,[]).find(x=>x.id === id); }
+  function expired(it) {
+    return !Number.isSafeInteger(it.deadline) || it.ttlMs <= 0 ||
+      it.deadline !== it.createdAt + it.ttlMs || Date.now() >= it.deadline;
+  }
+  function active(it,stamp) {
+    if (!current(stamp) || it !== findIntent(it.id) || !['validating','dispatching'].includes(it.status)) return false;
+    const saved = persisted(it.id);
+    if (!saved || saved.revision !== it.revision || saved.status !== it.status) {
+      if (saved) Object.assign(it,saved);
+      return false;
+    }
+    if (expired(it) || emergencyStop || lsLoad(K.estop,false)) {
+      it.status = expired(it) ? 'expired' : 'interrupted';
+      saveIntents(it); renderExecutions();
+      return false;
+    }
+    return true;
+  }
   function submitIntent(raw) {
+    syncOwner();
+    const stamp = epoch, created = Date.now(), ttlMs = settings.deadlineMinutes * 60000;
+    const sym = F.token(raw.token);
+    let exact;
+    try { exact = F.decimal(raw.amount,F.units[sym]); }
+    catch (e) { notify(e.message,'error'); return null; }
+    const callId = raw.idempotencyKey || raw.toolCallId;
+    const descriptor = JSON.stringify([raw.op || 'payment',exact,sym,raw.to,raw.recipients,raw.network,raw.toNetwork,raw.swapToToken,raw.freq,raw.startAt]);
+    if (callId) {
+      const previous = lsLoad(K.intents,[]).find(it=>it.callId === callId);
+      if (previous) {
+        if (previous.descriptor !== descriptor) { notify('Conflicting request ID','error'); return null; }
+        if (!findIntent(previous.id)) intents.unshift(previous);
+        return previous.id;
+      }
+    }
     if (emergencyStop) { notify('Emergency Stop active — intent rejected', 'error'); return null; }
-    // [C3 FIX] Nonce with timestamp-derived component for replay protection — survives localStorage clear
+    // Independent nonce, request identity and absolute deadline.
     nonceCounter += 1; lsSave(K.nonce, nonceCounter);
-    var tsNonce = Date.now() * 1000 + (nonceCounter % 1000); // timestamp-based with counter uniqueness
+    const nonce = crypto.randomUUID();
+    const uuid = callId && window.ethers?.id ? window.ethers.id(JSON.stringify([owner,callId])).slice(2) : crypto.randomUUID();
     var instDetect = String(raw.name || '').toLowerCase() + ' ' + String(raw.source || '');
     var isInstant = /execute now|pay now|immediat|instant|multisend now|crosschain now|batch payment now|payroll now|send now/i.test(instDetect);
     var batchOps = ['multisend', 'payroll', 'batchPayment', 'crosschainBatch'];
@@ -687,13 +795,13 @@
       execMode = isInstant ? 'instant' : 'scheduled';
     }
     var it = {
-      id: 'AIW-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7),
+      id: 'AIW-' + uuid, scope:owner, callId, descriptor, ttlMs,
       op: String(raw.op || 'payment'),
       name: plain(raw.name || ''),
-      amount: Number(raw.amount) || 0,
-      token: String(raw.token || 'USDC').toUpperCase(),
+      amount: exact,
+      token: sym,
       to: String(raw.to || ''),
-      recipients: Array.isArray(raw.recipients) ? raw.recipients : [],
+      recipients: Array.isArray(raw.recipients) ? raw.recipients.map(r=>({...r})) : [],
       network: String(raw.network || 'Arc_Mainnet'),
       toNetwork: String(raw.toNetwork || 'Base'),
       swapToToken: raw.swapToToken || undefined,
@@ -701,20 +809,21 @@
       startAt: raw.startAt || null,
       executionMode: execMode,
       source: String(raw.source || 'user'),
-      nonce: tsNonce,                                   // [C3] Timestamp-derived nonce
+      nonce,
       nonceCounter: nonceCounter,                        // [C3] Sequential counter for ordering
-      deadline: Date.now() + (settings.deadlineMinutes * 60000) + tsNonce,
+      deadline: created + ttlMs,
       status: 'validating',
       checks: [],
       schedId: null,
-      createdAt: Date.now()
+      createdAt: created
     };
     intents.unshift(it);
-    intents = intents.slice(0, 100);
-    saveIntents();
+    if (!saveIntents(it)) { intents.shift(); return null; }
     renderExecutions();
     pushHistory({ kind: 'intent', status: 'received', intentId: it.id, op: it.op, amount: it.amount, token: it.token, source: it.source });
-    validateIntent(it).then(function (res) {
+    const job = validateIntent(it).then(function (res) {
+      if (it.status !== 'validating' || !active(it,stamp)) return;
+      let auto = false;
       it.checks = res.checks;
       it.status = res.valid ? 'approved' : 'rejected';
       if (!res.valid) {
@@ -724,10 +833,11 @@
         pushHistory({ kind: 'validation', status: 'approved', intentId: it.id });
         var batchOps = ['multisend', 'payroll', 'batchPayment', 'crosschainBatch'];
         if (settings.autoExecute || (it.executionMode === 'instant' && batchOps.indexOf(it.op) !== -1)) {
-          executeIntent(it.id);
+          auto = true;
         }
       }
-      saveIntents(); renderExecutions(); renderHistory();
+      saveIntents(it); renderExecutions(); renderHistory();
+      if (auto) return executeIntent(it.id);
       // Emit status to Autonoma via shared bridge
       try {
         if (typeof FinancialContext !== 'undefined' && FinancialContext.emitStatus) {
@@ -745,35 +855,68 @@
           });
         }
       } catch (_e) {}
-    });
+    }).catch(e=>{
+      if (active(it,stamp)) { it.status='failed'; it.reason=e.message; saveIntents(it); renderExecutions(); }
+    }).finally(()=>{ if (current(stamp)) validations.delete(it.id); });
+    validations.set(it.id,job);
     return it.id;
   }
 
-  async function executeIntent(id) {
-    const it = intents.find(function (x) { return x.id === id; });
-    if (!it) return false;
-    if (it.status === 'executing' || it.status === 'executed') return false;
+  async function whenValidated(id) {
+    const stamp = epoch;
+    await validations.get(id);
+    return current(stamp) && findIntent(id) ? {...findIntent(id)} : null;
+  }
 
-    /* Full re-validation immediately before execution — abort on any failure */
-    const res = await validateIntent(it);
+  async function executeIntent(id) {
+    syncOwner();
+    const it = findIntent(id), stamp = epoch;
+    if (!it || it.scope !== owner || it.schedId || dispatches.has(id) ||
+        !['approved','interrupted','rejected','failed'].includes(it.status)) return false;
+    // Claim synchronously, then serialize across same-origin tabs. Persistence
+    // and the backend occurrence key survive interruption and device retries.
+    dispatches.add(id);
+    const run = () => dispatchIntent(it,stamp);
+    try {
+      return await (window.navigator?.locks ? navigator.locks.request('aiw:'+owner+':'+id,run) : run());
+    } catch (e) {
+      if (current(stamp) && it.status === 'dispatching') { it.status='interrupted'; it.reason=e.message; saveIntents(it); }
+      return false;
+    } finally { dispatches.delete(id); }
+  }
+
+  async function dispatchIntent(it,stamp) {
+    if (!current(stamp)) return false;
+    const saved = persisted(it.id);
+    if (!saved || saved.schedId || !['approved','failed','interrupted','rejected','dispatching','validating'].includes(saved.status)) return false;
+    const prior = existingSchedule(it);
+    if (prior) {
+      it.status = 'executing'; it.schedId = prior.id; saveIntents(it); return false;
+    }
+    if (saved.revision !== it.revision || !['approved','interrupted','rejected','failed'].includes(it.status)) return false;
+    if (expired(it)) { it.status='expired'; saveIntents(it); return false; }
+    it.status = 'dispatching';
+    if (!saveIntents(it)) return false;
+    const res = await validateIntent(it,true);
+    if (it.status !== 'dispatching' || !active(it,stamp)) return false;
     it.checks = res.checks;
     if (!res.valid) {
       it.status = 'rejected';
       it.reason = res.checks.filter(function (c) { return !c.passed; }).map(function (c) { return c.name + ': ' + c.reason; }).join(' | ');
-      saveIntents(); renderExecutions();
+      saveIntents(it); renderExecutions();
       notify('Execution aborted — validation failed (' + it.reason.split('|')[0].trim() + ')', 'error');
       pushHistory({ kind: 'execution', status: 'aborted', intentId: it.id, reason: it.reason });
       return false;
     }
 
-    /* Consume nonce (replay guard) */
-    usedNonces[String(it.nonce)] = Date.now();
-    lsSave(K.usedNonces, usedNonces);
+    usedNonces = lsLoad(K.usedNonces,{});
+    if (usedNonces[it.nonce] || existingSchedule(it)) return false;
 
     /* Hand off to the EXISTING Agent Wallet execution layer via ScheduleEngine */
     try {
       const schedType = OP_TO_SCHED[it.op] || 'payment';
       const sched = ScheduleEngine.create({
+        id:'SCH-'+it.id, intentId:it.id, scope:owner, agentAddress:agentAddr(),
         type: schedType,
         name: 'AIW · ' + (it.name || it.op) + ' · ' + it.id,
         token: it.token,
@@ -786,13 +929,15 @@
         recipients: it.recipients.length ? it.recipients : (it.to ? [{ addr: it.to, amount: it.amount }] : []),
         address: it.to || '',
         freq: it.freq === 'once' ? 'once' : it.freq,
-        nextRun: it.startAt ? new Date(it.startAt).toISOString() : new Date().toISOString(),
+        nextRun: new Date(it.startAt || it.createdAt).toISOString(),
         createdBy: 'aiwallet',
         status: 'Active'
       });
       it.schedId = sched.id;
       it.status = 'executing';
-      saveIntents(); renderExecutions();
+      usedNonces[it.nonce] = Date.now();
+      lsSave(K.usedNonces, usedNonces);
+      saveIntents(it); renderExecutions();
       pushHistory({ kind: 'execution', status: 'dispatched', intentId: it.id, schedId: sched.id, op: it.op, amount: it.amount, token: it.token, amountUsd: (Number(it.amount) || 0) * usdRate(it.token) });
       notify('Intent ' + it.id + ' dispatched to Circle AI Smart Wallet executor', 'success');
       /* Trigger the existing scheduler tick for immediate pickup */
@@ -805,9 +950,14 @@
       } catch (_e) {}
       return true;
     } catch (e) {
+      const recovered = existingSchedule(it);
+      if (recovered) {
+        it.schedId = recovered.id; it.status='executing'; saveIntents(it);
+        return true;
+      }
       it.status = 'failed';
       it.reason = 'Dispatch error: ' + (e.message || e);
-      saveIntents(); renderExecutions();
+      saveIntents(it); renderExecutions();
       pushHistory({ kind: 'execution', status: 'failed', intentId: it.id, reason: it.reason });
       notify('Dispatch failed: ' + (e.message || e), 'error');
       return false;
@@ -816,13 +966,18 @@
 
   function cancelIntent(id) {
     const it = intents.find(function (x) { return x.id === id; });
-    if (!it) return;
-    if (it.status === 'executing' && it.schedId && typeof ScheduleEngine !== 'undefined') {
-      try { ScheduleEngine.update(it.schedId, { status: 'Paused' }); } catch (_e) { /* ignore */ }
-    }
-    it.status = 'cancelled';
-    saveIntents(); renderExecutions();
-    pushHistory({ kind: 'intent', status: 'cancelled', intentId: id });
+    if (!it || ['executed','expired','cancelled'].includes(it.status)) return;
+    const saved = persisted(id);
+    if (saved) Object.assign(it,saved);
+    if (it.status === 'executed') return;
+    const scheduled = existingSchedule(it);
+    if (scheduled) {
+      it.schedId = scheduled.id;
+      ScheduleEngine.update(it.schedId,{status:'Paused'});
+      it.status = 'reconciliation_pending';
+    } else it.status = 'cancelled';
+    saveIntents(it); renderExecutions();
+    pushHistory({ kind:'intent',status:it.status,intentId:id,schedId:it.schedId });
   }
 
   /* Link schedule execution results back to intents (event-driven, read-only) */
@@ -830,13 +985,23 @@
     if (!detail || !detail.item) return;
     const s = detail.item;
     const it = intents.find(function (x) { return x.schedId === s.id; });
-    if (it && it.status === 'executing' && (s.execCount || 0) > 0) {
-      it.status = 'executed';
+    if (it && ['executing','reconciliation_pending'].includes(it.status) && it.scope === owner) {
+      const latestHist = s.executionHistory?.[0];
+      if (!latestHist || it.lastEvidence === latestHist.txHash && latestHist.txHash) return;
+      if (latestHist.status !== 'executed' || !latestHist.txHash || !latestHist.confirmed ||
+          (['crosschain','bridge'].includes(it.op) && !latestHist.destinationConfirmed)) {
+        if (latestHist.status === 'failed') it.status = 'failed';
+        else if (latestHist.txHash) it.status = 'reconciliation_pending';
+        saveIntents(it); renderExecutions(); return;
+      }
+      it.confirmed = true;
+      it.txHash = it.lastEvidence = latestHist.txHash;
+      it.destinationConfirmed = latestHist.destinationConfirmed;
+      it.status = it.freq === 'once' || s.status === 'Completed' ? 'executed' : 'executing';
       it.executedAt = Date.now();
-      saveIntents();
-      var latestHist = (s.executionHistory && s.executionHistory.length) ? s.executionHistory[0] : null;
+      saveIntents(it);
       var execEntry = {
-        kind: 'execution', status: 'executed', intentId: it.id, schedId: s.id,
+        kind: 'execution', status: 'executed', intentId: it.id, schedId: s.id, usdAtoms:usdAtoms(it.amount,it.token).toString(),
         op: it.op, amount: it.amount, token: it.token, amountUsd: (Number(it.amount) || 0) * usdRate(it.token),
         sender: latestHist ? latestHist.sender : null,
         recipient: latestHist ? latestHist.recipient : (it.to || null),
@@ -873,6 +1038,9 @@
      ══════════════════════════════════════════════════════════════════ */
   function setEmergencyStop(on) {
     emergencyStop = !!on;
+    if (on) for (const it of intents) {
+      if (['dispatching','validating'].includes(it.status)) { it.status='interrupted'; saveIntents(it); }
+    }
     lsSave(K.estop, emergencyStop);
     if (emergencyStop) {
       stopPausedIds = [];
@@ -957,7 +1125,9 @@
     if (fundingBusy) { notify('A funding operation is already in progress', 'info'); return; }
     const flow = ($id('aiw-fund-flow') || {}).value || 'deposit';
     const token = ($id('aiw-fund-token') || {}).value || 'USDC';
-    const amount = parseFloat(($id('aiw-fund-amount') || {}).value);
+    let amount;
+    try { amount = F.decimal($id('aiw-fund-amount')?.value,F.units[token]); }
+    catch (e) { notify(e.message,'error'); return; }
     const destRaw = (($id('aiw-fund-dest') || {}).value || '').trim();
     if (!isFinite(amount) || amount <= 0) { notify('Enter a valid amount', 'error'); return; }
     fundingBusy = true;
@@ -975,6 +1145,7 @@
   }
 
   async function depositToAgent(token, amount) {
+    const stamp = epoch;
     const agent = agentAddr();
     if (!agent) { notify('AI Smart Wallet not created yet', 'error'); return false; }
     const from = personalAddr();
@@ -990,11 +1161,16 @@
       // [A6 FIX] Gas limit enforcement
       var gasCheck = await _estimateGasSafe(c, 'transfer', [agent, ethers.parseUnits(String(amount), meta.decimals || 6)]);
       if(!gasCheck.ok) return false;
+      if (!current(stamp) || from !== personalAddr() || agent !== agentAddr() ||
+          Number((await userSigner.provider.getNetwork()).chainId) !== 5042 ||
+          (await userSigner.getAddress()).toLowerCase() !== from.toLowerCase() || !current(stamp)) throw Error('Wallet or network changed');
       const tx = await c.transfer(agent, ethers.parseUnits(String(amount), meta.decimals || 6), gasCheck.gasEst ? { gasLimit: gasCheck.gasEst } : {});
       notify('Deposit submitted — waiting for confirmation…', 'info');
+      if (!current(stamp)) return false;
       pushHistory({ kind: 'funding', status: 'submitted', op: 'deposit', amount: amount, token: token, txHash: tx.hash });
       renderHistory();
       const rc = await tx.wait();
+      if (!current(stamp)) return false;
       const ok = !!(rc && rc.status === 1);
       pushHistory({ kind: 'funding', status: ok ? 'confirmed' : 'failed', op: 'deposit', amount: amount, token: token, txHash: tx.hash });
       notify(ok ? 'Deposit confirmed on-chain' : 'Deposit transaction failed', ok ? 'success' : 'error');
@@ -1002,6 +1178,7 @@
       return ok;
     } catch (e) {
       const msg = (e && (e.shortMessage || e.message)) || String(e);
+      if (!current(stamp)) return false;
       pushHistory({ kind: 'funding', status: 'failed', op: 'deposit', amount: amount, token: token, reason: msg.slice(0, 120) });
       notify('Deposit failed: ' + msg.slice(0, 90), 'error');
       renderHistory();
@@ -1010,6 +1187,7 @@
   }
 
   async function agentSend(token, amount, to, kind) {
+    const stamp = epoch;
     // Identity: Circle Wallet is the canonical agent.
     // Signing: SecureSignerProvider (Circle mode) or AgentWalletManager (browser/dev fallback).
     // The identity check uses circleWalletAddr(), never AgentWalletManager.getAgentAddress().
@@ -1027,9 +1205,10 @@
     const meta = arcTokens()[token];
     if (!meta) { notify('Token not supported on Arc', 'error'); return; }
     try {
-      const bal = await tokenBalance(agentAddr(), token);
+      const raw = await readAtoms(agentAddr(),token,true);
+      const bal = raw === null ? null : Number(F.format(raw,meta.decimals));
       if (bal === null) { notify('Balance check failed (RPC) — aborting', 'error'); return; }
-      if (bal < amount) { notify('Insufficient Circle Agent balance: ' + bal.toFixed(4) + ' ' + token, 'error'); return; }
+      if (raw < F.atomic(amount,meta.decimals)) { notify('Insufficient Circle Agent balance: ' + bal.toFixed(4) + ' ' + token, 'error'); return; }
       // Resolve signer: Circle mode is the only production path.
       // FAIL-CLOSED: never fall back to AgentWalletManager (local key) when Circle mode is active.
       var aSigner = null;
@@ -1048,6 +1227,9 @@
       if (!aSigner) { notify('Agent signer unavailable — configure Circle Agent or enable browser wallet signing', 'error'); return; }
 
       // Circle mode: aSigner is a remote stub — use SecureSignerProvider.broadcast with a structured transfer request
+      if (!current(stamp) || (aSigner.isRemote && aSigner.address?.toLowerCase() !== agentAddr()?.toLowerCase())) {
+        notify('Wallet changed','error'); return;
+      }
       if (aSigner.isRemote) {
         var rawAmt = ethers.parseUnits(String(amount), meta.decimals || 6).toString();
         var rawTx  = { to: meta.address, data: '0x', value: '0' }; // placeholder; Circle server builds the real tx
@@ -1079,6 +1261,7 @@
         renderHistory();
         notify(kind + ' submitted — waiting for confirmation…', 'info');
         var _rec = await SecureSignerProvider.waitReceipt(provider, txHash);
+        if (!current(stamp)) return;
         // [ARC-STUDIO] Active follow-up: keep polling the Circle status while the
         // operation is still awaiting a receipt, so the Smart Wallet history reaches
         // 'confirmed' with the REAL EVM hash instead of staying 'pending' forever.
@@ -1090,6 +1273,7 @@
         if (!_swSettled(_rec) && _swOpKey) {
           for (var _swFu = 0; _swFu < 60; _swFu++) {
             await new Promise(function(r){ setTimeout(r, 5000); });
+            if (!current(stamp)) return;
             var _swSt = null;
             try {
               if (typeof SecureSignerProvider !== 'undefined' && typeof SecureSignerProvider.getOperationStatus === 'function') {
@@ -1403,6 +1587,7 @@
   let gasCache = { at: 0, text: null, running: false };
 
   async function computeGasSpent() {
+    const stamp=epoch;
     if (gasCache.running) return;
     if (Date.now() - gasCache.at < 120000 && gasCache.text) { const el = $id('aiw-stat-gas'); if (el) el.textContent = gasCache.text; return; }
     gasCache.running = true;
@@ -1430,6 +1615,7 @@
           }
         } catch (_e) { /* skip */ }
       }
+      if (!current(stamp)) return;
       const val = Number(ethers.formatUnits(total, 18));
       gasCache = { at: Date.now(), text: val.toFixed(6) + ' USDC · last ' + counted + ' tx', running: false };
       const el = $id('aiw-stat-gas');
@@ -1465,6 +1651,7 @@
      PORTFOLIO (read-only)
      ══════════════════════════════════════════════════════════════════ */
   async function refreshPortfolio(force) {
+    const stamp = epoch;
     var box = $id('aiw-portfolio-body');
     if (!box) return;
     if (!force && Date.now() - portfolioCache.at < 30000 && portfolioCache.rows.length) { renderPortfolio(); return; }
@@ -1486,7 +1673,7 @@
         try {
           if (typeof Multicall !== 'undefined' && tokenMetas.length > 1) {
             var provider = getProvider();
-            if (provider) {
+            if (provider && F.chain() === 5042 && Number((await provider.getNetwork()).chainId) === F.chain()) {
               batchResults = await Multicall.batchBalances(provider, entry.addr, tokenMetas);
             }
           }
@@ -1512,7 +1699,8 @@
       }
       rows.push(entry);
     }
-    portfolioCache = { at: Date.now(), rows: rows };
+    if (!current(stamp)) return;
+    portfolioCache = { at: Date.now(), rows: rows, scope:owner };
     // Update FinancialContext bridge for Autonoma to read
     try {
       var snap = { personal: {}, agent: {}, totalUsd: 0, at: Date.now() };
@@ -1550,21 +1738,26 @@
   function wizBack() { if (wiz.step > 1 && !wiz.busy) { wiz.step--; renderWizard(); } }
   async function wizNext() {
     if (wiz.busy) return;
+    const stamp = epoch;
     if (wiz.step === 1) { wiz.asset = ($id('aiw-wiz-asset') || {}).value || 'USDC'; }
     if (wiz.step === 2) {
-      const a = parseFloat(($id('aiw-wiz-amount') || {}).value);
-      if (!isFinite(a) || a <= 0) { notify('Enter a valid amount', 'error'); return; }
-      wiz.amount = a;
+      try {wiz.amount = F.decimal($id('aiw-wiz-amount')?.value,F.units[wiz.asset]);}
+      catch(e){notify(e.message,'error'); return;}
     }
     if (wiz.step === 3) {
-      const num = function (id) { const v = parseFloat(($id(id) || {}).value); return isFinite(v) && v >= 0 ? v : 0; };
-      wiz.locked = num('aiw-wiz-locked'); wiz.automation = num('aiw-wiz-automation'); wiz.treasury = num('aiw-wiz-treasury');
-      if (wiz.locked + wiz.automation + wiz.treasury > wiz.amount + 1e-9) { notify('Allocations exceed the deposit amount', 'error'); return; }
+      const digits = F.units[wiz.asset];
+      try {
+        for (const field of ['locked','automation','treasury'])
+          wiz[field] = F.decimal($id('aiw-wiz-'+field)?.value || 0,digits,true);
+      } catch(e){notify(e.message,'error');return;}
+      const units = value=>F.atomic(value,digits);
+      if (units(wiz.locked)+units(wiz.automation)+units(wiz.treasury)>units(wiz.amount)) { notify('Allocations exceed the deposit amount', 'error'); return; }
       // [A7 FIX] Validate on-chain personal wallet balance before proceeding to review
       wiz.step = 4; renderWizard(); // show review while loading
-      var persBal = await tokenBalance(personalAddr(), wiz.asset);
+      const persBal = await readAtoms(personalAddr(),wiz.asset,true);
+      if (!current(stamp)) return;
       if (persBal === null) { notify('Cannot verify Personal Wallet balance (RPC) — try again', 'error'); wiz.step = 3; renderWizard(); return; }
-      if (persBal < wiz.amount) { notify('Insufficient balance: ' + persBal.toFixed(2) + ' ' + wiz.asset + ' in Personal Wallet (need ' + wiz.amount + ')', 'error'); wiz.step = 3; renderWizard(); return; }
+      if (persBal < units(wiz.amount)) { notify('Insufficient balance: ' + F.format(persBal,digits) + ' ' + wiz.asset + ' in Personal Wallet (need ' + wiz.amount + ')', 'error'); wiz.step = 3; renderWizard(); return; }
       return; // wizNext will be called again by user clicking Next on review
     }
     if (wiz.step === 5) {
@@ -1573,12 +1766,14 @@
       wiz.busy = true;
       try {
         const ok = await depositToAgent(wiz.asset, wiz.amount);
-        if (ok) {
+        if (ok && current(stamp)) {
+          const digits = F.units[wiz.asset];
+          const plus = (a,b)=>F.format(F.atomic(a || 0,digits)+F.atomic(b,digits),digits);
           const v = vault[wiz.asset] || { locked: 0, automation: 0, treasury: 0 };
           vault[wiz.asset] = {
-            locked: (v.locked || 0) + wiz.locked,
-            automation: (v.automation || 0) + wiz.automation,
-            treasury: (v.treasury || 0) + wiz.treasury
+            locked: plus(v.locked,wiz.locked),
+            automation: plus(v.automation,wiz.automation),
+            treasury: plus(v.treasury,wiz.treasury)
           };
           lsSave(K.vault, vault);
           pushHistory({ kind: 'vault', status: 'wizard_funded', reason: wiz.amount + ' ' + wiz.asset + ' → locked ' + wiz.locked + ' / automation ' + wiz.automation + ' / treasury ' + wiz.treasury + ' / operational ' + (wiz.amount - wiz.locked - wiz.automation - wiz.treasury).toFixed(2) });
@@ -1614,9 +1809,9 @@
         '<div style="display:flex;justify-content:space-between"><span style="color:var(--muted2)">Flow</span><span style="color:var(--text)">Personal Wallet → AI Smart Wallet</span></div>' +
         '<div style="display:flex;justify-content:space-between"><span style="color:var(--muted2)">Asset / Amount</span><span style="color:var(--text)">' + esc(String(wiz.amount)) + ' ' + esc(wiz.asset) + '</span></div>' +
         '<div style="display:flex;justify-content:space-between"><span style="color:var(--muted2)">Operational</span><span style="color:var(--green)">' + opBal.toFixed(2) + '</span></div>' +
-        '<div style="display:flex;justify-content:space-between"><span style="color:var(--muted2)">Locked</span><span style="color:var(--text)">' + wiz.locked.toFixed(2) + '</span></div>' +
-        '<div style="display:flex;justify-content:space-between"><span style="color:var(--muted2)">Automation</span><span style="color:var(--text)">' + wiz.automation.toFixed(2) + '</span></div>' +
-        '<div style="display:flex;justify-content:space-between"><span style="color:var(--muted2)">Treasury</span><span style="color:var(--text)">' + wiz.treasury.toFixed(2) + '</span></div>' +
+        '<div style="display:flex;justify-content:space-between"><span style="color:var(--muted2)">Locked</span><span style="color:var(--text)">' + String(wiz.locked) + '</span></div>' +
+        '<div style="display:flex;justify-content:space-between"><span style="color:var(--muted2)">Automation</span><span style="color:var(--text)">' + String(wiz.automation) + '</span></div>' +
+        '<div style="display:flex;justify-content:space-between"><span style="color:var(--muted2)">Treasury</span><span style="color:var(--text)">' + String(wiz.treasury) + '</span></div>' +
         '<div style="display:flex;justify-content:space-between"><span style="color:var(--muted2)">Destination</span><span style="color:var(--text);font-family:monospace">' + esc(short(agentAddr() || '—')) + '</span></div></div>',
       5: '<div class="swap-label">Approve</div><label style="display:flex;gap:8px;align-items:flex-start;font-size:9.5px;color:var(--muted2);cursor:pointer;margin-top:4px"><input type="checkbox" onchange="AIWallet.wizApprove(this)" style="margin-top:2px"/> I authorize transferring ' + esc(String(wiz.amount)) + ' ' + esc(wiz.asset) + ' from my Personal Wallet to the AI Smart Wallet with the allocation above. My wallet will ask for a signature.</label>',
       6: '<div style="font-size:10px;color:var(--text);display:flex;align-items:center;gap:8px"><i class="ti ti-loader" style="color:var(--yellow)"></i>Transferring on-chain — confirm in your wallet…</div>'
@@ -2593,7 +2788,7 @@
     const transactional = [];
     (wf.actions || []).forEach(function (a) {
       const base = ctx.amount || 0;
-      const amount = a.isPercent ? +(base * (a.amount / 100)).toFixed(2) : a.amount;
+      const amount = a.isPercent ? F.format((F.atomic(base,18)*F.atomic(a.amount,18)+5n*10n**35n)/10n**36n,2) : a.amount;
       if (a.type === 'create_intent') transactional.push({ type: 'create_intent', intent: { op: 'payment', name: 'workflow ' + wf.name, amount: amount, token: a.token || 'USDC', to: a.to, network: 'Arc_Mainnet', freq: 'once', source: 'workflow' } });
       else if (a.type === 'vault_allocate') { const ch = {}; ch[a.target || 'treasury'] = amount; transactional.push({ type: 'vault_allocate', token: a.token || 'USDC', changes: ch }); }
       else if (a.type === 'create_schedule') transactional.push({ type: 'create_schedule', sched: { type: 'payment', name: 'workflow ' + wf.name, token: a.token || 'USDC', amount: amount, address: a.to, recipients: [{ addr: a.to, amount: amount }], freq: a.freq || 'monthly', nextRun: new Date(Date.now() + 60000).toISOString(), status: 'Active' } });
@@ -2935,7 +3130,7 @@
       }
       let actions = '';
       if (withActions) {
-        if (it.status === 'approved') actions += '<button class="btn primary" style="font-size:8.5px;padding:2px 8px" onclick="AIWallet.executeIntent(\'' + esc(it.id) + '\')">Execute</button>';
+        if (['approved','interrupted'].includes(it.status)) actions += '<button class="btn primary" style="font-size:8.5px;padding:2px 8px" onclick="AIWallet.executeIntent(\'' + esc(it.id) + '\')">Execute</button>';
         if (it.status !== 'executing') actions += '<button class="btn" style="font-size:8.5px;padding:2px 8px" onclick="AIWallet.cancelIntent(\'' + esc(it.id) + '\')">Cancel</button>';
         else actions += '<button class="btn" style="font-size:8.5px;padding:2px 8px" onclick="AIWallet.cancelIntent(\'' + esc(it.id) + '\')">Halt</button>';
       }
@@ -3242,7 +3437,9 @@
   function createAutomation() {
     const val = function (id) { const el = $id(id); return el ? el.value : ''; };
     const op = val('aiw-auto-type') || 'payment';
-    const amount = parseFloat(val('aiw-auto-amount'));
+    let amount;
+    try { amount = F.decimal(val('aiw-auto-amount'),F.units[val('aiw-auto-token')]); }
+    catch(e) {notify(e.message,'error'); return;}
     if (!isFinite(amount) || amount <= 0) { notify('Enter a valid amount', 'error'); return; }
     const to = (val('aiw-auto-to') || '').trim();
     const needsAddr = ['payment', 'transfer', 'recurring', 'payroll', 'multisend', 'treasury'].indexOf(op) !== -1;
@@ -3284,6 +3481,7 @@
   }
 
   function onShow() {
+    syncOwner();
     showTab(settings.lastTab || 'mission');
     renderAll();
     refreshPortfolio(false);
@@ -3350,6 +3548,7 @@
     VERSION: VERSION,
     /* intent engine */
     submitIntent: submitIntent,
+    whenValidated,
     executeIntent: executeIntent,
     cancelIntent: cancelIntent,
     validateIntent: validateIntent,
@@ -3459,4 +3658,25 @@
       };
     }
   };
+  for (const [name,method] of Object.entries(window.AIWallet)) {
+    if (typeof method === 'function') window.AIWallet[name] = function (...args) {
+      syncOwner();
+      return method.apply(this,args);
+    };
+  }
+  if (window.addEventListener) {
+    window.addEventListener('autonoma:identity',()=>syncOwner(true));
+    window.addEventListener('agent:identity',()=>syncOwner());
+    window.addEventListener('storage',e=>{
+      if (e.key === keyOf(K.estop)) emergencyStop = lsLoad(K.estop,false);
+      if ([K.limits,K.gas,K.vault,K.settings,K.mode].some(k=>e.key===keyOf(k))) syncOwner(true);
+      if (e.key === keyOf(K.intents)) {
+        for (const saved of lsLoad(K.intents,[])) {
+          const it = findIntent(saved.id);
+          if (!it) intents.push(saved);
+          else if (saved.revision > it.revision) Object.assign(it,saved);
+        }
+      }
+    });
+  }
 })();

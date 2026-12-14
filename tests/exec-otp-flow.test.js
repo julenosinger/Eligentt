@@ -142,7 +142,8 @@ describe('exec-otp OTP verify flow', () => {
 
   it('expired / missing OTP → 400', async () => {
     const kv = makeKV();
-    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ email: EMAIL, userId: USER_ID, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
+    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ createdAt: Date.now(), email: EMAIL, userId: USER_ID, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
+    await kv.put('user:'+EMAIL, JSON.stringify({id:USER_ID,circleWalletId:WALLET_ID,circleWalletAddress:WALLET_ADDR}));
     // No OTP record — equivalent to TTL expiry.
     const res = await execOtpPost({ request: execOtpReq({ action: 'verify', intentId: INTENT, code: '123456' }, SESSION_TOKEN), env: makeOtpEnv(kv) });
     expect(res.status).toBe(400);
@@ -150,7 +151,7 @@ describe('exec-otp OTP verify flow', () => {
 
   it('expired session → 401', async () => {
     const kv = makeKV();
-    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ email: EMAIL, userId: USER_ID, expiresAt: Date.now() - 1000 }));
+    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ createdAt: Date.now(), email: EMAIL, userId: USER_ID, expiresAt: Date.now() - 1000 }));
     const res = await execOtpPost({ request: execOtpReq({ action: 'verify', intentId: INTENT, code: '123456' }, SESSION_TOKEN), env: makeOtpEnv(kv) });
     expect(res.status).toBe(401);
   });
@@ -195,7 +196,8 @@ describe('exec-otp OTP verify flow', () => {
 
   it('invalid action → 400', async () => {
     const kv = makeKV();
-    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ email: EMAIL, userId: USER_ID }));
+    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ createdAt: Date.now(), email: EMAIL, userId: USER_ID }));
+    await kv.put('user:'+EMAIL, JSON.stringify({id:USER_ID}));
     const res = await execOtpPost({ request: execOtpReq({ action: 'nope', intentId: INTENT }, SESSION_TOKEN), env: makeOtpEnv(kv) });
     expect(res.status).toBe(400);
   });
@@ -240,7 +242,7 @@ describe('authorize execToken re-validation', () => {
   }
 
   async function seedSession(kv) {
-    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ email: EMAIL, userId: USER_ID, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
+    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ createdAt: Date.now(), email: EMAIL, userId: USER_ID, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
     await kv.put('user:' + EMAIL, JSON.stringify({ id: USER_ID, email: EMAIL, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
   }
 
@@ -334,7 +336,7 @@ describe('authorize execToken re-validation', () => {
   it('end-to-end: OTP verify execToken is accepted by authorize', async () => {
     const kv = makeKV();
     await seedOtp(kv);
-    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ email: EMAIL, userId: USER_ID, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
+    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ createdAt: Date.now(), email: EMAIL, userId: USER_ID, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
     const vres = await execOtpPost({ request: execOtpReq({ action: 'verify', intentId: INTENT, code: '123456' }, SESSION_TOKEN), env: makeOtpEnv(kv) });
     const vdata = await vres.json();
     expect(vdata.ok).toBe(true);

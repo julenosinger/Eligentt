@@ -179,7 +179,7 @@
     }
 
     var operation = intent.operation || '';
-    var amount = Number(intent.amount) || 0;
+    var amount = window.AgentFinance ? window.AgentFinance.decimal(intent.amount ?? 0,18,true) : Number(intent.amount) || 0;
     var asset = intent.asset || 'USDC';
     var network = intent.network || 'Arc Mainnet';
     var chainId = intent.chainId != null ? intent.chainId : ARC_CHAIN_ID;

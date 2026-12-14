@@ -1,3 +1,4 @@
+import { extractToken, verifySession, resolveUserWallet } from '../agent-signer/_session.mjs';
 /**
  * Cloudflare Pages Function — /api/agent
  * Circle Developer-Controlled Wallets agent endpoint.
@@ -53,77 +54,9 @@ async function circleGet(path, apiKey) {
 
 // ─── Session + per-user wallet resolution ────────────────────────────────────
 
-function extractToken(request) {
-  const authHeader = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
-  if (authHeader && authHeader.length >= 32) return authHeader;
-  const cookie = request.headers.get('Cookie') || '';
-  const m = cookie.match(/elligente_sid=([^;]+)/);
-  return m ? m[1].trim() : '';
-}
-
-/**
- * Resolve the Circle walletId + walletAddress for the authenticated user.
- *
- * SECURITY RULE: the global CIRCLE_WALLET_ID / CIRCLE_WALLET_ADDRESS env
- * secrets are the PLATFORM wallet — they must NEVER be returned as a user's
- * personal wallet identity. When the user has no personal wallet yet, returns
- * a no-wallet sentinel so the frontend can show the provisioning CTA instead
- * of silently serving platform wallet data as the user's own.
- */
-async function resolveUserWallet(env, request) {
-  const KV = env.AUTH_KV;
-  const apiKey = env.CIRCLE_API_KEY;
-
-  // "No wallet" sentinel
-  const noWallet = {
-    apiKey,
-    walletId: '',
-    walletAddress: '',
-    isPerUser: false,
-    needsProvision: true,
-  };
-
-  if (!KV || typeof KV.get !== 'function') return noWallet;
-
-  const token = extractToken(request);
-  if (!token || token.length < 32) return noWallet;
-
-  let session;
-  try {
-    const raw = await KV.get('session:' + token);
-    if (!raw) return noWallet;
-    session = JSON.parse(raw);
-  } catch (_) { return noWallet; }
-
-  if (!session || !session.email) return noWallet;
-
-  let user;
-  try {
-    const raw = await KV.get('user:' + session.email);
-    if (!raw) return noWallet;
-    user = JSON.parse(raw);
-  } catch (_) { return noWallet; }
-
-  if (user && user.circleWalletId && user.circleWalletAddress) {
-    return {
-      apiKey,
-      walletId: user.circleWalletId,
-      walletAddress: user.circleWalletAddress,
-      isPerUser: true,
-      needsProvision: false,
-      userId: user.id,
-      email: session.email,
-    };
-  }
-
-  // Authenticated user, no personal wallet yet — return sentinel, never platform wallet.
-  return { ...noWallet, userId: user && user.id, email: session.email };
-}
-
-// ─── Route handlers ──────────────────────────────────────────────────────────
-
 async function handleStatus(env, request) {
   const creds = await resolveUserWallet(env, request);
+  if (creds.error) return err(creds.error,creds.status);
 
   // No personal wallet — tell the frontend to prompt provisioning.
   // Never serve platform wallet data as the user's identity.
@@ -148,7 +81,10 @@ async function handleStatus(env, request) {
       circleGet(`/wallets/${creds.walletId}/balances`, creds.apiKey),
     ]);
 
-    const walletAddr = creds.walletAddress || walletRes.data?.wallet?.address || '';
+    const remote = walletRes.data?.wallet;
+    if (!remote?.address || remote.address.toLowerCase() !== creds.walletAddress.toLowerCase() ||
+        (remote.id && remote.id !== creds.walletId)) return err('Wallet identity mismatch',409);
+    const walletAddr = creds.walletAddress;
     return json({
       ok: true,
       configured: true,
@@ -166,6 +102,7 @@ async function handleStatus(env, request) {
 
 async function handleBalance(env, request) {
   const creds = await resolveUserWallet(env, request);
+  if (creds.error) return err(creds.error,creds.status);
 
   if (!creds.walletId) {
     return json({
@@ -194,6 +131,7 @@ async function handleBalance(env, request) {
 
 async function handleTransactions(env, request) {
   const creds = await resolveUserWallet(env, request);
+  if (creds.error) return err(creds.error,creds.status);
 
   if (!creds.walletId) {
     return json({

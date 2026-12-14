@@ -7,11 +7,13 @@
 (function () {
   'use strict';
 
-  var _cache = null;
+  var _cache = null, owner;
   var _cacheTs = 0;
   var CACHE_TTL = 30000; // 30s
 
   async function get(force) {
+    const scope = window.AgentFinance?.scope();
+    if (scope !== owner) { invalidate(); owner = scope; }
     if (!force && _cache && (Date.now() - _cacheTs) < CACHE_TTL) return _cache;
 
     var ctx = {
@@ -60,6 +62,7 @@
       }
     } catch (e) { /* non-fatal */ }
 
+    if (scope !== window.AgentFinance?.scope()) return get(true);
     _cache = ctx;
     _cacheTs = Date.now();
     return ctx;

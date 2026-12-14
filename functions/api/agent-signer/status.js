@@ -25,22 +25,6 @@ function isEVMHash(s) {
   return typeof s === 'string' && /^0x[0-9a-fA-F]{64}$/.test(s);
 }
 
-async function resolveWallet(env, session) {
-  const base = getCredentials(env);
-  const KV = env && env.AUTH_KV;
-  if (KV && session && session.email) {
-    try {
-      const raw = await KV.get('user:' + session.email);
-      if (raw) {
-        const user = JSON.parse(raw);
-        const uc = getUserCredentials(env, user);
-        if (uc && uc.walletAddress) return String(uc.walletAddress).toLowerCase();
-      }
-    } catch (_) { /* fall through */ }
-  }
-  return base.walletAddress ? String(base.walletAddress).toLowerCase() : '';
-}
-
 export async function onRequestPost(context) {
   const { request, env } = context;
 
@@ -63,7 +47,9 @@ export async function onRequestPost(context) {
 
   // Read-only surface still enforces per-user ownership: the execution record
   // must belong to the authenticated wallet.
-  const userWallet = await resolveWallet(env, session);
+  const userWallet = getUserCredentials(env,session.user)?.walletAddress?.toLowerCase();
+  if (!userWallet || !prior.walletAddress || (prior.chainId && body.chainId && prior.chainId !== body.chainId))
+    return err('Execution not found',404,env,request);
   if (userWallet && prior.walletAddress && String(prior.walletAddress).toLowerCase() !== userWallet) {
     return err('Not found', 404, env, request);
   }

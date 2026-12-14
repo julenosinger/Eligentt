@@ -50,7 +50,7 @@ function makeProvider(opts = {}) {
     sent: [], simCalls: [], sendCalls: 0, ledgerAtSend: null, lastSigned: null,
     async getNetwork() { return { chainId: BigInt(5042) }; },
     async call(tx) { if (tx && tx.data && tx.data.startsWith('0xa9059cbb')) this.simCalls.push(tx); return BAL_HEX; },
-    async getBalance() { return 10n ** 18n; },
+    async getBalance() { return BigInt(BAL_HEX) * 10n ** 12n; },
     async send(method, params) {
       if (method === 'eth_getTransactionCount') {
         if (params[1] === 'pending') return '0x' + (opts.pendingCount ?? this.sent.length).toString(16);

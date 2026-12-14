@@ -48,7 +48,7 @@ function makeProvider(opts = {}) {
       }
       return BAL_HEX;
     },
-    async getBalance() { return 10n ** 18n; },
+    async getBalance() { return BigInt(BAL_HEX) * 10n ** 12n; },
     async send(method, params) {
       if (method === 'eth_getTransactionCount') return '0x0';
       if (method === 'eth_sendRawTransaction') {
@@ -341,7 +341,7 @@ describe('AgentScheduleExecutor — on-chain execution (happy path)', () => {
       sent: [], simCalls: [], log,
       async getNetwork() { return { chainId: BigInt(5042) }; },
       async call(tx) { if (tx && tx.data && tx.data.startsWith('0xa9059cbb')) this.simCalls.push(tx); return BAL_HEX; },
-      async getBalance() { return 10n ** 18n; },
+      async getBalance() { return BigInt(BAL_HEX) * 10n ** 12n; },
       async send(method, params) {
         if (method === 'eth_getTransactionCount') return '0x' + this.sent.length.toString(16);
         if (method === 'eth_sendRawTransaction') { log.push('send'); this.sent.push(params[0]); return '0x' + 'ab'.repeat(32); }
@@ -383,7 +383,7 @@ describe('AgentScheduleExecutor — scheduled MultiSend (sequential execution)',
       sent: [], simCalls: [], log,
       async getNetwork() { return { chainId: BigInt(5042) }; },
       async call(tx) { if (tx && tx.data && tx.data.startsWith('0xa9059cbb')) this.simCalls.push(tx); return BAL_HEX; },
-      async getBalance() { return 10n ** 18n; },
+      async getBalance() { return BigInt(BAL_HEX) * 10n ** 12n; },
       async send(method, params) {
         if (method === 'eth_getTransactionCount') return '0x' + this.sent.length.toString(16);
         if (method === 'eth_sendRawTransaction') { log.push('send'); this.sent.push(params[0]); return '0x' + 'ab'.repeat(32); }
@@ -442,7 +442,7 @@ describe('AgentScheduleExecutor — scheduled MultiSend (sequential execution)',
       sent: [], simCalls: [],
       async getNetwork() { return { chainId: BigInt(5042) }; },
       async call(tx) { if (tx && tx.data && tx.data.startsWith('0xa9059cbb')) this.simCalls.push(tx); return BAL_HEX; },
-      async getBalance() { return 10n ** 18n; },
+      async getBalance() { return BigInt(BAL_HEX) * 10n ** 12n; },
       async send(method, params) {
         if (method === 'eth_getTransactionCount') return '0x' + this.sent.length.toString(16);
         if (method === 'eth_sendRawTransaction') { this.sent.push(params[0]); return '0x' + 'ab'.repeat(32); }
@@ -703,7 +703,7 @@ describe('AgentScheduleExecutor — RPC connectivity & recovery', () => {
         return { chainId: BigInt(5042) };
       },
       async call(tx) { if (tx && tx.data && tx.data.startsWith('0xa9059cbb')) this.simCalls.push(tx); return BAL_HEX; },
-      async getBalance() { return 10n ** 18n; },
+      async getBalance() { return BigInt(BAL_HEX) * 10n ** 12n; },
       async send(method) {
         if (method === 'eth_getTransactionCount') return '0x0';
         if (method === 'eth_sendRawTransaction') { this.sent.push('0x'); return '0x' + 'ab'.repeat(32); }

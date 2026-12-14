@@ -1,3 +1,4 @@
+import {verifySession} from '../agent-signer/_session.mjs';
 /**
  * /api/autonoma2/chat — Autonoma 2 backend (multi-provider).
  * Routes through the unified AI orchestrator (functions/api/_ai/orchestrator.js).
@@ -37,14 +38,11 @@ async function requireSession(request, env) {
   if (!env.AUTH_KV) {
     return { ok: false, status: 503, error: 'Authentication service unavailable' };
   }
-  const token = extractSessionToken(request);
-  if (!token || token.length < 32) return { ok: false, status: 401, error: 'Unauthorized' };
-  const raw = await env.AUTH_KV.get('session:' + token);
-  if (!raw) return { ok: false, status: 401, error: 'Session expired' };
-  let session;
-  try { session = JSON.parse(raw); } catch (_) { return { ok: false, status: 401, error: 'Session corrupt' }; }
-  if (!session.userId) return { ok: false, status: 401, error: 'Session invalid' };
-  return { ok: true, user: session };
+  const session = await verifySession(env,request);
+  if (!session.ok) return {ok:false,status:session.status,error:session.status === 401 ? 'Unauthorized' : session.reason};
+  // Do not pass credential material or the full KV user record to the AI layer.
+  const {userId,email,walletAddress} = session;
+  return {ok:true,user:{userId,email,walletAddress}};
 }
 
 function errSSE(cors, status, msg, code) {

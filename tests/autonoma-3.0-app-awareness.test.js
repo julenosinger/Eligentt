@@ -137,7 +137,7 @@ describe('read-tool executor', () => {
 
   it('balance resolves ONLY the authenticated user wallet (ownership isolation)', async () => {
     const kv = makeKV({
-      'user:a@b.com': JSON.stringify({ circleWalletId: 'wallet-a', circleWalletAddress: '0xAAA' }),
+      'user:a@b.com': JSON.stringify({ id:'uA', circleWalletId: 'wallet-a', circleWalletAddress: '0xAAA' }),
       'user:c@d.com': JSON.stringify({ circleWalletId: 'wallet-c', circleWalletAddress: '0xCCC' }),
     });
     const env = { AUTH_KV: kv, CIRCLE_API_KEY: 'ck' };
@@ -155,7 +155,7 @@ describe('read-tool executor', () => {
   });
 
   it('balance with no wallet returns needsProvision (no fabricated balance)', async () => {
-    const kv = makeKV({ 'user:a@b.com': JSON.stringify({}) });
+    const kv = makeKV({ 'user:a@b.com': JSON.stringify({ id:'uA',}) });
     const env = { AUTH_KV: kv, CIRCLE_API_KEY: 'ck' };
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('should not fetch'); }));
     const r = await executeReadTool('balance', {}, { userId: 'uA', email: 'a@b.com' }, env);
@@ -171,7 +171,7 @@ describe('read-tool executor', () => {
   });
 
   it('wallet_info returns only the user identity (no secrets)', async () => {
-    const kv = makeKV({ 'user:a@b.com': JSON.stringify({ circleWalletId: 'wallet-a', circleWalletAddress: '0xAAA' }) });
+    const kv = makeKV({ 'user:a@b.com': JSON.stringify({ id:'uA', circleWalletId: 'wallet-a', circleWalletAddress: '0xAAA' }) });
     const r = await executeReadTool('wallet_info', {}, { userId: 'uA', email: 'a@b.com' }, { AUTH_KV: kv });
     expect(r.ok).toBe(true);
     expect(r.data.walletId).toBe('wallet-a');
@@ -187,8 +187,8 @@ describe('bounded read-tool orchestration loop', () => {
     return {
       DEEPSEEK_API_KEY: 'dk',
       AUTH_KV: makeKV({
-        ['session:' + TOKEN]: JSON.stringify({ userId: 'u1', email: 'a@b.com' }),
-        'user:a@b.com': JSON.stringify({ circleWalletId: 'wallet-a', circleWalletAddress: '0xAAA' }),
+        ['session:' + TOKEN]: JSON.stringify({ createdAt:Date.now(),userId: 'u1', email: 'a@b.com' }),
+        'user:a@b.com': JSON.stringify({ id:'u1', circleWalletId: 'wallet-a', circleWalletAddress: '0xAAA' }),
       }),
       ALLOWED_ORIGINS: 'https://elligentttest.pages.dev',
     };

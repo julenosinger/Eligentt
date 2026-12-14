@@ -50,6 +50,7 @@
 <script src="/shared/treasurySync.js"></script>
 <script src="/shared/contractRegistryFix.js"></script>
 <script src="/shared/schedulerFix.js"></script>
+<script src="/shared/agentFinance.js"></script>
 <script src="/shared/autonomaConsolidation.js"></script>
 <script src="/shared/swapIsolation.js"></script>
 <script src="/shared/multisendDedup.js"></script>
@@ -39398,7 +39399,23 @@ const RecipientResolver = (function() {
 const ScheduleEngine = (() => {
   'use strict';
 
-  let _schedules = Store.load('schedules', []);
+  function scheduleScope() {
+    return typeof window !== 'undefined' && window.AgentFinance ? window.AgentFinance.scope() : '';
+  }
+  function visible(s) {
+    if (s.scope) return s.scope === scheduleScope();
+    if (s.createdBy !== 'aiwallet' || !scheduleScope()) return true;
+    return !!s.walletAddress && typeof walletAddress === 'string' && s.walletAddress.toLowerCase() === walletAddress.toLowerCase()
+      && !!s.agentAddress && s.agentAddress.toLowerCase() === window.CircleAgent?.peekAddress?.()?.toLowerCase();
+  }
+  let _owner = scheduleScope();
+  let _schedules = Store.load('schedules', []).filter(visible);
+  function syncSchedules() { if (_owner !== scheduleScope()) reload(); }
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('autonoma:identity',syncSchedules);
+    window.addEventListener('agent:identity',syncSchedules);
+    window.addEventListener('storage',e=>{if (e.key === 'arcpay_schedules') reload();});
+  }
   let _listeners = {};
   // ── Execution claim / lease store ─────────────────────────
   // Single idempotency point used by AgentScheduleExecutor, BatchExecutionEngine
@@ -39416,7 +39433,10 @@ const ScheduleEngine = (() => {
   let _claimChannel = null;
   let _claimInstanceId = 'inst_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
 
-  function _persist() { Store.save('schedules', _schedules); }
+  function _persist() {
+    const others = Store.load('schedules',[]).filter(s=>!visible(s));
+    Store.save('schedules', _schedules.concat(others));
+  }
 
   function _claimsLoad() {
     try { _execClaims = JSON.parse(localStorage.getItem(_EXEC_CLAIMS_KEY) || '{}') || {}; }
@@ -39448,6 +39468,13 @@ const ScheduleEngine = (() => {
   // ── Public API ──────────────────────────────────────────
 
   function create(scheduleData) {
+    syncSchedules();
+    if (scheduleData.scope && !visible(scheduleData)) throw Error('Schedule identity changed');
+    if (scheduleData.intentId) {
+      reload();
+      const prior = _schedules.find(s=>s.intentId === scheduleData.intentId);
+      if (prior) return prior;
+    }
     const sched = Object.assign({
       id: 'SCH' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8),
       type: 'payment', name: '', token: 'USDC', amount: 0, total: 0,
@@ -39466,12 +39493,12 @@ const ScheduleEngine = (() => {
     return sched;
   }
 
-  function getAll() { return _schedules; }
+  function getAll() { syncSchedules(); return _schedules; }
 
-  function getById(id) { return _schedules.find(function(s) { return s.id === id; }); }
+  function getById(id) { return getAll().find(function(s) { return s.id === id; }); }
 
   function update(id, changes) {
-    var idx = _schedules.findIndex(function(s) { return s.id === id; });
+    var idx = getAll().findIndex(function(s) { return s.id === id; });
     if (idx < 0) return null;
     Object.assign(_schedules[idx], changes);
     _persist();
@@ -39480,7 +39507,7 @@ const ScheduleEngine = (() => {
   }
 
   function remove(id) {
-    var idx = _schedules.findIndex(function(s) { return s.id === id; });
+    var idx = getAll().findIndex(function(s) { return s.id === id; });
     if (idx < 0) return null;
     var sched = _schedules[idx];
     _schedules.splice(idx, 1);
@@ -39496,7 +39523,8 @@ const ScheduleEngine = (() => {
   }
 
   function reload() {
-    _schedules = Store.load('schedules', []);
+    _owner = scheduleScope();
+    _schedules.splice(0,_schedules.length,...Store.load('schedules', []).filter(visible));
     return _schedules;
   }
 
@@ -40116,12 +40144,12 @@ async function scheduleRun(id){
       recipients.length = 0;
       if(sch.recipients && sch.recipients.length){
         sch.recipients.forEach(function(r){ recipients.push({
-          addr: r.addr, amount: (r.amount || sch.amount).toFixed(2),
+          addr: r.addr, amount: AgentFinance.scheduleAmount(r.amount || sch.amount),
           note: r.note || sch.name, chainId: 'Arc_Mainnet', token: sch.token, name: ''
         }); });
       } else if(sch.address && isAddr(sch.address)){
         recipients.push({
-          addr: sch.address, amount: (sch.amount || 0).toFixed(2),
+          addr: sch.address, amount: AgentFinance.scheduleAmount(sch.amount || 0),
           note: sch.name, chainId: 'Arc_Mainnet', token: sch.token, name: ''
         });
       }
@@ -40337,7 +40365,7 @@ function schCompleteRun(txHash){
   } catch(_e){}
   schedules = ScheduleEngine.getAll();
   renderSchedules();
-  schLogEntry(sch.id, 'executed', '"' + sch.name + '" executed (' + schTypeLabel(sch.type) + ' · ' + (sch.amount||sch.total||0).toFixed(2) + ' ' + sch.token + ')');
+  schLogEntry(sch.id, 'executed', '"' + sch.name + '" executed (' + schTypeLabel(sch.type) + ' · ' + AgentFinance.scheduleAmount(sch.amount||sch.total||0) + ' ' + sch.token + ')');
 }
 
 // ── Execute Now (manual trigger) ──────────────────────────
@@ -40548,8 +40576,8 @@ function renderSchedules(){
       ? '<span style="font-size:8px;margin-left:5px;color:#06F7E9" title="Manual execution via the connected EVM wallet">EVM · manual</span>'
       : (agentOn && s.status === 'Active' ? '<span style="font-size:8px;margin-left:5px;color:#a78bfa" title="Auto-executed by Circle AI Smart Wallet">AUTO</span>' : '');
     var assetInfo = (s.type === 'swap')
-      ? ((s.amount || 0) > 0 ? (s.amount || 0).toFixed(2) + ' ' + (s.fromToken || s.token) + ' → ' + (s.swapToToken || '') : '—')
-      : ((s.amount || 0) > 0 ? (s.amount || 0).toFixed(2) + ' ' + s.token : (s.recipients && s.recipients.length ? s.recipients.length + ' rcpts' : '—'));
+      ? ((s.amount || 0) > 0 ? AgentFinance.scheduleAmount(s.amount || 0) + ' ' + (s.fromToken || s.token) + ' → ' + (s.swapToToken || '') : '—')
+      : ((s.amount || 0) > 0 ? AgentFinance.scheduleAmount(s.amount || 0) + ' ' + s.token : (s.recipients && s.recipients.length ? s.recipients.length + ' rcpts' : '—'));
     var xcPending = !!(s.crossChain && s.crossChain.status === 'pending');
 
     var historyHtml = '';
@@ -40712,8 +40740,8 @@ function _sddRenderInfo(s){
   if(_isDone && _isOneTime) nextRunStr = 'Done';
 
   var assetStr = (s.type === 'swap')
-    ? ((s.amount||0).toFixed(2) + ' ' + (s.fromToken||s.token) + ' → ' + (s.swapToToken||''))
-    : ((s.amount||0) > 0 ? (s.amount||0).toFixed(2) + ' ' + s.token : (s.recipients&&s.recipients.length ? s.recipients.length + ' recipients' : '—'));
+    ? (AgentFinance.scheduleAmount(s.amount||0) + ' ' + (s.fromToken||s.token) + ' → ' + (s.swapToToken||''))
+    : ((s.amount||0) > 0 ? AgentFinance.scheduleAmount(s.amount||0) + ' ' + s.token : (s.recipients&&s.recipients.length ? s.recipients.length + ' recipients' : '—'));
 
   var execOk = (s.executionHistory||[]).filter(function(h){ return h.status==='executed'||h.status==='delegated'; }).length;
   var pct = s.execCount > 0 ? Math.round(execOk/s.execCount*100) : null;
@@ -60526,6 +60554,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     autCurId=null;
     autChats=[];
     autPendingOps={};
+    window._massPayRecipients = window._xpayRecipients = null;
+    autDocData = null; autDocFlow = null; _autDocDispatched = {};
     autOpenMenuId=null;
     if (switched) {
       _ctxClear();
@@ -60898,22 +60928,24 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       var name = cbs[i].getAttribute('data-name') || '';
       var amtEl = document.getElementById('masspay-uniform-amount');
       var tokEl = document.getElementById('masspay-uniform-token');
-      var amount = amtEl ? parseFloat(amtEl.value || amtEl.getAttribute('data-val')) || 10 : 10;
-      var token = tokEl ? (tokEl.value || tokEl.getAttribute('data-val') || 'USDC') : 'USDC';
+      var token = AgentFinance.token(tokEl?.value);
+      var amount;
+      try { amount = AgentFinance.decimal(amtEl?.value,AgentFinance.units[token]); }
+      catch(e) { autUI('ai',R.intro(esc(e.message))); return; }
       if(addr) recipients.push({ addr: addr, name: name, amount: amount, token: token });
     }
     if(recipients.length === 0){ autUI('ai','<div class="aut-intro" style="color:#f59e0b">Please select at least one recipient.</div>'); return; }
     // Store for later execution
     window._massPayRecipients = recipients;
-    window._massPayToken = recipients[0] ? recipients[0].token : 'USDC';
-    window._massPayAmount = recipients[0] ? recipients[0].amount : 10;
+    window._massPayToken = recipients[0].token;
+    window._massPayAmount = recipients[0].amount;
     // Show execution method card
-    var total = recipients.reduce(function(s,r){ return s + r.amount; }, 0);
+    var total = AgentFinance.totals(recipients)[token];
     var canAgent = typeof _agentCanExecute === 'function' && _agentCanExecute('payment');
     var addrList = recipients.map(function(r,i){
-      return '<div style="font-size:8.5px;color:var(--muted2);padding:2px 0"><span style="color:var(--text)">'+(i+1)+'.</span> <code style="font-size:8px;color:#a78bfa">'+(r.addr.slice(0,6)+'...'+r.addr.slice(-4))+'</code>'+(r.name?' <span style="font-size:8px">'+esc(r.name)+'</span>':'')+' — '+r.amount.toFixed(2)+' '+window._massPayToken+'</div>';
+      return '<div style="font-size:8.5px;color:var(--muted2);padding:2px 0"><span style="color:var(--text)">'+(i+1)+'.</span> <code style="font-size:8px;color:#a78bfa">'+(r.addr.slice(0,6)+'...'+r.addr.slice(-4))+'</code>'+(r.name?' <span style="font-size:8px">'+esc(r.name)+'</span>':'')+' — '+r.amount+' '+window._massPayToken+'</div>';
     }).join('');
-    var methodCard = '<div class="aut-intro"><strong style="color:#22c55e">'+recipients.length+' recipients</strong> selected. Total: <strong>'+total.toFixed(2)+' '+window._massPayToken+'</strong>. Choose execution method:</div>'+
+    var methodCard = '<div class="aut-intro"><strong style="color:#22c55e">'+recipients.length+' recipients</strong> selected. Total: <strong>'+total+' '+window._massPayToken+'</strong>. Choose execution method:</div>'+
       '<div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap">'+
         '<div onclick="window._massPayExecute(true)" style="cursor:pointer;flex:1;min-width:180px;background:rgba(167,139,250,.08);border:2px solid '+(canAgent?'rgba(167,139,250,.4)':'rgba(239,68,68,.4)')+';border-radius:10px;padding:14px;text-align:center;transition:all .15s">'+
           '<i class="ti ti-robot" style="font-size:24px;color:#a78bfa;display:block;margin-bottom:6px"></i>'+
@@ -60938,11 +60970,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
 
   window._massPayExecute = function(useAgent){
     var recipients = window._massPayRecipients || [];
-    var token = window._massPayToken || 'USDC';
+    var token = window._massPayToken;
     if(recipients.length === 0) return;
     if(useAgent){
-      var addrs = recipients.map(function(r){ return r.addr; }).join(' ');
-      autonomaSendQuick('mass payment ' + recipients[0].amount + ' ' + token + ' each to ' + addrs);
+      var addrs = recipients.map(function(r){ return r.amount+' '+r.token+' '+r.addr; }).join('\n');
+      autonomaSendQuick('mass payment ' + addrs);
     } else {
       // EVM Wallet: navigate to batch send page with pre-filled recipients
       try { if(typeof showPage === 'function') showPage('batch'); } catch(_e){}
@@ -60957,8 +60989,10 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     var destChain = document.getElementById('xpay-chain') ? (document.getElementById('xpay-chain').value || document.getElementById('xpay-chain').getAttribute('data-val') || 'Base') : 'Base';
     var amtEl = document.getElementById('xpay-uniform-amount');
     var tokEl = document.getElementById('xpay-uniform-token');
-    var amount = amtEl ? parseFloat(amtEl.value || amtEl.getAttribute('data-val')) || 10 : 10;
-    var token = tokEl ? (tokEl.value || tokEl.getAttribute('data-val') || 'USDC') : 'USDC';
+    var token = AgentFinance.token(tokEl?.value);
+      var amount;
+      try { amount = AgentFinance.decimal(amtEl?.value,AgentFinance.units[token]); }
+      catch(e) { autUI('ai',R.intro(esc(e.message))); return; }
     for(var i=0;i<cbs.length;i++){
       var addr = cbs[i].getAttribute('data-addr');
       if(addr) recipients.push({ addr: addr, amount: amount, token: token });
@@ -60968,13 +61002,13 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     window._xpayToken = token;
     window._xpayAmount = amount;
     window._xpayChain = destChain;
-    var total = (amount * recipients.length);
+    var total = AgentFinance.totals(recipients)[token];
     var chainLabel = destChain.replace(/_/g,' ');
     var canAgent = (typeof _agentCanExecute === 'function') && (_agentCanExecute('bridge') || _agentCanExecute('crosschain'));
     var addrList = recipients.map(function(r,i){
-      return '<div style="font-size:8.5px;color:var(--muted2);padding:2px 0"><span style="color:var(--text)">'+(i+1)+'.</span> <code style="font-size:8px;color:#a78bfa">'+(r.addr.slice(0,6)+'...'+r.addr.slice(-4))+'</code> → '+chainLabel+' — '+r.amount.toFixed(2)+' '+token+'</div>';
+      return '<div style="font-size:8.5px;color:var(--muted2);padding:2px 0"><span style="color:var(--text)">'+(i+1)+'.</span> <code style="font-size:8px;color:#a78bfa">'+(r.addr.slice(0,6)+'...'+r.addr.slice(-4))+'</code> → '+chainLabel+' — '+r.amount+' '+token+'</div>';
     }).join('');
-    var methodCard = '<div class="aut-intro"><strong style="color:#22c55e">'+recipients.length+' recipients</strong> to <strong>'+chainLabel+'</strong>. Total: <strong>'+total.toFixed(2)+' '+token+'</strong>. Choose execution method:</div>'+
+    var methodCard = '<div class="aut-intro"><strong style="color:#22c55e">'+recipients.length+' recipients</strong> to <strong>'+chainLabel+'</strong>. Total: <strong>'+total+' '+token+'</strong>. Choose execution method:</div>'+
       '<div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap">'+
         '<div onclick="window._crosschainExecute(true)" style="cursor:pointer;flex:1;min-width:180px;background:rgba(167,139,250,.08);border:2px solid '+(canAgent?'rgba(167,139,250,.4)':'rgba(239,68,68,.4)')+';border-radius:10px;padding:14px;text-align:center">'+
           '<i class="ti ti-robot" style="font-size:24px;color:#a78bfa;display:block;margin-bottom:6px"></i>'+
@@ -60999,13 +61033,15 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
 
   window._crosschainExecute = function(useAgent){
     var recipients = window._xpayRecipients || [];
-    var token = window._xpayToken || 'USDC';
-    var amount = window._xpayAmount || 10;
+    var token = window._xpayToken;
+    var amount = window._xpayAmount;
     var chain = window._xpayChain || 'Base';
     var chainLabel = chain.replace(/_/g,' ');
     if(recipients.length === 0) return;
     var isBatch = recipients.length > 1;
-    if (!isBatch) {
+    if (useAgent && isBatch) {
+      autonomaSendQuick("crosschain payroll to "+chainLabel+" "+recipients.map(r=>r.amount+" "+r.token+" "+r.addr).join("\n"));
+    } else if (!isBatch) {
       if (useAgent) { autonomaSendQuick('crosschain payroll 1 payment '+(recipients[0].amount||amount)+' '+token+' to '+chainLabel+' '+(recipients[0].addr||'')); }
       else { try { if(typeof showPage==='function') showPage('bridge'); } catch(_e) {} }
     } else {
@@ -61686,9 +61722,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   // AgentCapabilityRouter (conversational). Read tools resolve to existing
   // surfaces. Returns HTML or null (fallback to the legacy pipeline).
   async function _autAiProcess(msg){
+    const originalScope = window.AgentFinance?.scope();
     if (typeof AutonomaAi === 'undefined') return null;
     var out;
     try { out = await AutonomaAi.chat(msg, { history: _autConversationHistory() }); } catch(_) { return null; }
+    if (originalScope !== window.AgentFinance?.scope()) return R.intro('Wallet changed.');
     if (!out) return null;
 
     // Provider/auth/interruption failure → observable fallback to the legacy
@@ -61723,15 +61761,15 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       switch (name) {
         case 'send':
           intent = 'SEND_PAYMENT';
-          params = { amount: args.amount, token: args.token || 'USDC', address: args.to || args.recipient };
+          params = { amount: args.amount, token: args.token, address: args.to || args.recipient };
           break;
         case 'swap':
           intent = 'SWAP_EXECUTE';
-          params = { amount: args.amount, token: args.fromToken || 'USDC', toToken: args.toToken || 'EURC' };
+          params = { amount: args.amount, token: args.fromToken, toToken: args.toToken };
           break;
         case 'bridge':
           intent = 'BRIDGE';
-          params = { amount: args.amount, token: args.token || 'USDC', fromChain: args.fromChain, toChain: args.toChain };
+          params = { amount: args.amount, token: args.token, fromChain: args.fromChain, toChain: args.toChain };
           break;
         case 'create_invoice':
           intent = 'CREATE_INVOICE';
@@ -61757,6 +61795,23 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       }
 
       if (intent && typeof AgentCapabilityRouter !== 'undefined') {
+        const F = window.AgentFinance;
+        if (F && ['SEND_PAYMENT','SWAP_EXECUTE','BRIDGE','CREATE_SCHEDULE'].includes(intent)) {
+          try {
+            const stated = F.parts(msg);
+            const asset = F.token(params.token);
+            if (!asset || (stated.names.length && stated.names[0] !== asset)) return R.intro('Check the asset.');
+            const amount = F.decimal(params.amount,F.units[asset]);
+            if (stated.amounts.length === 1 && F.decimal(stated.amounts[0],F.units[asset]) !== amount)
+              return R.intro('Check the amount.');
+            const addr = msg.match(/0x[0-9a-f]{40}/i)?.[0];
+            if (addr && intent === 'SEND_PAYMENT' && addr.toLowerCase() !== params.address?.toLowerCase())
+              return R.intro('Check the recipient.');
+            if (intent === 'SWAP_EXECUTE' && (!F.token(params.toToken) || (stated.names[1] && stated.names[1] !== F.token(params.toToken))))
+              return R.intro('Check the destination asset.');
+            params = {...params,amount,token:asset,toolCallId:tc.id};
+          } catch(e) { return R.intro(esc(e.message)); }
+        }
         var _surf = AgentCapabilityRouter.createSurface(intent, params, { executeIntent: _executeIntent, msg: msg });
         return '<div class="aut-intro">I\'m ready to <strong style="color:#06F7E9">' + esc((intent||'').replace(/_/g,' ').toLowerCase()) + '</strong>. Please review and approve.</div>' + _surf;
       }
@@ -61818,6 +61873,16 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     // ── Expose executeIntent globally for AgentCapabilityRouter ──
     if (typeof window.__autExecuteIntent === 'undefined') {
       window.__autExecuteIntent = _executeIntent;
+    }
+
+    // A complete, explicit batch goes through one parser in both languages.
+    // Conversational questions and document follow-ups stay with the assistant.
+    if (!_hasDocData && window.AgentFinance && !/\?\s*$/.test(msg)) {
+      const addressed = /0x[a-f0-9]{40}/i.test(msg);
+      if (_isCrossChainCmd && addressed) return _handleCrosschainPayroll({},msg);
+      if (addressed && /\b(?:mass payment|batch payment|pagamentos? em (?:massa|lote)|pague|pay|send|envie|enviar)\b/i.test(msg) &&
+          (_hasMultiAddr || /mass payment|batch payment|em (massa|lote)/i.test(msg))) return _handleMassPayment({},msg);
+      if (/\b\d+\s*(?:swaps|trocas)\b/i.test(msg)) return _handleBatchSwap({},msg);
     }
 
     // ── AI-first orchestration ─────────────────────────────────────────────
@@ -64031,12 +64096,17 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       var cMap = {base:'Base',arbitrum:'Arbitrum',optimism:'Optimism',polygon:'Polygon',ethereum:'Ethereum'};
       return _handleCrossChain(msg, {toChain: cMap[xNet[1]] || xNet[1]});
     }
-    const addrM=msg.match(/0x[a-fA-F0-9]{40}/),amtM=msg.match(/(\d+(?:\.\d+)?)\s*(usdc|eurc|cirbtc)?/i);
-    if(addrM&&amtM){
-      const addr=addrM[0],amt=amtM[1],token=(amtM[2]||'USDC').toUpperCase();
+    let instruction;
+    try {
+      const rows = AgentFinance.payments(msg);
+      if (rows.length > 1) return _handleMassPayment({},msg);
+      instruction = rows[0];
+    } catch (e) { return R.intro(esc(e.message)); }
+    if (instruction) {
+      const {addr,amount:amt,token} = instruction;
       const short=addr.substring(0,6)+'...'+addr.substring(addr.length-4);
       const tok=TOKEN_REGISTRY[token]||{icon:'?',color:'#666',name:token};
-      var permCheckP = _requirePermit('payment', parseFloat(amt), token, 'Arc Mainnet', addr, 'Send ' + amt + ' ' + token + ' to ' + short);
+      var permCheckP = _requirePermit('payment', amt, token, 'Arc Mainnet', addr, 'Send ' + amt + ' ' + token + ' to ' + short);
       if(typeof permCheckP === 'string') return permCheckP;
       // [AUTONOMA-3] New user Chat action → new execution identity (generated ONCE).
       var execId = 'chat_' + Date.now() + '_' + Math.random().toString(36).substr(2,8);
@@ -64053,7 +64123,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           R.token(token,tok.name,tok.icon,tok.color,amt,'')+
           R.sep()+R.row('Network',R.chainPill('Arc Mainnet','#ff0202'),'')+
           (permCheckP && permCheckP.permit ? R.row('Permit','Validated ('+permCheckP.remaining.toFixed(2)+' '+token+' remaining)','green') : '') +
-          _agentExecutionBanner('payment', parseFloat(amt), token),
+          _agentExecutionBanner('payment', amt, token),
           R.actions(
             {icon:'player-play',label:'Open Send & Pre-fill',cls:'confirm',action:"window._autoNavSend('"+addr+"','"+amt+"','"+token+"')"},
             (_agentCanExecute('payment')?{icon:'robot',label:'Send via Agent',cls:'confirm',action:"_agentExecuteOp('payment',"+amt+",'"+token+"',{address:'"+addr+"'},'"+execId+"')"}:
@@ -64070,18 +64140,18 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   // ── CSV MULTISEND CARD ──
   function autProcessCSV(msg) {
     if(!walletAddress) return R.intro('Connect your wallet first.')+R.card(R.head('file-upload','Batch Payment',{text:'Wallet Required',cls:'pending'}),R.row('Status','Not connected','yellow'));
-    const lines=msg.split('\n').slice(1).filter(l=>l.trim()); if(!lines.length) return R.intro('No valid data found in the CSV.')+R.card(R.head('file-upload','CSV Error'),R.row('Format','address,amount,token',''));
-    const parsed=[]; let errors=0;
-    for(const line of lines){const parts=line.split(',').map(p=>p.trim());if(parts.length<2){errors++;continue;}
-      let addr='',amount=0,token='USDC',name='';
-      if(/^0x[a-fA-F0-9]{40}$/.test(parts[0])){addr=parts[0];amount=parseFloat(parts[1])||0;token=(parts[2]||'USDC').toUpperCase();}
-      else if(parts.length>=3&&/^0x[a-fA-F0-9]{40}$/.test(parts[1])){name=parts[0];addr=parts[1];amount=parseFloat(parts[2])||0;token=(parts[3]||'USDC').toUpperCase();}
-      else{errors++;continue;}
-      if(amount>0&&addr)parsed.push({addr,amount,token,name,note:'',chainId:'Arc_Mainnet'}); else errors++;}
-    if(!parsed.length) return R.intro('No valid entries found.')+R.card(R.head('file-upload','CSV Error'),R.row('Expected Format','address,amount,token',''));
-    const totalByToken={};parsed.forEach(r=>{totalByToken[r.token]=(totalByToken[r.token]||0)+r.amount;});
+    const csv = msg.replace(/^(?:csv|multisend|batch)\s*:?\s*\n/i,'');
+    const data = AutonomaDocIntel.parseCSV(csv);
+    const parsed = data.rows.map(r=>({addr:r.address,amount:r._amount,token:r._token,
+      note:r.note || '',name:r.name || '',chainId:r._chain}));
+    const errors = data.errors.length;
+    if (!parsed.length || errors) return R.intro(esc(data.errors.join(' · ') || 'Check payment rows'));
+    const totalByToken = AgentFinance.totals(parsed);
     const tokenRows=Object.entries(totalByToken).map(([t,v])=>{const tok=TOKEN_REGISTRY[t]||{icon:'?',color:'#666',name:t};return R.token(t,tok.name,tok.icon,tok.color,v.toLocaleString('en-US',{maximumFractionDigits:4}),'Total');}).join('');
-    const fee=Object.values(totalByToken).reduce((s,v)=>s+v,0)*0.002;
+    const fee = Object.entries(totalByToken).map(([t,v])=>{
+      const digits = AgentFinance.units[t];
+      return AgentFinance.format(AgentFinance.atomic(v,digits)*20n/10000n,digits)+' '+t;
+    }).join(' · ');
     const oid=opId();
     autPendingOps[oid]={execute:()=>{recipients.length=0;parsed.forEach(r=>recipients.push({addr:r.addr,amount:r.amount.toString(),note:r.note,name:r.name,chainId:r.chainId,token:r.token}));if(typeof saveRecipients==='function')saveRecipients();showPage('batch');setTimeout(()=>{if(typeof renderTable==='function')renderTable();if(typeof updateBottomBar==='function')updateBottomBar();},100);}};
     return R.intro('CSV parsed successfully. Here\'s the batch summary:') +
@@ -64089,7 +64159,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         R.head('file-upload','Batch Payment Summary',{text:parsed.length+' Recipients',cls:'live'}),
         R.row('Valid Entries',parsed.length,'green')+(errors>0?R.row('Skipped (invalid)',errors,'red'):'')+R.sep()+
         R.section('Token Totals')+tokenRows+R.sep()+
-        R.row('Protocol Fee (0.2%)','$'+fee.toFixed(2),'purple')+R.row('Network',R.chainPill('Arc Mainnet','#ff0202'),''),
+        R.row('Protocol Fee (0.2%)',fee,'purple')+R.row('Network',R.chainPill('Arc Mainnet','#ff0202'),''),
         R.actions(
           {icon:'check',label:'Load & Review Batch',cls:'confirm',action:"autConfirmOp('"+oid+"')"},
           {icon:'x',label:'Cancel',cls:'danger',action:"autCancelOp('"+oid+"')"}
@@ -64104,6 +64174,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   var _autDocDispatched = {}; // addresses already dispatched this session (dedup on retry)
 
   function autRenderDocSummary(result) {
+    if (!result.requestId) result.requestId = crypto.randomUUID();
+    result.scope = result.scope || AgentFinance.scope();
     autDocData = result;
     _autDocDispatched = {}; // fresh document → reset dispatch dedup
     var s = result.summary;
@@ -64117,7 +64189,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
 
     var entryHtml = items.map(function(r,i){
       var chainName = r._chain.replace('_',' ');
-      return '<tr style="border-bottom:1px solid rgba(255,255,255,.03)"><td style="padding:2px 4px;font-size:8.5px;color:var(--muted2)">'+(i+1)+'</td><td style="padding:2px 4px;font-size:8.5px;color:#a78bfa">'+r.address.slice(0,6)+'...'+r.address.slice(-4)+'</td><td style="padding:2px 4px;font-size:8.5px;color:var(--green);text-align:right">'+r._amount.toFixed(2)+'</td><td style="padding:2px 4px;font-size:8.5px">'+r._token+'</td><td style="padding:2px 4px;font-size:8.5px;color:var(--muted2)">'+chainName+'</td></tr>';
+      return '<tr style="border-bottom:1px solid rgba(255,255,255,.03)"><td style="padding:2px 4px;font-size:8.5px;color:var(--muted2)">'+(i+1)+'</td><td style="padding:2px 4px;font-size:8.5px;color:#a78bfa">'+r.address.slice(0,6)+'...'+r.address.slice(-4)+'</td><td style="padding:2px 4px;font-size:8.5px;color:var(--green);text-align:right">'+String(r._amount)+'</td><td style="padding:2px 4px;font-size:8.5px">'+r._token+'</td><td style="padding:2px 4px;font-size:8.5px;color:var(--muted2)">'+chainName+'</td></tr>';
     }).join('');
 
     var validLabel = s.totalPayments + ' payments';
@@ -64147,7 +64219,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         R.head('file-upload','Financial Document Analysis',{text:modeLabel,cls:'live'}),
         R.row('File Type',String(result.type||'—').toUpperCase(),'teal') +
         R.row('Valid Entries',validLabel,validCls) +
-        R.row('Total Value',s.totalAmount.toLocaleString('en-US',{maximumFractionDigits:2}),'green') +
+        R.row('Total Value',autDocTotal(),'green') +
         R.row('Suggested Mode', '<i class="ti ti-'+modeIcon+'" style="margin-right:3px;font-size:9px"></i>'+modeLabel, 'purple') +
         R.sep() + R.section('Token Breakdown') + tokenHtml + errorSection +
         (items.length ? R.sep() + R.section('Preview ('+(items.length+more)+' entries)') + '<table style="width:100%;font-size:8.5px;border-collapse:collapse">' + entryHtml + (more > 0 ? '<tr><td colspan="5" style="padding:4px;text-align:center;color:var(--muted2);font-size:8.5px">+ '+more+' more entries...</td></tr>' : '') + '</table>' : '') +
@@ -64170,11 +64242,14 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   var autDocFlow = null;   // transient guided-flow state
   var autDocBusy = false;  // double-click guard
 
-  function autDocRows() { return (autDocData && autDocData.rows) || []; }
+  function autDocRows() {
+    return autDocData?.scope === AgentFinance.scope() ? autDocData.rows : [];
+  }
   function autDocSummary() { return (autDocData && autDocData.summary) || {}; }
   // Total recomputed from the CURRENT rows (updates after duplicate removal).
-  function autDocTotal() { return autDocRows().reduce(function(s,r){ return s + (Number(r._amount) || 0); }, 0); }
-  function autDocCount() { return autDocRows().length; }
+  function autDocTotal() {
+    return Object.entries(autDocTokenTotals()).map(([asset,qty])=>qty+' '+asset).join(' · ');
+  }
   function autDocTokens() {
     var m = {}; autDocRows().forEach(function(r){ m[r._token || 'USDC'] = true; });
     return Object.keys(m);
@@ -64184,14 +64259,15 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     var l = Object.keys(m); return l.length ? l : ['Arc_Mainnet'];
   }
   // Totals grouped by token → { USDC: 150, EURC: 50 }.
-  function autDocTokenTotals() {
-    var m = {}; autDocRows().forEach(function(r){ var k = r._token || 'USDC'; m[k] = (m[k]||0) + (Number(r._amount)||0); });
-    return m;
+  function autDocTokenTotals() { return totalsForRows(autDocRows()); }
+  function totalsForRows(rows) {
+    return AgentFinance.totals(rows.map(r=>({token:r._token,amount:r._amount})));
   }
-  // Totals grouped by network → { Arc_Mainnet: 150, Base: 50 }.
   function autDocNetworkTotals() {
-    var m = {}; autDocRows().forEach(function(r){ var k = r._chain || 'Arc_Mainnet'; m[k] = (m[k]||0) + (Number(r._amount)||0); });
-    return m;
+    return Object.fromEntries(autDocNetworks().map(net=>{
+      const tokens = totalsForRows(autDocRows().filter(r=>r._chain === net));
+      return [net,Object.entries(tokens).map(([sym,n])=>n+' '+sym).join(' · ')];
+    }));
   }
   function autDocTokenTotalsHtml() {
     var t = autDocTokenTotals();
@@ -64206,10 +64282,14 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     return R.sep() + R.section('Totals by token') + autDocTokenTotalsHtml() + R.sep() + R.section('Totals by network') + autDocNetworkTotalsHtml();
   }
   // Duplicate address detection — returns the indices of duplicated rows.
+  function autDocLineKey(r) {
+    return [String(r.address).toLowerCase(),r._token,r._amount,r._chain,r.note].join('|');
+  }
   function autDocDuplicateIdx() {
+    if (autDocData?.keepRepeated) return [];
     var seen = {}, dups = [];
     autDocRows().forEach(function(r, i){
-      var a = String(r.address || '').toLowerCase();
+      var a = autDocLineKey(r);
       if (Object.prototype.hasOwnProperty.call(seen, a)) dups.push(i);
       else seen[a] = true;
     });
@@ -64221,13 +64301,13 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if (!autDocData) return 0;
     var seen = {}, kept = [], removed = 0;
     autDocData.rows.forEach(function(r){
-      var a = String(r.address || '').toLowerCase();
+      var a = autDocLineKey(r);
       if (seen[a]) { removed++; return; }
       seen[a] = true; kept.push(r);
     });
     autDocData.rows = kept;
     var s = autDocData.summary || (autDocData.summary = {});
-    s.totalAmount = kept.reduce(function(x,r){ return x + (Number(r._amount)||0); }, 0);
+    s.totalAmount = autDocTotal();
     s.totalPayments = kept.length;
     s.errors = (s.errors || []).filter(function(e){ return !/duplicate/i.test(e); });
     return removed;
@@ -64272,7 +64352,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       return '<div style="display:flex;align-items:center;gap:6px;padding:3px 2px;font-size:8.5px;border-bottom:1px solid rgba(255,255,255,.03)'+(dup?';background:rgba(239,68,68,.09)':'')+'">' +
         '<span style="color:var(--muted2);min-width:16px">'+(i+1)+'</span>' +
         '<span style="color:'+(dup?'var(--red)':'#a78bfa')+'" title="'+esc(r.address)+'">'+esc(String(r.address).slice(0,6)+'…'+String(r.address).slice(-4))+(dup?' <i class="ti ti-alert-triangle" style="font-size:9px"></i>':'')+'</span>' +
-        '<span style="color:var(--muted2);flex:1;text-align:right">'+Number(r._amount).toLocaleString('en-US',{maximumFractionDigits:2})+' '+esc(r._token)+'</span>' +
+        '<span style="color:var(--muted2);flex:1;text-align:right">'+String(r._amount)+' '+esc(r._token)+'</span>' +
       '</div>';
     }).join('');
     var more = autDocCount() - rows.length;
@@ -64296,13 +64376,13 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   function autDocScheduleAll(freq, nextRunIso, maxEx) {
     if (typeof ScheduleEngine === 'undefined') return { ok:false, created:0, failed:0, skipped:0, errors:['ScheduleEngine unavailable'] };
     var created = 0, failed = 0, skipped = 0, errors = [];
-    autDocRows().forEach(function(r){
+    autDocRows().forEach(function(r,index){
       try {
         var isXc = r._chain && r._chain !== 'Arc_Mainnet';
-        var id = 'SCH_DOC_' + _autDocHash(String(r.address).toLowerCase() + '|' + (r._chain||'Arc_Mainnet') + '|' + freq + '|' + (r._token||'USDC') + '|' + Number(r._amount) + '|' + String(nextRunIso||''));
+        var id = 'SCH_DOC_' + _autDocHash(String(r.address).toLowerCase() + '|' + (r._chain||'Arc_Mainnet') + '|' + freq + '|' + (r._token||'USDC') + '|' + r._amount + '|' + String(nextRunIso||'') + '|' + index + '|' + autDocData.requestId);
         if (typeof ScheduleEngine.getById === 'function' && ScheduleEngine.getById(id)) { skipped++; return; }
         ScheduleEngine.create({
-          id: id,
+          id: id,scope:autDocData.scope,intentId:autDocData.requestId+":"+index,
           type: isXc ? 'crosschain' : 'payment',
           name: (r.note || 'Doc Payment') + ' to ' + String(r.address).slice(0,6) + '…',
           token: r._token, amount: r._amount, total: r._amount,
@@ -64328,11 +64408,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   function autDocDispatchAll() {
     if (typeof AIWallet === 'undefined' || !AIWallet.submitIntent) return { ok:false, requested:0, rejected:0, error:'Circle AI Smart Wallet unavailable' };
     var requested = 0, rejected = 0, ids = [];
-    autDocRows().forEach(function(r){
-      var a = String(r.address || '').toLowerCase();
+    autDocRows().forEach(function(r,index){
+      var a = autDocData.requestId+':'+index;
       if (_autDocDispatched[a]) { rejected++; return; }
       try {
-        var id = AIWallet.submitIntent({ op:'payment', name:(r.note||'Doc Payment'), amount:r._amount, token:r._token, to:r.address, network:r._chain||'Arc_Mainnet', freq:'once', source:'autonoma_doc' });
+        var id = AIWallet.submitIntent({ idempotencyKey:a,op:'payment', name:(r.note||'Doc Payment'), amount:r._amount, token:r._token, to:r.address, network:r._chain||'Arc_Mainnet', freq:'once', source:'autonoma_doc' });
         if (id) { requested++; ids.push(id); _autDocDispatched[a] = true; }
         else rejected++;
       } catch(e){ rejected++; }
@@ -64342,6 +64422,9 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   }
 
   // ── Execute Now ──
+  window.autDocKeepRepeated = function() {
+    if (autDocData) { autDocData.keepRepeated = true; autDocFlowExecute(); }
+  };
   function autDocFlowExecute() {
     autDocFlow = { mode:'execute', step:'review' };
     var dupCount = autDocDuplicateIdx().length;
@@ -64352,7 +64435,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if (blocked) {
       blockHtml = R.sep() + R.section('Action required') +
         '<div style="font-size:8.5px;color:var(--yellow);line-height:1.7">' +
-        '<div><i class="ti ti-alert-triangle"></i> '+dupCount+' duplicate address(es) — remove them before executing (prevents double-paying).</div>' +
+        '<div><i class="ti ti-alert-triangle"></i> '+dupCount+' repeated payment(s) — check each obligation before executing.</div>' +
         (invCount ? '<div><i class="ti ti-alert-circle"></i> '+invCount+' invalid row(s) already excluded from this batch.</div>' : '') +
         '</div>';
     }
@@ -64363,6 +64446,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if (blocked) {
       actionsHtml = R.actions(
         {icon:'filter',label:'Remove Duplicates',cls:'primary',action:'autDocFlowExecuteRemoveDups()'},
+        {icon:'list',label:'Keep separate payments',action:'autDocKeepRepeated()'},
         {icon:'x',label:'Cancel',cls:'danger',action:'autDocBack()'}
       );
     } else {
@@ -64375,7 +64459,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       R.intro('Review the batch before executing <strong>now</strong>:') +
       R.card(R.head('bolt','Execute Now — Review',{text:autDocCount()+' payments',cls:'live'}),
         R.row('Payments', autDocCount(), 'green') +
-        R.row('Total', autDocTotal().toLocaleString('en-US',{maximumFractionDigits:2}) + ' ' + autDocTokens().join('/'), 'green') +
+        R.row('Total', autDocTotal(), 'green') +
         R.sep() + R.section('Totals by token') + autDocTokenTotalsHtml() +
         R.sep() + R.section('Totals by network') + netRows +
         R.sep() + R.section('Recipients') + '<div style="max-height:180px;overflow-y:auto">' + autDocRecipientsHtml() + '</div>' +
@@ -64400,7 +64484,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       R.card(R.head(res.ok?'bolt':'alert-triangle', res.ok?'Requested':'Not Submitted', {text: res.ok?'Requested':'Error', cls: res.ok?'live':'pending'}),
         R.row('Requested', res.requested, res.ok?'green':'') +
         R.row('Rejected', res.rejected, res.rejected?'yellow':'') +
-        R.row('Total', autDocTotal().toLocaleString('en-US',{maximumFractionDigits:2}), 'green') +
+        R.row('Total', autDocTotal(), 'green') +
         (res.error ? R.row('Error', esc(res.error), 'red') : ''),
         R.actions({icon:'building-bank',label:'Open AI Smart Wallet',cls:'primary',action:"showPage('aiwallet')"})
       )
@@ -64424,7 +64508,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     autUI('ai',
       R.intro('When should I schedule these <strong>'+autDocCount()+'</strong> payments?') +
       R.card(R.head('calendar-event','Schedule Batch',{text:autDocCount()+' payments',cls:'live'}),
-        R.row('Total', autDocTotal().toLocaleString('en-US',{maximumFractionDigits:2}) + ' ' + autDocTokens().join('/'), 'green') +
+        R.row('Total', autDocTotal(), 'green') +
         autDocTotalsSection(),
         R.actions.apply(null, btns.concat([{icon:'arrow-left',label:'Back',cls:'',action:'autDocBack()'}]))
       )
@@ -64472,7 +64556,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       R.intro('Confirm the one-time schedule:') +
       R.card(R.head('calendar-event','Schedule Summary',{text:'One-time',cls:'live'}),
         R.row('Payments', autDocCount(), 'green') +
-        R.row('Total', autDocTotal().toLocaleString('en-US',{maximumFractionDigits:2}) + ' ' + autDocTokens().join('/'), 'green') +
+        R.row('Total', autDocTotal(), 'green') +
         autDocTotalsSection() +
         R.row('Scheduled for', display, 'blue') +
         autDocWarningsHtml(),
@@ -64522,7 +64606,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       R.intro('Choose a recurrence for <strong>'+autDocCount()+'</strong> payments:') +
       R.card(R.head('repeat','Recurring Schedule',{text:'Recurring',cls:'live'}),
         R.row('Payments', autDocCount(), 'green') +
-        R.row('Total', autDocTotal().toLocaleString('en-US',{maximumFractionDigits:2}) + ' ' + autDocTokens().join('/'), 'green') +
+        R.row('Total', autDocTotal(), 'green') +
         R.sep() + R.section('Frequency') + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0">' + freqBtns + '</div>' +
         '<div style="font-size:8px;color:var(--muted2);margin-top:2px">Not supported yet: '+esc(unsupported)+' — the executor supports daily, weekly, bi-weekly and monthly only.</div>',
         R.actions({icon:'x',label:'Cancel',cls:'danger',action:'autDocBack()'})
@@ -64538,7 +64622,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       R.intro('Configure <strong>'+esc(key)+'</strong> recurrence:') +
       R.card(R.head('repeat','Recurring Options',{text:key,cls:'live'}),
         R.row('Payments', autDocCount(), 'green') +
-        R.row('Total', autDocTotal().toLocaleString('en-US',{maximumFractionDigits:2}) + ' ' + autDocTokens().join('/'), 'green') +
+        R.row('Total', autDocTotal(), 'green') +
         R.sep() +
         '<div style="display:flex;flex-direction:column;gap:7px;margin-top:4px">' +
           '<div><span style="font-size:8.5px;color:var(--muted2)">First run (MM/DD/YYYY HH:MM, 24-hour)</span><input type="text" id="autdoc-rec-first" placeholder="MM/DD/YYYY HH:MM" value="'+esc(firstVal)+'" inputmode="numeric" autocomplete="off" style="background:rgba(0,0,0,.25);border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:9px;color:var(--text);width:100%;margin-top:2px"></div>' +
@@ -64567,7 +64651,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       R.intro('Confirm the recurring schedule:') +
       R.card(R.head('repeat','Recurring Summary',{text:freq,cls:'live'}),
         R.row('Payments', autDocCount(), 'green') +
-        R.row('Total', autDocTotal().toLocaleString('en-US',{maximumFractionDigits:2}) + ' ' + autDocTokens().join('/'), 'green') +
+        R.row('Total', autDocTotal(), 'green') +
         autDocTotalsSection() +
         R.row('Frequency', freq, 'purple') +
         R.row('First run', autDocFormatDT(new Date(firstIso)), 'blue') +
@@ -64607,7 +64691,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       R.intro('Payroll review — <strong>'+autDocCount()+'</strong> recipients:') +
       R.card(R.head('workflow','Payroll Summary',{text:autDocCount()+' recipients',cls:'live'}),
         R.row('Recipients', autDocCount(), 'green') +
-        R.row('Total', autDocTotal().toLocaleString('en-US',{maximumFractionDigits:2}) + ' ' + autDocTokens().join('/'), 'green') +
+        R.row('Total', autDocTotal(), 'green') +
         autDocTotalsSection() +
         R.sep() + R.section('Recipients') + '<div style="max-height:220px;overflow-y:auto">' + autDocRecipientsHtml() + '</div>' +
         autDocWarningsHtml() +
@@ -64630,41 +64714,38 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if (mode === 'workflow')  { autDocFlowPayroll(); return; }
 
     // crosschain — preserved existing path (not one of the four guided flows).
-    var rows = autDocData.rows;
-    var total = autDocData.summary.totalAmount;
-    if(mode === 'crosschain'){
-      if(typeof window !== 'undefined' && typeof window._agentExecuteBridge === 'function'){
-        (async function(){
-          var bridged = 0;
-          for(var i = 0; i < rows.length; i++){
-            var r = rows[i];
-            try {
-              var domain = {Base:6,Arbitrum:3,Ethereum:0,Optimism:2,Polygon:7}[r._chain]||6;
-              autUI('ai',
-                R.intro('Executing crosschain ' + (i+1) + '/' + rows.length + '...') +
-                R.card(R.head('arrows-cross','Crosschain Bridge'),
-                  R.row('Progress',(i+1)+'/'+rows.length,'blue')+
-                  R.row('Amount',r._amount.toLocaleString('en-US',{maximumFractionDigits:2})+' '+r._token,'')+
-                  R.row('Destination',r._chain.replace('_',' ')+' → '+r.address.slice(0,6)+'...',''),
-                  R.actions({icon:'external-link',label:'View Bridge',cls:'primary',action:"showPage('bridge')"})
-                )
-              );
-              await window._agentExecuteBridge(r._amount,domain,r._chain.replace('_',' '),'doc_xc_'+Date.now()+'_'+i,5042,r.address);
-              bridged++;
-            } catch(e){}
-          }
-          autUI('ai',
-            R.intro('Completed ' + bridged + ' crosschain bridge operations.') +
-            R.card(R.head('arrows-cross','Crosschain Bridge'),
-              R.row('Operations',bridged+'/'+rows.length,'green')+
-              R.row('Total',total.toLocaleString('en-US',{maximumFractionDigits:2}),'green'),
-              R.actions({icon:'external-link',label:'View Bridge',cls:'primary',action:"showPage('bridge')"})
-            )
-          );
-})();
-      } else {
-        autUI('ai',R.intro('Crosschain engine unavailable. Please open the Bridge page manually.'));
-      }
+    const rows = autDocRows();
+    if (mode === 'crosschain' && rows.length) {
+      const data = autDocData;
+      (async function(){
+        const results = [];
+        for (const [i,r] of rows.entries()) {
+          if (data.scope !== AgentFinance.scope()) return;
+          const row = {token:r._token,amount:r._amount,op:'crosschain'};
+          const domain = {Base:6,Arbitrum:3,Ethereum:0,Optimism:2,Polygon:7}[r._chain];
+          const key = 'doc_xc_'+data.requestId+'_'+i;
+          if (_autDocDispatched[key]) { results.push({...row,status:'reconciliation_pending'}); continue; }
+          try {
+            if (domain === undefined || r._token !== 'USDC') {
+              const id = AIWallet.submitIntent({...row,to:r.address,toNetwork:r._chain,network:'Arc_Mainnet',idempotencyKey:key});
+              results.push(id ? {...row,...await AIWallet.whenValidated(id)} : {...row,status:'rejected'});
+              continue;
+            }
+            _autDocDispatched[key] = true;
+            const res = await window._agentExecuteBridge(r._amount,domain,r._chain,key,5042,r.address,key);
+            const confirmed = !!(res?.ok && res.txHash && res.mintTxHash && !res.crossChainPending);
+            results.push({...row,status:confirmed?'executed':res?.ok===false?'failed':'reconciliation_pending',
+              txHash:res?.txHash,confirmed,destinationConfirmed:confirmed});
+          } catch (e) { results.push({...row,status:'reconciliation_pending',reason:e.message}); }
+        }
+        if (data.scope !== AgentFinance.scope()) return;
+        const stats = AgentFinance.summarize(results);
+        autUI('ai',R.intro(stats.confirmed.count+'/'+rows.length+' confirmed')+
+          R.card(R.head('arrows-cross','Crosschain Bridge'),
+            ['confirmed','pending','rejected','failed'].map(k=>R.row(k,String(stats[k].count)+' · '+
+              Object.entries(stats[k].amounts).map(([t,n])=>n+' '+t).join(' · '),'')).join(''),
+            R.actions({icon:'external-link',label:'View Bridge',cls:'primary',action:"showPage('bridge')"})));
+      })().catch(e=>autUI('ai',R.intro(esc(e.message))));
     }
   };
 
@@ -65669,152 +65750,19 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     var walletOk = typeof walletAddress !== 'undefined' && walletAddress;
     if(!walletOk) return R.intro('Connect your wallet first for batch swaps.');
 
-    var count = params.count || 0;
-    var swapAmt = params.amount || 0;
-    var tIn = (params.token || 'USDC').toUpperCase();
-    if(tIn === 'CIRBTC') tIn = 'cirBTC';
-    var tOut = 'EURC';
-
-    // Extract count from message patterns
-    var cmCount = msg.match(/\b(\d+)\s*(?:swaps|trocas|times?|vezes|x)\b/i);
-    if(cmCount) count = Math.max(count, parseInt(cmCount[1]));
-
-    // "N swaps of M TOKEN" → count=N, amount=M
-    var swapsOfM = msg.match(/\b(\d+)\s*swaps?\s+of\s+(\d+(?:\.\d+)?)\s*(usdc|eurc|cirbtc|eth)?/i);
-    if(swapsOfM){
-      count = parseInt(swapsOfM[1]);
-      swapAmt = parseFloat(swapsOfM[2]);
-      if(swapsOfM[3]){ tIn = swapsOfM[3].toUpperCase(); if(tIn === 'CIRBTC') tIn = 'cirBTC'; }
-    }
-
-    // "swap M TOKEN N times" → amount=M, count=N
-    var swapAmtTimes = msg.match(/\bswap\s+(\d+(?:\.\d+)?)\s*(usdc|eurc|cirbtc|eth)?.*\b(\d+)\s*(?:times?|vezes|x)\b/i);
-    if(swapAmtTimes && !swapsOfM){
-      if(!swapAmt || swapAmt === count) swapAmt = parseFloat(swapAmtTimes[1]);
-      if(swapAmtTimes[2]){ tIn = swapAmtTimes[2].toUpperCase(); if(tIn === 'CIRBTC') tIn = 'cirBTC'; }
-      count = Math.max(count, parseInt(swapAmtTimes[3]));
-    }
-
-    // Try to extract swap pair from message
-    var tokM = msg.match(/(\d+(?:\.\d+)?)\s*(usdc|eurc|cirbtc|eth)?\s*(?:->|→|for|to|into|para|por|in)\s*(usdc|eurc|cirbtc|eth)?/i);
-    if(tokM){
-      if(!swapAmt || swapAmt === count) swapAmt = parseFloat(tokM[1]);
-      if(tokM[2]){ tIn = tokM[2].toUpperCase(); if(tIn === 'CIRBTC') tIn = 'cirBTC'; }
-      if(tokM[3]){ tOut = tokM[3].toUpperCase(); if(tOut === 'CIRBTC') tOut = 'cirBTC'; }
-    }
-    if(tIn === tOut) tOut = tIn === 'USDC' ? 'EURC' : 'USDC';
-    if(!swapAmt || swapAmt <= 0) swapAmt = 25;
-    if(!count || count <= 0) count = 1;
-    count = Math.min(Math.max(1, count), 20);
-
-    // If count looks like an amount (e.g. user said "100 swaps"), swapAmt might be wrong
-    // Correct: count should be the number of iterations, swapAmt the per-swap amount
-    if(count > 50 && tokM && tokM[1]){
-      // "50 swaps" → count=50 but 50 might be the number of iterations
-      // Actual swap amount should come from token pattern
-    }
-
-    var totalAmt = swapAmt * count;
-
-    var canExec = _agentCanExecute('swap');
-    var estop = false;
-    try { if(typeof AIWallet !== 'undefined' && AIWallet.isEmergencyStopped) estop = AIWallet.isEmergencyStopped(); } catch(_e){}
-
-    if(estop) return R.intro('Emergency Stop active — batch swaps are frozen.') +
-      R.card(R.head('alert-triangle','Frozen',{text:'ESTOP',cls:'danger'}), R.row('Swaps',''+count+' blocked','red'));
-
-    var permCheck = _requirePermit('swap', totalAmt, tIn, 'Arc Mainnet', '', 'Batch ' + count + ' swaps of ' + swapAmt + ' ' + tIn + ' → ' + tOut, msg);
-    if(typeof permCheck === 'string') return permCheck;
-
-    if(!canExec) {
-      return R.intro('Found <strong>' + count + '</strong> swap(s) but Circle AI Smart Wallet is not authorized.') +
-        R.card(R.head('arrows-exchange','Batch Swap — ' + count + ' ops',{text:'Blocked',cls:'pending'}),
-          R.row('Swap', swapAmt + ' ' + tIn + ' → ' + tOut, 'teal') +
-          R.row('Total', '<strong>' + totalAmt.toFixed(2) + ' ' + tIn + '</strong>', 'green') +
-          R.row('Agent', 'Not authorized for swap execution', 'red'),
-          R.actions({icon:'shield-check',label:'Grant Permission',cls:'primary',action:"autonomaSendQuick('allow agent to swap')"}));
-    }
-
-    autUI('ai', R.intro('Executing <strong style="color:#06F7E9">' + count + '</strong> swap(s): ' + swapAmt + ' ' + tIn + ' → ' + tOut + ' via Circle AI Smart Wallet...') +
-      '<div style="font-size:9px;color:var(--muted2);margin-top:4px">Sequential. Security: Permission → Risk → Policy → Balance → Gas → Simulation per swap.</div>');
-
-    var summary = { found: count, executed: 0, failed: 0, results: [], txHashes: [] };
-    var startTime = Date.now();
-
-    for(var i = 0; i < count; i++){
-      try {
-        var intent = {
-          op: 'swap', name: 'Batch Swap #' + (i+1) + '/' + count + ': ' + swapAmt + ' ' + tIn + ' → ' + tOut,
-          amount: swapAmt, token: tIn, swapToToken: tOut,
-          network: 'Arc_Mainnet', freq: 'once', source: 'batch-swap'
-        };
-
-        var intentId = null;
-        try {
-          if(typeof AIWallet !== 'undefined' && AIWallet.submitIntent){
-            intentId = AIWallet.submitIntent(intent);
-          }
-        } catch(_e){}
-
-        if(intentId){
-          summary.executed++;
-          summary.results.push({ num: i+1, op: 'SWAP ' + swapAmt + ' ' + tIn + ' → ' + tOut, status: 'submitted', intentId: intentId || '' });
-        } else {
-          try {
-            if(typeof _agentExecuteOp === 'function'){
-              await _agentExecuteOp('swap', swapAmt, tIn, JSON.stringify({swapTo: tOut}));
-              summary.executed++;
-              summary.results.push({ num: i+1, op: 'SWAP ' + swapAmt + ' ' + tIn + ' → ' + tOut, status: 'executed' });
-            } else {
-              summary.failed++;
-              summary.results.push({ num: i+1, op: 'SWAP ' + swapAmt + ' ' + tIn + ' → ' + tOut, status: 'failed', reason: 'Agent executor unavailable' });
-            }
-          } catch(swErr){
-            summary.failed++;
-            summary.results.push({ num: i+1, op: 'SWAP ' + swapAmt + ' ' + tIn + ' → ' + tOut, status: 'failed', reason: (swErr.message || 'Execution error').slice(0,80) });
-          }
-        }
-
-        if(i < count - 1) await new Promise(function(r){ setTimeout(r, 1200); });
-      } catch(e){
-        summary.failed++;
-        summary.results.push({ num: i+1, op: 'SWAP ' + swapAmt + ' ' + tIn + ' → ' + tOut, status: 'failed', reason: (e.message || 'Unknown error').slice(0,80) });
-      }
-    }
-
-    var duration = ((Date.now() - startTime) / 1000).toFixed(1);
-    var statusText = summary.failed > 0 ? 'COMPLETED WITH ERRORS' : 'SUCCESS';
-    var statusCls = summary.failed > 0 ? 'pending' : 'live';
-    var resHtml = summary.results.map(function(r){
-      var c = r.status === 'submitted' || r.status === 'executed' ? 'var(--green)' : 'var(--red)';
-      var ic = r.status === 'submitted' || r.status === 'executed' ? 'check' : 'x';
-      return '<div style="font-size:8.5px;padding:2px 0;border-bottom:1px solid rgba(255,255,255,.03);display:flex;gap:6px;align-items:center">' +
-        '<span style="color:var(--muted2);width:30px">#' + r.num + '</span>' +
-        '<i class="ti ti-' + ic + '" style="color:' + c + ';font-size:10px"></i>' +
-        '<span style="color:var(--text);flex:1">' + esc(r.op) + '</span>' +
-        '<span style="color:' + c + ';font-size:7.5px;text-transform:uppercase">' + r.status + '</span>' +
-        (r.reason ? ' <span style="color:var(--red);font-size:7px">' + esc(r.reason.slice(0,40)) + '</span>' : '') +
-        '</div>';
-    }).join('');
-
-    return R.intro('<strong style="color:' + (summary.executed > 0 ? 'var(--green)' : 'var(--red)') + '">' + summary.executed + '/' + summary.found + '</strong> swaps completed in <strong>' + duration + 's</strong>.') +
-      R.card(R.head('arrows-exchange','Batch Swap — Summary',{text:statusText,cls:statusCls}),
-        R.row('Swaps', count + ' × ' + swapAmt + ' ' + tIn + ' → ' + tOut, 'teal') +
-        R.row('Total Volume', '<strong>' + totalAmt.toFixed(2) + ' ' + tIn + '</strong>', 'green') +
-        R.row('Executed', summary.executed + '', 'green') +
-        R.row('Failed', summary.failed + '', summary.failed > 0 ? 'red' : '') +
-        R.sep() + '<div style="max-height:280px;overflow-y:auto">' + resHtml + '</div>',
-        R.actions(
-          {icon:'refresh',label:'Repeat Batch',cls:'primary',action:"autonomaSendQuick('batch swap " + count + " " + swapAmt + " " + tIn + " to " + tOut + "')"}
-        )) +
-      '<div style="font-size:8px;color:var(--muted2);margin-top:4px">Security enforced: Permission → Risk → Policy → Balance → Gas → Simulation before each swap.</div>';
+    try {
+      const countMatch = msg.match(/\b(\d+)\s*(?:swaps?|trocas|times?|vezes|x)\b/i);
+      const count = Number(countMatch?.[1] || params.count || 1);
+      const {names,amounts} = AgentFinance.parts(msg.replace(countMatch?.[0] || '', ' '));
+      const token = names[0] || AgentFinance.token(params.token);
+      const out = names[1] || AgentFinance.token(params.swapToToken || params.toToken);
+      if (!Number.isSafeInteger(count) || count < 1 || amounts.length > 1 || !out || token === out || names.length > 2)
+        return R.intro('Check the swap count, amount and both assets.');
+      const amount = AgentFinance.decimal(amounts[0] ?? params.amount,AgentFinance.units[token]);
+      return _submitFinancialRows(params,msg,Array.from({length:count},()=>({amount,token,swapToToken:out})),'swap','Batch Swap','arrows-exchange');
+    } catch(e) { return R.intro(esc(e.message)); }
   }
 
-  // ══════════════════════════════════════════════════════════
-  //  MASS PAYMENT — Up to 50 same-chain payments via Circle AI Smart Wallet
-  //  Supports pasted addresses, uniform/different amounts, CSV files.
-  //  Sequential execution. Failure of one does NOT stop the rest.
-  // ══════════════════════════════════════════════════════════
   async function _handleMassPayment(params, msg){
     var low = (msg || '').toLowerCase();
     var walletOk = typeof walletAddress !== 'undefined' && walletAddress;
@@ -65824,62 +65772,13 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     try { if(typeof AIWallet !== 'undefined' && AIWallet.isEmergencyStopped) estop = AIWallet.isEmergencyStopped(); } catch(_e){}
     if(estop) return R.intro('Emergency Stop active — mass payments frozen.');
 
-    // Parse recipients, count, amounts from message
-    var recipients = [];
-    var token = 'USDC';
-    var maxCount = 50;
-
-    // Detect count: "N payments", "N addresses"
-    var countM = msg.match(/\b(\d+)\s*(?:payments?|pagamentos?|addresses?|endere[çc]os?|recipients?)\b/i);
-    var count = countM ? parseInt(countM[1]) : 0;
-
-    // Detect token
-    var tknM = msg.match(/(\d+(?:\.\d+)?)\s*(usdc|eurc|cirbtc)/i);
-    if(tknM){ token = tknM[2].toUpperCase() === 'CIRBTC' ? 'cirBTC' : tknM[2].toUpperCase(); }
-
-    // Detect uniform amount: "N USDC each", "of N USDC", "send N USDC"
-    var uniformAmt = 0;
-    var amtM = msg.match(/\b(\d+(?:\.\d+)?)\s*(usdc|eurc|cirbtc)?\s*(?:each|cada|per|por|of|de)\b/i);
-    if(amtM) uniformAmt = parseFloat(amtM[1]);
-    if(!uniformAmt && params.amount && params.amount > 0 && params.amount <= 1000){
-      uniformAmt = params.amount;
-    }
-
-    // Parse addresses from message
-    var rawAddrs = msg.match(/0x[a-fA-F0-9]{40}/g);
-    if(rawAddrs && rawAddrs.length > 0){
-      // Try pair pattern: amount + address per recipient
-      var pairRe = /(\d+(?:\.\d+)?)\s*(usdc|eurc|cirbtc)?\s*(?:to\s+|[\-–>]+\s*)?(0x[a-fA-F0-9]{40})/gi;
-      var pairMatches = [];
-      var pm;
-      while((pm = pairRe.exec(msg)) !== null){
-        pairMatches.push({ addr: pm[3], amount: parseFloat(pm[1]) });
-      }
-      if(pairMatches.length > 0){
-        recipients = pairMatches;
-      } else if(uniformAmt > 0){
-        rawAddrs.forEach(function(a){ recipients.push({ addr: a, amount: uniformAmt }); });
-      } else if(count > 0 && count <= maxCount){
-        recipients = rawAddrs.slice(0, count).map(function(a){ return { addr: a, amount: uniformAmt || 10 }; });
-      } else {
-        // Just use all addresses with default amount
-        rawAddrs.slice(0, maxCount).forEach(function(a){ recipients.push({ addr: a, amount: uniformAmt || 10 }); });
-      }
-    }
-
-    // Check for CSV data in message (from file upload)
-    if((!recipients.length || recipients.length <= 1) && /\b(csv|file|upload|txt)\b/i.test(low)){
-      var csvLines = msg.split('\n').filter(function(l){ return /0x[a-fA-F0-9]{40}/.test(l); });
-      csvLines.forEach(function(line){
-        var parts = line.split(/[,\t\s]+/);
-        var addr = parts.find(function(p){ return /^0x[a-fA-F0-9]{40}$/.test(p); });
-        if(addr){
-          var numParts = parts.filter(function(p){ return !isNaN(parseFloat(p)) && parseFloat(p) > 0; });
-          var amt = numParts.length > 0 ? parseFloat(numParts[0]) : (uniformAmt || 10);
-          recipients.push({ addr: addr, amount: amt });
-        }
-      });
-    }
+    let recipients,uniformAmt,token;
+    try {
+      recipients = AgentFinance.payments(msg,params);
+      const {names,amounts} = AgentFinance.parts(msg);
+      token = names[0] || AgentFinance.token(params.token) || '';
+      uniformAmt = amounts.length === 1 && token ? AgentFinance.decimal(amounts[0],AgentFinance.units[token]) : '';
+    } catch(e) { return R.intro(esc(e.message)); }
 
     if(!recipients.length) {
       // Show saved contacts for selection
@@ -65901,13 +65800,13 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
             '<div style="flex:1"><div style="font-size:10px;font-weight:700;color:var(--text)">'+(c.name||'Unnamed')+'</div><div style="font-size:8px;color:var(--muted)"><code style="font-size:8px;color:#a78bfa">'+shortAddr+'</code> · '+chain+'</div></div>'+
             '</div>';
         }).join('');
-        var uAmt = uniformAmt || 10;
-        var uTok = token || 'USDC';
+        var uAmt = uniformAmt;
+        var uTok = token;
         return R.intro('Select recipients for <strong style="color:#4f8ef7">mass payment</strong> ('+savedContacts.length+' saved):') +
           '<div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
             '<span style="font-size:9px;color:var(--muted2)">Amount per:</span>'+
-            '<input id="masspay-uniform-amount" type="number" min="0.01" step="0.01" value="'+uAmt+'" data-val="'+uAmt+'" style="width:80px;background:rgba(0,0,0,.25);border:1px solid var(--border);color:var(--text);padding:4px 8px;border-radius:6px;font-size:9px"/>'+
-            '<select id="masspay-uniform-token" data-val="'+uTok+'" style="width:80px;background:rgba(0,0,0,.25);border:1px solid var(--border);color:var(--text);padding:4px 8px;border-radius:6px;font-size:9px"><option'+(uTok==='USDC'?' selected':'')+'>USDC</option><option'+(uTok==='EURC'?' selected':'')+'>EURC</option><option'+(uTok==='cirBTC'?' selected':'')+'>cirBTC</option></select>'+
+            '<input id="masspay-uniform-amount" type="text" inputmode="decimal" value="'+uAmt+'" data-val="'+uAmt+'" style="width:80px;background:rgba(0,0,0,.25);border:1px solid var(--border);color:var(--text);padding:4px 8px;border-radius:6px;font-size:9px"/>'+
+            '<select id="masspay-uniform-token" data-val="'+uTok+'" style="width:80px;background:rgba(0,0,0,.25);border:1px solid var(--border);color:var(--text);padding:4px 8px;border-radius:6px;font-size:9px"><option value=""'+(!uTok?' selected':'')+'>—</option><option'+(uTok==='USDC'?' selected':'')+'>USDC</option><option'+(uTok==='EURC'?' selected':'')+'>EURC</option><option'+(uTok==='cirBTC'?' selected':'')+'>cirBTC</option></select>'+
           '</div>'+
           '<div style="max-height:280px;overflow-y:auto;margin-top:6px">'+contactItems+'</div>'+
           '<div style="margin-top:8px;display:flex;gap:6px;align-items:center">'+
@@ -65922,8 +65821,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         '<textarea id="masspay-paste" placeholder="0x123... 10&#10;0x456... 25&#10;0x789... 50" style="width:100%;height:100px;background:rgba(0,0,0,.25);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:8px;font-size:9px;font-family:monospace;resize:vertical;margin-top:6px"></textarea>' +
         '<div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">'+
           '<span style="font-size:9px;color:var(--muted2)">Default amount:</span>'+
-          '<input id="masspay-uniform-amount" type="number" min="0.01" step="0.01" value="'+(uniformAmt||10)+'" data-val="'+(uniformAmt||10)+'" style="width:80px;background:rgba(0,0,0,.25);border:1px solid var(--border);color:var(--text);padding:4px 8px;border-radius:6px;font-size:9px"/>'+
-          '<select id="masspay-uniform-token" data-val="'+(token||'USDC')+'" style="width:80px;background:rgba(0,0,0,.25);border:1px solid var(--border);color:var(--text);padding:4px 8px;border-radius:6px;font-size:9px"><option'+(token==='USDC'?' selected':'')+'>USDC</option><option'+(token==='EURC'?' selected':'')+'>EURC</option><option'+(token==='cirBTC'?' selected':'')+'>cirBTC</option></select>'+
+          '<input id="masspay-uniform-amount" type="text" inputmode="decimal" value="'+(uniformAmt||10)+'" data-val="'+(uniformAmt||10)+'" style="width:80px;background:rgba(0,0,0,.25);border:1px solid var(--border);color:var(--text);padding:4px 8px;border-radius:6px;font-size:9px"/>'+
+          '<select id="masspay-uniform-token" data-val="'+(token||'USDC')+'" style="width:80px;background:rgba(0,0,0,.25);border:1px solid var(--border);color:var(--text);padding:4px 8px;border-radius:6px;font-size:9px"><option value=""'+(!token?' selected':'')+'>—</option><option'+(token==='USDC'?' selected':'')+'>USDC</option><option'+(token==='EURC'?' selected':'')+'>EURC</option><option'+(token==='cirBTC'?' selected':'')+'>cirBTC</option></select>'+
         '</div>'+
         '<div style="margin-top:8px;display:flex;gap:6px">'+
           '<button class="aut-act primary" onclick="var v=document.getElementById(\'masspay-paste\').value.trim();if(v)autonomaSendQuick(\'mass payment \'+v)"><i class="ti ti-arrow-right"></i>Proceed with Pasted</button>'+
@@ -65931,104 +65830,60 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         '<div style="font-size:9px;color:var(--muted2);margin-top:6px">Or <span style="color:#06F7E9;cursor:pointer" onclick="showPage(\'recipients\')">add contacts</span> first, or <span style="color:#06F7E9;cursor:pointer" onclick="document.getElementById(\'aut-csv-input\')?.click()">upload CSV</span>.</div>';
     }
 
-    recipients = recipients.slice(0, maxCount);
-    var totalAmt = recipients.reduce(function(s,r){ return s + r.amount; }, 0);
-    var canExec = _agentCanExecute('payment');
-
-    var permCheck = _requirePermit('payment', totalAmt, token, 'Arc Mainnet', '', 'Mass payment to ' + recipients.length + ' recipients (' + totalAmt.toFixed(2) + ' ' + token + ')', msg);
-    if(typeof permCheck === 'string') return permCheck;
-
-    if(!canExec){
-      return R.intro('Found <strong>' + recipients.length + '</strong> recipients, but Circle AI Smart Wallet not authorized for payments.') +
-        R.card(R.head('send','Mass Payment',{text:'Blocked',cls:'pending'}),
-          R.row('Recipients', recipients.length + '', 'teal') +
-          R.row('Total', totalAmt.toFixed(2) + ' ' + token, 'green') +
-          R.row('Agent', 'Not authorized', 'red'),
-          R.actions({icon:'shield-check',label:'Grant Permission',cls:'primary',action:"autonomaSendQuick('allow agent to make payments')"}));
-    }
-
-    autUI('ai', R.intro('Executing <strong style="color:#4f8ef7">' + recipients.length + '</strong> payment(s) via Circle AI Smart Wallet...') +
-      '<div style="font-size:9px;color:var(--muted2);margin-top:4px">Total: <b>' + totalAmt.toFixed(2) + ' ' + token + '</b> · Chain: Arc Mainnet · Sequential.</div>');
-
-    var summary = { found: recipients.length, executed: 0, failed: 0, results: [] };
-    var startTime = Date.now();
-
-    for(var i = 0; i < recipients.length; i++){
-      try {
-        var r = recipients[i];
-        var intent = {
-          op: 'payment', name: 'Mass Payment #' + (i+1) + '/' + recipients.length,
-          amount: r.amount, token: token, to: r.addr,
-          network: 'Arc_Mainnet', freq: 'once', source: 'mass-payment'
-        };
-
-        var intentId = null;
-        try {
-          if(typeof AIWallet !== 'undefined' && AIWallet.submitIntent){
-            intentId = AIWallet.submitIntent(intent);
-          }
-        } catch(_e){}
-
-        if(intentId){
-          summary.executed++;
-          summary.results.push({ num: i+1, addr: r.addr, amount: r.amount, status: 'submitted', intentId: intentId || '' });
-        } else {
-          try {
-            if(typeof _agentExecuteOp === 'function'){
-              await _agentExecuteOp('payment', r.amount, token, JSON.stringify({address: r.addr}));
-              summary.executed++;
-              summary.results.push({ num: i+1, addr: r.addr, amount: r.amount, status: 'executed' });
-            } else {
-              summary.failed++;
-              summary.results.push({ num: i+1, addr: r.addr, amount: r.amount, status: 'failed', reason: 'Executor unavailable' });
-            }
-          } catch(payErr){
-            summary.failed++;
-            summary.results.push({ num: i+1, addr: r.addr, amount: r.amount, status: 'failed', reason: (payErr.message||'Error').slice(0,60) });
-          }
-        }
-
-        if(i < recipients.length - 1) await new Promise(function(r2){ setTimeout(r2, 1000); });
-      } catch(e){
-        summary.failed++;
-        summary.results.push({ num: i+1, addr: (recipients[i]||{}).addr || '?', amount: (recipients[i]||{}).amount || 0, status: 'failed', reason: (e.message||'Error').slice(0,60) });
-      }
-    }
-
-    var duration = ((Date.now() - startTime) / 1000).toFixed(1);
-    var resHtml = summary.results.map(function(r){
-      var c = r.status === 'submitted' || r.status === 'executed' ? 'var(--green)' : 'var(--red)';
-      var ic = r.status === 'submitted' || r.status === 'executed' ? 'check' : 'x';
-      var sh = r.addr ? r.addr.slice(0,6) + '...' + r.addr.slice(-4) : '?';
-      return '<div style="font-size:8.5px;padding:2px 0;border-bottom:1px solid rgba(255,255,255,.03);display:flex;gap:6px;align-items:center">' +
-        '<span style="color:var(--muted2);width:28px">#' + r.num + '</span>' +
-        '<i class="ti ti-' + ic + '" style="color:' + c + ';font-size:10px"></i>' +
-        '<code style="font-size:8px;color:#a78bfa">' + esc(sh) + '</code>' +
-        '<span style="color:var(--text)">' + r.amount.toFixed(2) + ' ' + token + '</span>' +
-        '<span style="color:' + c + ';font-size:7px;text-transform:uppercase;margin-left:auto">' + r.status + '</span>' +
-        (r.reason ? ' <span style="color:var(--red);font-size:7px">' + esc(r.reason.slice(0,30)) + '</span>' : '') +
-        '</div>';
-    }).join('');
-
-    return R.intro('<strong style="color:var(--green)">' + summary.executed + '/' + summary.found + '</strong> payments completed in <strong>' + duration + 's</strong>.') +
-      R.card(R.head('send','Mass Payment — Summary',{text:summary.failed?'PARTIAL':'COMPLETE',cls:summary.failed?'pending':'live'}),
-        R.row('Payments', summary.found + ' on Arc Mainnet', 'teal') +
-        R.row('Executed', summary.executed + '', 'green') +
-        R.row('Failed', summary.failed + '', summary.failed > 0 ? 'red' : '') +
-        R.row('Total Sent', '<strong>' + totalAmt.toFixed(2) + ' ' + token + '</strong>', 'green') +
-        R.sep() + '<div style="max-height:300px;overflow-y:auto">' + resHtml + '</div>',
-        R.actions(
-          {icon:'send',label:'Send Page',cls:'primary',action:"showPage('send')"},
-          {icon:'file-upload',label:'Upload More',cls:'',action:"document.getElementById('aut-csv-input')?.click()"}
-        )) +
-      '<div style="font-size:8px;color:var(--muted2);margin-top:4px">Security: Permission → Risk → Policy → Balance → Gas Reserve enforced per payment.</div>';
+    return _submitFinancialRows(params,msg,recipients,'payment','Mass Payment','send');
   }
 
-  // ══════════════════════════════════════════════════════════
-  //  CROSSCHAIN PAYROLL — Up to 50 cross-chain payments
-  //  Routes via existing CCTP bridge for each payment.
-  //  Sequential execution. Failure of one does NOT stop the rest.
-  // ══════════════════════════════════════════════════════════
+  async function _submitFinancialRows(params,msg,rows,op,label,icon,destination){
+    const scope = AgentFinance.scope();
+    const authOp = op === 'crosschain' ? 'bridge' : op;
+    const requestId = params.toolCallId || params.idempotencyKey || params.requestId || crypto.randomUUID();
+    const totals = AgentFinance.totals(rows);
+    const format = values => Object.entries(values).map(([t,n])=>n+' '+t).join(' · ');
+    if (window.AIWallet?.isEmergencyStopped?.()) return R.intro('Emergency Stop active');
+    for (const [asset,value] of Object.entries(totals)) {
+      const permit = _requirePermit(authOp,value,asset,'Arc Mainnet','',label+' · '+value+' '+asset,msg);
+      if (typeof permit === 'string') return permit;
+    }
+    if (!_agentCanExecute(authOp) && !(op === 'crosschain' && _agentCanExecute(op))) {
+      return R.intro('Circle AI Smart Wallet is not authorized.') +
+        R.card(R.head(icon,label,{text:'Blocked',cls:'pending'}),R.row('Requested',format(totals),'teal'),
+          R.actions({icon:'shield-check',label:'Grant Permission',cls:'primary',action:"autonomaSendQuick('allow agent to "+(authOp === 'payment' ? 'make payments' : authOp)+"')"}));
+    }
+    const results = [];
+    for (const [i,row] of rows.entries()) {
+      if (scope !== AgentFinance.scope()) return R.intro('Wallet changed. Check the original history.');
+      const idempotencyKey = requestId + ':' + i;
+      let state;
+      try {
+        if (window.AIWallet?.submitIntent) {
+          const id = AIWallet.submitIntent({op,name:label+' #'+(i+1),amount:row.amount,token:row.token,
+            to:row.addr,network:'Arc_Mainnet',toNetwork:destination,swapToToken:row.swapToToken,
+            freq:'once',source:'autonoma',idempotencyKey});
+          state = id ? await AIWallet.whenValidated(id) : {status:'rejected'};
+        } else if (typeof _agentExecuteOp === 'function') {
+          const response = await _agentExecuteOp(authOp,row.amount,row.token,JSON.stringify({
+            address:row.addr,swapTo:row.swapToToken,toNetwork:destination,executionId:idempotencyKey
+          }),idempotencyKey);
+          state = {status:response?.ok === false ? 'failed' : 'reconciliation_pending'};
+        } else state = {status:'failed',reason:'Executor unavailable'};
+      } catch(e) { state = {status:'failed',reason:e.message}; }
+      if (scope !== AgentFinance.scope()) return R.intro('Wallet changed. Check the original history.');
+      results.push({...state,...row,op,status:state?.status || 'reconciliation_pending'});
+    }
+    const stats = AgentFinance.summarize(results);
+    const title = stats.confirmed.count === rows.length ? 'Confirmed' : stats.confirmed.count ? 'Partially completed' :
+      stats.pending.count ? 'Pending' : stats.failed.count ? 'Failed' : 'Rejected';
+    const details = results.map((r,i)=>R.row('#'+(i+1)+(r.addr ? ' '+esc(r.addr.slice(0,6)+'…'+r.addr.slice(-4)) : ''),
+      esc(r.amount+' '+r.token+(r.swapToToken?' → '+r.swapToToken:'')+' · '+r.status+(r.reason?' · '+r.reason:'')),
+      r.confirmed?'green':'')).join('');
+    return R.intro(title+' · '+stats.confirmed.count+'/'+stats.requested+' confirmed')+
+      R.card(R.head(icon,label+' — Summary',{text:title,cls:stats.pending.count?'pending':'live'}),
+        (destination ? R.row('Destination',esc(destination),'teal'):'') +
+        R.row('Requested',stats.requested+' · '+format(totals),'teal')+R.row('Accepted',String(stats.accepted),'')+
+        ['pending','confirmed','failed','rejected'].map(k=>R.row(k,stats[k].count+' '+format(stats[k].amounts),k==='confirmed'?'green':'')).join('')+
+        R.sep()+details,R.actions({icon:'list',label:'History',action:"showPage('aiwallet');AIWallet.showTab('history')"}));
+  }
+
   async function _handleCrosschainPayroll(params, msg){
     var low = (msg || '').toLowerCase();
     var walletOk = typeof walletAddress !== 'undefined' && walletAddress;
@@ -66040,38 +65895,18 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
 
     // Detect destination chain
     var destLabels = {arbitrum:'Arbitrum',base:'Base',ethereum:'Ethereum',polygon:'Polygon',optimism:'Optimism',arc:'Arc_Mainnet'};
-    var destChain = 'Arbitrum';
-    for(var dk in destLabels){
-      if(low.indexOf(dk) !== -1){ destChain = destLabels[dk]; break; }
-    }
-
-    // Parse count, amount, token
-    var countM = msg.match(/\b(\d+)\s*(?:payments?|pagamentos?|cross.chain|crosschain)\b/i);
-    var count = countM ? parseInt(countM[1]) : (params.amount || 10);
-    count = Math.min(Math.max(1, count), 50);
-    var amt = params.amount || 10;
-    if(amt > 100) amt = 10; // count parsed as amount — fix
-
-    var token = 'USDC';
-    var tknM = msg.match(/(\d+(?:\.\d+)?)\s*(usdc|eurc|cirbtc)/i);
-    if(tknM){ token = tknM[2].toUpperCase() === 'CIRBTC' ? 'cirBTC' : tknM[2].toUpperCase(); amt = parseFloat(tknM[1]); }
-
-    var totalAmt = amt * count;
-    var chainLabel = destChain.replace(/_/g,' ');
-    var canExec = _agentCanExecute('bridge') || _agentCanExecute('crosschain');
-
-    // Parse recipient addresses from message
-    var rawAddrs = msg.match(/0x[a-fA-F0-9]{40}/g);
-    var recipients = [];
-    if(rawAddrs && rawAddrs.length > 0){
-      recipients = rawAddrs.slice(0, count).map(function(a){ return { addr: a, amount: amt }; });
-    }
-
-    // Permission check for total
-    var permCheck = _requirePermit('bridge', totalAmt, token, 'Arc Mainnet', '', 'Cross-chain payroll to ' + chainLabel + ' (' + count + ' × ' + amt + ' ' + token + ')', msg);
-    if(typeof permCheck === 'string') return permCheck;
-
-    if(!canExec || !recipients.length){
+    const matches = Object.keys(destLabels).filter(k=>new RegExp('\\b'+k+'\\b','i').test(low));
+    const destChain = destLabels[matches.filter(k=>k!=='arc')[0]] || destLabels[String(params.toNetwork || '').toLowerCase()];
+    if (!destChain || matches.filter(k=>k!=='arc').length > 1) return R.intro('Specify the destination network.');
+    const chainLabel = destChain.replace(/_/g,' ');
+    let recipients,token,amt;
+    try {
+      recipients = AgentFinance.payments(msg,params);
+      const {names,amounts} = AgentFinance.parts(msg);
+      token = names[0] || AgentFinance.token(params.token) || '';
+      amt = amounts.length === 1 && token ? AgentFinance.decimal(amounts[0],AgentFinance.units[token]) : '';
+    } catch(e) { return R.intro(esc(e.message)); }
+    if (!recipients.length) {
       // Show saved contacts if no addresses provided
       var savedContacts = [];
       try {
@@ -66099,7 +65934,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           '<div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
             '<span style="font-size:9px;color:var(--muted2)">Chain:</span>'+chainSelect+
             '<span style="font-size:9px;color:var(--muted2)">Amount:</span>'+
-            '<input id="xpay-uniform-amount" type="number" min="0.01" step="0.01" value="'+amt+'" data-val="'+amt+'" style="width:80px;background:rgba(0,0,0,.25);border:1px solid var(--border);color:var(--text);padding:4px 8px;border-radius:6px;font-size:9px"/>'+
+            '<input id="xpay-uniform-amount" type="text" inputmode="decimal" value="'+amt+'" data-val="'+amt+'" style="width:80px;background:rgba(0,0,0,.25);border:1px solid var(--border);color:var(--text);padding:4px 8px;border-radius:6px;font-size:9px"/>'+
             '<select id="xpay-uniform-token" data-val="'+token+'" style="width:80px;background:rgba(0,0,0,.25);border:1px solid var(--border);color:var(--text);padding:4px 8px;border-radius:6px;font-size:9px"><option'+(token==='USDC'?' selected':'')+'>USDC</option><option'+(token==='EURC'?' selected':'')+'>EURC</option><option'+(token==='cirBTC'?' selected':'')+'>cirBTC</option></select>'+
           '</div>'+
           '<div style="max-height:280px;overflow-y:auto;margin-top:6px">'+contactItems+'</div>'+
@@ -66111,104 +65946,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           '<div style="font-size:9px;color:var(--muted2);margin-top:6px">Or <span style="color:#06F7E9;cursor:pointer" onclick="showPage(\'recipients\')">manage contacts</span> or <span style="color:#06F7E9;cursor:pointer" onclick="document.getElementById(\'aut-csv-input\')?.click()">upload CSV</span>.</div>';
       }
 
-      var infoCard = R.card(R.head('world','Cross-Chain Payroll — ' + count + ' ops',{text:'Setup',cls:'live'}),
-        R.row('Destination', chainLabel, 'teal') +
-        R.row('Count', count + ' payments', '') +
-        R.row('Amount', amt + ' ' + token + ' each · Total: ' + totalAmt.toFixed(2) + ' ' + token, 'green') +
-        (recipients.length ? R.row('Addresses', recipients.length + ' found in message', 'green') :
-          R.row('Addresses', 'Provide addresses or select from contacts', 'yellow')) +
-        R.row('Agent', canExec ? 'Ready via CCTP' : 'Not authorized for bridge', canExec ? 'green' : 'red'),
-        canExec && recipients.length ? R.actions({icon:'player-play',label:'Execute Payroll',cls:'primary',action:"autonomaSendQuick('crosschain payroll " + count + " payments " + amt + " " + token + " to " + chainLabel + " " + recipients.map(function(r){return r.addr;}).join(' ') + "')"}) :
-        R.actions({icon:'shield-check',label:'Authorize Bridge',cls:'primary',action:"autonomaSendQuick('allow agent to bridge')"}));
-      return R.intro('Cross-chain payroll: <strong>' + count + '</strong> × <strong>' + amt + ' ' + token + '</strong> to <strong>' + chainLabel + '</strong>.') + infoCard;
+      return R.intro('Provide the recipients, amounts and assets for '+chainLabel+'.')+
+        R.actions({icon:'upload',label:'Upload CSV',action:"document.getElementById('aut-file-input').click()"});
     }
-
-    // Execute
-    autUI('ai', R.intro('Executing <strong style="color:#a78bfa">' + recipients.length + '</strong> cross-chain payment(s) to <strong>' + chainLabel + '</strong> via Circle AI Smart Wallet + CCTP...') +
-      '<div style="font-size:9px;color:var(--muted2);margin-top:4px">Total: <b>' + totalAmt.toFixed(2) + ' ' + token + '</b>. Sequential via CCTP bridge. Failure of one does not stop the rest.</div>');
-
-    var summary = { found: recipients.length, executed: 0, failed: 0, results: [], txHashes: [] };
-    var startTime = Date.now();
-
-    for(var i = 0; i < recipients.length; i++){
-      try {
-        var r = recipients[i];
-        var intent = {
-          op: 'crosschain', name: 'CrossChain #' + (i+1) + '/' + recipients.length + ' to ' + chainLabel,
-          amount: r.amount, token: token, to: r.addr,
-          network: 'Arc_Mainnet', toNetwork: destChain,
-          freq: 'once', source: 'crosschain-payroll'
-        };
-
-        var intentId = null;
-        try {
-          if(typeof AIWallet !== 'undefined' && AIWallet.submitIntent){
-            intentId = AIWallet.submitIntent(intent);
-          }
-        } catch(_e){}
-
-        if(intentId){
-          summary.executed++;
-          summary.results.push({ num: i+1, addr: r.addr, amount: r.amount, status: 'submitted', intentId: intentId });
-        } else {
-          // Fallback via _agentExecuteOp
-          try {
-            var xDomainMap = { Ethereum: 0, Base: 6, Arbitrum: 3, Optimism: 2, Polygon: 7 };
-            var domain = xDomainMap[destChain] || 6;
-            if(typeof _agentExecuteOp === 'function'){
-              await _agentExecuteOp('bridge', r.amount, token, JSON.stringify({address: r.addr, domain: domain, toNetwork: destChain}));
-              summary.executed++;
-              summary.results.push({ num: i+1, addr: r.addr, amount: r.amount, status: 'executed' });
-            } else {
-              summary.failed++;
-              summary.results.push({ num: i+1, addr: r.addr, amount: r.amount, status: 'failed', reason: 'Executor unavailable' });
-            }
-          } catch(xErr){
-            summary.failed++;
-            summary.results.push({ num: i+1, addr: r.addr, amount: r.amount, status: 'failed', reason: (xErr.message||'Error').slice(0,60) });
-          }
-        }
-
-        if(i < recipients.length - 1) await new Promise(function(r3){ setTimeout(r3, 2000); });
-      } catch(e){
-        summary.failed++;
-        summary.results.push({ num: i+1, addr: recipients[i].addr || '?', amount: recipients[i].amount || 0, status: 'failed', reason: (e.message||'Error').slice(0,60) });
-      }
-    }
-
-    var duration = ((Date.now() - startTime) / 1000).toFixed(1);
-    var resHtml = summary.results.map(function(r){
-      var c = r.status === 'submitted' || r.status === 'executed' ? 'var(--green)' : 'var(--red)';
-      var ic = r.status === 'submitted' || r.status === 'executed' ? 'check' : 'x';
-      var sh = r.addr ? r.addr.slice(0,6) + '...' + r.addr.slice(-4) : '?';
-      return '<div style="font-size:8.5px;padding:2px 0;border-bottom:1px solid rgba(255,255,255,.03);display:flex;gap:6px;align-items:center">' +
-        '<span style="color:var(--muted2);width:28px">#' + r.num + '</span>' +
-        '<i class="ti ti-' + ic + '" style="color:' + c + ';font-size:10px"></i>' +
-        '<code style="font-size:8px;color:#a78bfa">' + esc(sh) + '</code> → ' +
-        '<span style="color:var(--text)">' + r.amount.toFixed(2) + ' ' + token + '</span>' +
-        '<span style="color:' + c + ';font-size:7px;text-transform:uppercase;margin-left:auto">' + r.status + '</span>' +
-        (r.reason ? ' <span style="color:var(--red);font-size:7px">' + esc(r.reason.slice(0,30)) + '</span>' : '') +
-        '</div>';
-    }).join('');
-
-    return R.intro('<strong style="color:var(--green)">' + summary.executed + '/' + summary.found + '</strong> cross-chain payments completed to <strong>' + chainLabel + '</strong> in <strong>' + duration + 's</strong>.') +
-      R.card(R.head('world','Cross-Chain Payroll — Summary',{text:summary.failed?'PARTIAL':'COMPLETE',cls:summary.failed?'pending':'live'}),
-        R.row('Destination', chainLabel, 'teal') +
-        R.row('Payments', summary.found + ' via CCTP bridge', '') +
-        R.row('Executed', summary.executed + '', 'green') +
-        R.row('Failed', summary.failed + '', summary.failed > 0 ? 'red' : '') +
-        R.row('Total', '<strong>' + (summary.executed * amt).toFixed(2) + ' ' + token + '</strong>', 'green') +
-        R.sep() + '<div style="max-height:300px;overflow-y:auto">' + resHtml + '</div>',
-        R.actions(
-          {icon:'world',label:'Bridge Page',cls:'primary',action:"showPage('bridge')"},
-          {icon:'refresh',label:'Execute Again',cls:'',action:"autonomaSendQuick('crosschain payroll " + count + " payments to " + chainLabel + "')"}
-        )) +
-      '<div style="font-size:8px;color:var(--muted2);margin-top:4px">CCTP bridge with security: Permission → Risk → Policy → Balance → Simulation per payment. One tx at a time.</div>';
+    return _submitFinancialRows(params,msg,recipients,'crosschain','Cross-Chain Payroll','world',destChain);
   }
-
-  // ══════════════════════════════════════════════════════════
-  //  CONTACTS / RECIPIENTS — Show, search, and operate
-  // ══════════════════════════════════════════════════════════
 
   function autShowContacts(msg) {
     window._contactSel = [];
@@ -67210,16 +66952,12 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
 
     // Verify balance first
     try {
-      var USDC_ADDR = '0x3600000000000000000000000000000000000000';
-      var balAbi = ['function balanceOf(address) view returns (uint256)'];
-      var usdc = new ethers.Contract(USDC_ADDR, balAbi, provider);
-      var bal = await usdc.balanceOf(agentAddr);
-      var balFloat = parseFloat(ethers.formatUnits(bal, 6));
-      if(balFloat < amount){
-        _agentStateMsg(execId, 'FAILED', 'Insufficient balance: '+balFloat.toFixed(2)+' USDC (need '+amount+')');
-        return { ok: false, error: 'Insufficient balance: '+balFloat.toFixed(2)+' USDC (need '+amount+')' };
-      }
-    } catch(e){}
+      const meta = TOKEN_REGISTRY[tokenIn];
+      if (!meta?.address || meta.decimals !== AgentFinance.units[tokenIn]) return {ok:false,error:'Check input asset'};
+      const contract = new ethers.Contract(meta.address,['function balanceOf(address) view returns (uint256)'],provider);
+      const balance = await contract.balanceOf(agentAddr);
+      if (balance < AgentFinance.atomic(amount,meta.decimals)) return {ok:false,error:'Insufficient '+tokenIn+' balance'};
+    } catch (e) {return {ok:false,error:'Swap balance unavailable'};}
 
     var startTime = Date.now();
     var lastTxHash = '';
@@ -67351,6 +67089,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   async function _agentExecuteBridge(amount, destDomain, destChainName, calldataId, sourceChainId, recipientAddr, executionId){
     var execId = 'exec_' + Date.now();
     var chainId = Number(sourceChainId) || 5042; // default: Arc Mainnet
+    const originScope = AgentFinance.scope();
+    if (destDomain == null || destDomain === '' || !Number.isInteger(Number(destDomain))) return {ok:false,error:'Missing destination'};
     if (!executionId) executionId = 'chat_' + Date.now() + '_' + Math.random().toString(36).substr(2, 8);
 
     var cctpCfg = (typeof ElligenteCCTP !== 'undefined' && ElligenteCCTP.CCTP_CONFIG) ? ElligenteCCTP.CCTP_CONFIG[String(chainId)] : null;
@@ -67435,11 +67175,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       var usdc = new ethers.Contract(USDC_ADDR, balAbi, provider);
       var bal = await usdc.balanceOf(agentAddr);
       var balFloat = parseFloat(ethers.formatUnits(bal, 6));
-      if(balFloat < amount){
+      if(bal < AgentFinance.atomic(amount,6)){
         _agentStateMsg(execId, 'FAILED', 'Insufficient balance: '+balFloat.toFixed(2)+' USDC (need '+amount+')');
         return { ok: false, error: 'Insufficient balance: '+balFloat.toFixed(2)+' USDC (need '+amount+')' };
       }
-    } catch(e){}
+    } catch(e){return {ok:false,error:'Bridge balance unavailable'};}
 
     var startTime = Date.now();
     var lastTxHash = '';
@@ -67463,7 +67203,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           var cctpIface = new ethers.Interface(['function depositForBurn(uint256 amount, uint32 destinationDomain, bytes32 mintRecipient, address burnToken, bytes32 destinationCaller, uint256 maxFee, uint32 minFinalityThreshold)']);
           calldata = cctpIface.encodeFunctionData('depositForBurn', [
             ethers.parseUnits(String(amount), 6),
-            Number(destDomain) || 6,
+            Number(destDomain),
             mintRecipient,
             USDC_ADDR,
             ethers.ZeroHash,
@@ -67508,15 +67248,15 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           if(txData.method === 'depositForBurn'){
             broadcastOpts = {
               operation: 'bridge',
-              executionId: executionId,
+              executionId: executionId + ':burn',
               amount: amount,
               destination: payoutRecipient || agentAddr,
-              circle: { type: 'bridge', amount: ethers.parseUnits(String(amount), 6).toString(), destinationDomain: Number(destDomain) || 6, mintRecipient: mintRecipient }
+              circle: { type: 'bridge', amount: ethers.parseUnits(String(amount), 6).toString(), destinationDomain: Number(destDomain), mintRecipient: mintRecipient }
             };
           } else if(txData.method === 'approve'){
             broadcastOpts = {
               operation: 'bridge',
-              executionId: executionId,
+              executionId: executionId + ':approve',
               amount: amount,
               destination: null,
               circle: { type: 'contractExecution', contractAddress: USDC_ADDR, abiFunctionSignature: 'approve(address,uint256)', abiParameters: [MESSENGER_ADDR, ethers.parseUnits(String(amount), 6).toString()] }
@@ -67566,7 +67306,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     // ── CCTP Attestation Polling ──
     var attestResult = null;
     try {
-      var destDomainNum = Number(destDomain) || 6;
+      var destDomainNum = Number(destDomain);
       var IRIS_V2_URL = 'https://iris-api.circle.com/v2/messages/';
       _agentStateMsg(execId, 'ATTESTING', 'Polling Circle Iris for attestation (src domain '+srcDomain+', dest '+destDomainNum+')...');
 
@@ -67612,7 +67352,14 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     }
 
     // ── STEP: receiveMessage on destination chain ──
-    var mintTxHash = null;
+    var mintTxHash = null, destinationConfirmed = false;
+    function pendingDestination(error) {
+      _agentStateMsg(execId,'CONFIRMING',error);
+      _agentGateClaimDone(bridgeGate.claimKey,'submitted',lastTxHash);
+      return {ok:true,txHash:lastTxHash,mintTxHash,crossChainPending:true,destinationConfirmed:false,
+        tool:'cctp',toChainId:typeof dk === 'string' ? Number(dk) : null,error};
+    }
+    if (originScope !== AgentFinance.scope()) return pendingDestination('Wallet changed. Review destination receipt.');
     if(attestResult && attestResult.messageBytes && attestResult.attestationSig){
       _agentStateMsg(execId, 'MINTING', 'Calling receiveMessage on '+destChainName+'...');
       try {
@@ -67630,7 +67377,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           // [AUTONOMA-2] Get a signer (never the raw key) via the canonical signer source.
           var destSigner = (typeof AgentWalletManager !== 'undefined' && typeof AgentWalletManager.getSessionSigner === 'function')
             ? await AgentWalletManager.getSessionSigner(destProvider) : null;
-          if (!destSigner) { _agentStateMsg(execId, 'FAILED', 'Circle AI Smart Wallet not available'); return { ok: false, error: 'Circle AI Smart Wallet not available' }; }
+          if (!destSigner || originScope !== AgentFinance.scope()) return pendingDestination('Review destination signing wallet');
           var destMtAbi = ['function receiveMessage(bytes message, bytes attestation) returns (bool)'];
           var destMtContract = new ethers.Contract(destCctpCfg.messageTransmitter, destMtAbi, destSigner);
           var mintTx = await destMtContract.receiveMessage(attestResult.messageBytes, attestResult.attestationSig);
@@ -67638,6 +67385,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           _addAgentResultMsg('<div style="font-size:10px"><span style="color:#06F7E9">receiveMessage submitted on '+destChainName+'</span><br><code style="font-size:8px;color:#a78bfa">'+mintTxHash+'</code></div>', 'pending');
           var mintRcpt = await mintTx.wait();
           if(mintRcpt && mintRcpt.status === 1){
+            destinationConfirmed = true;
             _addAgentResultMsg('<div style="font-size:10px"><span style="color:#22c55e">✓ USDC minted on '+destChainName+'</span><br><span style="color:var(--muted);font-size:8px">Block #'+mintRcpt.blockNumber+'</span></div>', 'success');
           } else {
             _addAgentResultMsg('<div style="font-size:10px;color:#ef4444">✕ receiveMessage reverted on '+destChainName+'</div>', 'failed');
@@ -67648,6 +67396,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       }
     }
 
+    if (!destinationConfirmed) return pendingDestination('Source confirmed. Destination needs confirmation.');
     _agentStateMsg(execId, 'COMPLETED');
     _agentGateClaimDone(bridgeGate.claimKey, 'confirmed', lastTxHash);
 
@@ -67699,7 +67448,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       }
     }, 800);
 
-    return { ok: true, txHash: lastTxHash, mintTxHash: mintTxHash };
+    return { ok:true, txHash:lastTxHash, mintTxHash, destinationConfirmed };
   }
 
   async function _agentExecuteTurboBridge(amount, fromChainId, fromChainName, toChainName, calldataId, executionId){
@@ -68081,8 +67830,13 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if (!executionId) executionId = 'chat_' + Date.now() + '_' + Math.random().toString(36).substr(2, 8);
 
     // [AUTONOMA-0] Hard execution gate — fail-closed. No broadcast without it.
-    var msTotal = 0;
-    try { if (Array.isArray(amounts)) { for (var _mi = 0; _mi < amounts.length; _mi++) { msTotal += Number(amounts[_mi]) || 0; } } } catch(e){}
+    const scope = AgentFinance.scope();
+    let msTotal;
+    try {
+      const rows = amounts.map((amount,i)=>AgentFinance.normalize({addr:recipients[i],token,amount}));
+      amounts = rows.map(r=>r.amount);
+      msTotal = AgentFinance.totals(rows)[token];
+    } catch(e) { return {ok:false,error:e.message}; }
     var msGate = await _agentGateCheck('multisend', msTotal, token, { recipients: recipients }, executionId);
     if(!msGate.ok){ _agentGateBlock(execId, msGate); return { ok:false, error: msGate.userMessage || msGate.reason }; }
 
@@ -68105,24 +67859,25 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
 
     _agentStateMsg(execId, 'PLANNING', agentAddr.substring(0,8)+'... Batch '+count+' recipients · '+token);
 
-    var USDC_ADDR = '0x3600000000000000000000000000000000000000';
-    var tokenAddr = (typeof TOKEN_REGISTRY !== 'undefined' && TOKEN_REGISTRY[token]) ? TOKEN_REGISTRY[token].address : USDC_ADDR;
-    var decimals = (typeof TOKEN_REGISTRY !== 'undefined' && TOKEN_REGISTRY[token]) ? (TOKEN_REGISTRY[token].decimals || 6) : 6;
-
+    const meta = TOKEN_REGISTRY[token];
+    if (!meta?.address || meta.decimals !== AgentFinance.units[token] || scope !== AgentFinance.scope())
+      return {ok:false,error:'Check token and network'};
+    const tokenAddr = meta.address, decimals = meta.decimals;
     var ERC20_ABI = ['function approve(address spender, uint256 amount) returns (bool)','function balanceOf(address) view returns (uint256)'];
     var tokenContract = new ethers.Contract(tokenAddr, ERC20_ABI, signer);
 
-    var totalAmt = amounts.reduce(function(a,b){ return a + Number(b); }, 0);
+    var totalAmt = msTotal;
     var totalBig = ethers.parseUnits(String(totalAmt), decimals);
 
     try {
       var bal = await tokenContract.balanceOf(agentAddr);
       var balFloat = parseFloat(ethers.formatUnits(bal, decimals));
-      if(balFloat < totalAmt){
+      if(bal < totalBig){
         _agentStateMsg(execId, 'FAILED', 'Insufficient balance: '+balFloat.toFixed(2)+' '+token+' (need '+totalAmt+')');
         return { ok: false, error: 'Insufficient balance: '+balFloat.toFixed(2)+' '+token+' (need '+totalAmt+')' };
       }
-    } catch(e){}
+      if (Number(await provider.send('eth_chainId',[])) !== 5042 || scope !== AgentFinance.scope()) return {ok:false,error:'Wallet or network changed'};
+    } catch(e){return {ok:false,error:'Balance or provider unavailable'};}
 
     var startTime = Date.now();
     var lastTxHash = '';
@@ -68150,7 +67905,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       if(typeof SecureSignerProvider !== 'undefined' && SecureSignerProvider.isCircleMode()){
         broadcastOpts = {
           operation: 'multisend',
-          executionId: executionId,
+          executionId: executionId + ':approve',
           amount: totalAmt,
           destination: null,
           circle: { type: 'contractExecution', contractAddress: tokenAddr, abiFunctionSignature: 'approve(address,uint256)', abiParameters: [EXECUTOR_V4_ADDRESS, (totalBig * 2n).toString()] }
@@ -68173,6 +67928,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     _addAgentResultMsg('<div style="font-size:10px"><span style="color:#22c55e">&#x2713; Step 1 confirmed</span></div>', 'success');
 
     // Step 2: Multi-send
+    if (scope !== AgentFinance.scope() || window.AIWallet?.isEmergencyStopped?.()) return {ok:false,error:'Review approved allowance before continuing'};
     var amountBigs = amounts.map(function(a){ return ethers.parseUnits(String(a), decimals); });
     var executorContract = new ethers.Contract(EXECUTOR_V4_ADDRESS, EXECUTOR_V4_ABI, signer);
 
@@ -68198,7 +67954,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         var msAmountStrs = amountBigs.map(function(b){ return b.toString(); });
         broadcastOpts2 = {
           operation: 'multisend',
-          executionId: executionId,
+          executionId: executionId + ':batch',
           amount: totalAmt,
           destination: null,
           circle: { type: 'contractExecution', contractAddress: EXECUTOR_V4_ADDRESS, abiFunctionSignature: 'sendTokenBatch(address,address[],uint256[])', abiParameters: [tokenAddr, recipients, msAmountStrs] }

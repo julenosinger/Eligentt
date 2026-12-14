@@ -34,8 +34,9 @@
   var OP_LABELS = { swap: 'Swap', bridge: 'Bridge', payment: 'Payment', crosschain: 'Cross-Chain', multisend: 'Multi-Send', payroll: 'Payroll', transfer: 'Transfer', recurring: 'Recurring', treasury: 'Treasury' };
 
   /* ── Persistence ────────────────────────────────────────────────── */
-  function load() { try { var r = localStorage.getItem(STORAGE_KEY); if (r) state = JSON.parse(r); } catch (_e) {} }
-  function save() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (_e) {} }
+  function scopedKey(k) { return typeof window !== 'undefined' && window.AgentFinance ? window.AgentFinance.key(k) : k; }
+  function load() { try { var r = localStorage.getItem(scopedKey(STORAGE_KEY)); if (r) state = JSON.parse(r); } catch (_e) {} }
+  function save() { try { localStorage.setItem(scopedKey(STORAGE_KEY), JSON.stringify(state)); } catch (_e) {} }
 
   /* ══════════════════════════════════════════════════════════════════
      GROUPING — ExecutionAggregatorEngine + ExecutionGroupingEngine
@@ -194,7 +195,7 @@
       }
     }
 
-    g.status = allOk ? 'completed' : 'partial';
+    g.status = allOk ? 'scheduled' : 'dispatch_incomplete';
     g.currentIndex = null;
     save();
     _patchExecutions();
@@ -230,6 +231,7 @@
 
     var statusHtml = '';
     if (running) statusHtml = '<span class="chip" style="border:1px solid var(--border);color:var(--yellow)">Executing ' + ((g.currentIndex||0)+1) + '/' + g.count + '</span>';
+    else if (g.status === 'scheduled' || g.status === 'dispatch_incomplete') statusHtml = '<span class="chip">'+(g.status === 'scheduled' ? 'Scheduled' : 'Check history')+'</span>';
     else if (done) statusHtml = '<span class="chip" style="border:1px solid var(--border);color:' + (g.status==='completed'?'var(--green)':'var(--yellow)') + '">' + (g.status==='completed'?'Done':'Partial') + '</span>';
     else if (cancelled) statusHtml = '<span class="chip" style="border:1px solid var(--border);color:var(--red)">Cancelled</span>';
     else statusHtml = '<span class="chip" style="border:1px solid var(--border);color:var(--blue)">Ready</span>';
@@ -380,4 +382,10 @@
     validateBatch: validateBatch,
     version: '1.0.0'
   };
+  if (typeof window !== 'undefined' && window.AgentFinance && window.ExecutionAggregator) {
+    window.AgentFinance.bind(window.ExecutionAggregator,function () {
+      state={groups:[],lastRefresh:0};
+      load();
+    });
+  }
 })();

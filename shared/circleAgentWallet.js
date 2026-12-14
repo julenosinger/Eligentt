@@ -15,15 +15,29 @@
   'use strict';
 
   var BASE = '/api/agent';
-  var _cache = {};
+  var _cache = {}, generation = 0, owner = '', session = null;
+  function identity() {
+    const key = window.AgentFinance?.identity() || '';
+    const token = window.AuthManager?.getSessionToken?.();
+    if (owner !== key || session !== token) {
+      owner = key; session = token; _cache = {}; generation++;
+      _lastResolveAttempt = 0; _addressPromise = null;
+    }
+    return generation;
+  }
+  window.addEventListener?.('autonoma:identity',identity);
   var _cacheMs = 15000; // 15 s cache for status/balance
 
   /* ── Internal fetch helper ────────────────────────────── */
   async function _call(path, options) {
     var url = BASE + (path ? '/' + path : '');
     try {
-      var resp = await fetch(url, Object.assign({ headers: { 'Content-Type': 'application/json' } }, options || {}));
+      const stamp = identity();
+      const headers = {'Content-Type':'application/json'};
+      if (session) headers.Authorization = 'Bearer '+session;
+      var resp = await fetch(url, Object.assign({headers,credentials:'same-origin'}, options || {}));
       var data = await resp.json();
+      if (stamp !== identity()) return {ok:false,status:409,data:{error:'Session changed'}};
       return { ok: resp.ok, status: resp.status, data: data };
     } catch (e) {
       return { ok: false, status: 0, data: { error: e.message || 'Network error' } };
@@ -37,15 +51,21 @@
    * Cached for 15 s.
    */
   async function getStatus(forceRefresh) {
+    const stamp = identity();
     var now = Date.now();
     if (!forceRefresh && _cache.status && (now - _cache.statusAt) < _cacheMs) {
       return _cache.status;
     }
+    const ticket = _cache.ticket = (_cache.ticket || 0)+1;
     var res = await _call('status');
+    if (stamp !== identity() || ticket !== _cache.ticket) return {error:'Stale wallet status'};
+    const previous = _readCachedAddress();
     if (res.ok) {
       _cache.status = res.data;
       _cache.statusAt = now;
-    }
+    } else _cache.status = null;
+    if (previous !== _readCachedAddress() && window.dispatchEvent)
+      window.dispatchEvent(new Event('agent:identity'));
     return res.data;
   }
 
@@ -257,6 +277,7 @@
    * user has not provisioned their personal wallet.
    */
   function _readCachedAddress() {
+    identity();
     var s = _cache.status;
     if (!s) return null;
     // Only return an address when it belongs to this specific user.
@@ -285,6 +306,7 @@
     var now = Date.now();
     if (now - _lastResolveAttempt < 5000) return null;
     _lastResolveAttempt = now;
+    const stamp = identity();
     _addressPromise = getStatus(true)
       .then(function (s) {
         // Only resolve when this is the user's personal wallet.
@@ -292,7 +314,7 @@
         return (s.walletAddress || (s.wallet && s.wallet.address)) || null;
       })
       .catch(function () { return null; })
-      .finally(function () { _addressPromise = null; });
+      .finally(function () { if (stamp === identity()) _addressPromise = null; });
     return _addressPromise;
   }
 
@@ -316,7 +338,9 @@
     _cache.status = null;
     var mounts = document.querySelectorAll('.caw-mount');
     if (!mounts.length) return;
+    const stamp = identity();
     var html = await statusHTML();
+    if (stamp !== identity()) return;
     mounts.forEach(function (m) { m.innerHTML = html; });
   }
 
@@ -412,6 +436,7 @@
     getTransactions: getTransactions,
     formatBalance: formatBalance,
     statusHTML: statusHTML,
+    peekAddress: _readCachedAddress,
     getCachedAddress: getCachedAddress,
     resolveAddress: resolveAddress,
     refreshCard: refreshCard,

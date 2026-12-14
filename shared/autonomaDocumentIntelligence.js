@@ -17,9 +17,7 @@
 
   function normToken(s) {
     var t = String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
-    if (t === 'USD' || t === 'USDT') return 'USDC';
-    if (t === 'EUR') return 'EURC';
-    if (t === 'CIRBTC' || t === 'CBTC' || t === 'BTC') return 'cirBTC';
+    if (t === 'CIRBTC') return 'cirBTC';
     if (t === 'ETH' || t === 'ETHER') return 'ETH';
     var found = VALID_TOKENS.find(function(v){ return v.toUpperCase() === t; });
     return found || null;
@@ -48,7 +46,8 @@
     var lines = text.split(/\r?\n/).filter(function(l){ return l.trim(); });
     if (!lines.length) return { rows: [], errors: ['Empty file'], headers: [] };
 
-    var firstParts = lines[0].split(',').map(function(p){ return p.trim(); });
+    const separator = lines[0].includes(';') ? ';' : lines[0].includes('\t') ? '\t' : ',';
+    var firstParts = _splitCSVLine(lines[0],separator);
     var hasHeader = true;
     if (isAddr(firstParts[0]) || /^\d+(\.\d+)?$/.test(firstParts[1] || '')) {
       hasHeader = false;
@@ -69,7 +68,8 @@
     var seenAddrs = {};
 
     for (var i = dataStart; i < lines.length; i++) {
-      var parts = _splitCSVLine(lines[i]);
+      var parts = _splitCSVLine(lines[i],separator);
+      if (hasHeader && parts.length > headers.length) { errors.push('Line '+(i+1)+': Quote decimal commas or use semicolons'); continue; }
       var row = {};
       for (var c = 0; c < colMap.length && c < parts.length; c++) {
         if (colMap[c] && parts[c]) row[colMap[c]] = parts[c];
@@ -79,8 +79,8 @@
         errors = errors.concat(errs);
         continue;
       }
-      row._amount = parseFloat(row.amount) || 0;
-      row._token = normToken(row.token) || 'USDC';
+      row._token = normToken(row.token);
+      row._amount = exact(row.amount,row._token);
       row._chain = normChain(row.chain) || 'Arc_Mainnet';
       row._rawAmount = _toRawInt(row._amount, row._token);
       var addrLower = (row.address||'').toLowerCase();
@@ -92,14 +92,14 @@
     return { rows: rows, errors: errors, headers: headers, colMap: colMap, totalPayments: rows.length };
   }
 
-  function _splitCSVLine(line) {
+  function _splitCSVLine(line, separator=',') {
     var parts = [];
     var current = '';
     var inQuotes = false;
     for (var i = 0; i < line.length; i++) {
       var ch = line[i];
       if (ch === '"') { inQuotes = !inQuotes; }
-      else if (ch === ',' && !inQuotes) { parts.push(current.trim()); current = ''; }
+      else if (ch === separator && !inQuotes) { parts.push(current.trim()); current = ''; }
       else current += ch;
     }
     parts.push(current.trim());
@@ -186,7 +186,7 @@
 
   function _unXlsxNum(val, col) {
     if (!/^\d+(\.\d+)?$/.test(val)) return val;
-    return String(parseFloat(val));
+    return String(val);
   }
 
   function _csvEscape(s) {
@@ -213,22 +213,24 @@
       var addrIdx = -1, amtIdx = -1;
       for (var p = 0; p < parts.length; p++) {
         if (isAddr(parts[p]) && addrIdx === -1) addrIdx = p;
-        else if (/^\d+(\.\d+)?$/.test(parts[p]) && amtIdx === -1) amtIdx = p;
+        else if (/^\d+(?:[.,]\d+)*$/.test(parts[p]) && amtIdx === -1) amtIdx = p;
       }
       if (addrIdx === -1) { errors.push('Line ' + (i+1) + ': No valid address'); continue; }
       if (amtIdx === -1) { errors.push('Line ' + (i+1) + ': No valid amount'); continue; }
-      var token = 'USDC', chain = 'Arc_Mainnet';
+      var token = null, chain = 'Arc_Mainnet';
       for (var q = 0; q < parts.length; q++) {
         if (q === addrIdx || q === amtIdx) continue;
         var nt = normToken(parts[q]);
         if (nt) token = nt;
         else { var nc = normChain(parts[q]); if (nc) chain = nc; }
       }
-      var amount = parseFloat(parts[amtIdx]);
+      var amount;
+      try { amount = exact(parts[amtIdx],token); }
+      catch (_) { errors.push('Line '+(i+1)+': Check amount and token'); continue; }
       var addr = parts[addrIdx];
       var addrLower = addr.toLowerCase();
       if (seenAddrs[addrLower]) errors.push('Line ' + (i+1) + ': Duplicate address ' + addr);
-      else { seenAddrs[addrLower] = true; rows.push({ address: addr, amount: amount, token: token, chain: chain, _amount: amount, _token: token, _chain: chain, _rawAmount: _toRawInt(amount, token) }); }
+      { seenAddrs[addrLower] = true; rows.push({ address: addr, amount: amount, token: token, chain: chain, _amount: amount, _token: token, _chain: chain, _rawAmount: _toRawInt(amount, token) }); }
     }
     return { rows: rows, errors: errors, headers: ['address','amount','token','chain'], totalPayments: rows.length };
   }
@@ -248,17 +250,18 @@
         var obj = arr[i];
         if (typeof obj !== 'object' || !obj) { errors.push('Entry ' + (i+1) + ': Invalid object'); continue; }
         var addr = obj.address || obj.addr || obj.wallet || obj.to || '';
-        var amount = parseFloat(obj.amount || obj.value || obj.amt || 0);
-        var token = obj.token || obj.symbol || obj.asset || 'USDC';
+        var amount = obj.amount ?? obj.value ?? obj.amt;
+        var token = obj.token || obj.symbol || obj.asset;
         var chain = obj.chain || obj.network || obj.chainId || 'Arc_Mainnet';
         var note = obj.note || obj.name || obj.label || '';
         var errs = validateRow({ address: addr, amount: String(amount), token: token, chain: chain, note: note }, i + 1);
         if (errs.length) { errors = errors.concat(errs); continue; }
-        var nToken = normToken(token) || 'USDC';
+        var nToken = normToken(token);
+        amount = exact(amount,nToken);
         var nChain = normChain(chain) || 'Arc_Mainnet';
         var addrLower = addr.toLowerCase();
         if (seenAddrs[addrLower]) errors.push('Entry ' + (i+1) + ': Duplicate address ' + addr);
-        else {
+        {
           seenAddrs[addrLower] = true;
           rows.push({ address: addr, amount: amount, token: nToken, chain: nChain, note: note, _amount: amount, _token: nToken, _chain: nChain, _rawAmount: _toRawInt(amount, nToken) });
         }
@@ -293,17 +296,24 @@
   function validateRow(row, lineNum) {
     var errs = [];
     if (!row.address || !isAddr(row.address)) errs.push('Line ' + lineNum + ': Invalid address "' + (row.address||'') + '"');
-    var amt = parseFloat(row.amount);
-    if (isNaN(amt) || amt <= 0) errs.push('Line ' + lineNum + ': Invalid amount "' + (row.amount||'') + '"');
+    if (row.chain && !normChain(row.chain)) errs.push('Line '+lineNum+': Check network');
+    try { exact(row.amount,normToken(row.token)); }
+    catch (_) { errs.push('Line '+lineNum+': Invalid amount or token'); }
     return errs;
   }
 
   /* ════════════════════════════════════════
      STANDARD VALUE CONVERSION (mirrors toUsdc/saToRaw pipeline)
   ════════════════════════════════════════ */
-  function _toRawInt(amount, token) {
-    var dec = normToken(token) === 'CIRBTC' ? 8 : 6;
-    return BigInt(Math.round(parseFloat(amount) * Math.pow(10, dec)));
+  const finance = window.AgentFinance;
+  function exact(value,symbol) {
+    return finance.decimal(value,finance.units[symbol]);
+  }
+  function _toRawInt(amount,token) {
+    return finance.atomic(amount,finance.units[token]);
+  }
+  function byToken(rows) {
+    return finance.totals(rows.map(r=>({amount:r._amount,token:r._token})));
   }
 
   /* ════════════════════════════════════════
@@ -314,7 +324,8 @@
     var tokenList = Object.keys(tokens);
     var chains = {}; rows.forEach(function(r){ chains[r._chain] = (chains[r._chain]||0) + 1; });
     var chainList = Object.keys(chains);
-    var totalSum = rows.reduce(function(s,r){ return s + r._amount; }, 0);
+    const values = Object.values(byToken(rows));
+    var totalSum = values.length === 1 ? values[0] : null;
     var isCrosschain = chainList.some(function(c){ return c !== 'Arc_Mainnet'; });
     var multiToken = tokenList.length > 1;
     var isBatch = rows.length > 1;
@@ -352,10 +363,7 @@
      SUMMARY BUILDER
   ════════════════════════════════════════ */
   function buildSummary(parsed, classification) {
-    var totalByToken = {};
-    parsed.rows.forEach(function(r){
-      totalByToken[r._token] = (totalByToken[r._token]||0) + r._amount;
-    });
+    var totalByToken = byToken(parsed.rows);
     var tokenSummary = Object.keys(totalByToken).map(function(t){
       return { token: t, amount: totalByToken[t], count: parsed.rows.filter(function(r){ return r._token === t; }).length };
     });
@@ -414,15 +422,19 @@
      EXECUTION — orchestrates existing modules
   ════════════════════════════════════════ */
   function executePlan(plan) {
+    if (!plan.requestId) plan.requestId = crypto.randomUUID();
+    if (!plan.scope) plan.scope = finance.scope();
+    if (plan.scope !== finance.scope()) return {success:0,failed:plan.rows.length,errors:['Wallet changed']};
     var results = { success: 0, failed: 0, errors: [] };
 
     if (plan.mode === 'scheduled' || plan.mode === 'recurring' || plan.mode === 'scheduled_crosschain' || plan.mode === 'recurring_crosschain') {
       if (typeof ScheduleEngine === 'undefined') return { success: 0, failed: plan.rows.length, errors: ['ScheduleEngine unavailable'] };
       var isXc = plan.mode === 'scheduled_crosschain' || plan.mode === 'recurring_crosschain';
-      plan.rows.forEach(function(r){
+      plan.rows.forEach(function(r,index){
         try {
           var recips = [{ addr: r.address, amount: r._amount, note: r.note || '', chainId: r._chain, token: r._token }];
           ScheduleEngine.create({
+            scope:plan.scope,intentId:plan.requestId+':'+index,id:'SCH-'+plan.requestId+'-'+index,
             type: isXc ? 'crosschain' : 'payment', name: (r.note || 'Scheduled Payment'), token: r._token,
             amount: r._amount, total: r._amount,
             network: r._chain, fromNetwork: 'Arc_Mainnet', toNetwork: r._chain,
@@ -447,9 +459,11 @@
           for(var i = 0; i < plan.rows.length; i++){
             var r = plan.rows[i];
             try {
-              var domain = {Base:6, Arbitrum:3, Ethereum:0, Optimism:2, Polygon:7}[r._chain] || 6;
-              await window._agentExecuteBridge(r._amount, domain, r._chain.replace('_',' '), 'doc_crosschain_' + Date.now() + '_' + i, 5042, r.address);
-              results.success++;
+              if (plan.scope !== finance.scope()) throw Error('Wallet changed');
+              var domain = {Base:6, Arbitrum:3, Ethereum:0, Optimism:2, Polygon:7}[r._chain];
+              if (domain === undefined) throw Error('Unknown network');
+              await window._agentExecuteBridge(r._amount, domain, r._chain.replace('_',' '), 'doc_crosschain_' + plan.requestId + '_' + i, 5042, r.address);
+              results.pending = (results.pending || 0)+1;
             } catch(e) { results.failed++; results.errors.push('Crosschain for ' + r.address + ': ' + (e.message || 'error')); }
           }
         })();
@@ -461,14 +475,16 @@
 
     if (plan.mode === 'instant_payment' || plan.mode === 'swap_and_pay') {
       if (typeof AIWallet !== 'undefined' && AIWallet.submitIntent) {
-        plan.rows.forEach(function(r){
+        plan.rows.forEach(function(r,index){
           try {
-            AIWallet.submitIntent({
+            const id = AIWallet.submitIntent({
+              idempotencyKey:plan.requestId+":"+index,
               op: 'payment', name: r.note || 'Doc Payment',
               amount: r._amount, token: r._token, to: r.address,
               network: r._chain, freq: 'once', source: 'autonoma_doc'
             });
-            results.success++;
+            if (!id) throw Error("Request rejected");
+            results.pending = (results.pending || 0)+1;
           } catch(e) { results.failed++; results.errors.push('Payment for ' + r.address + ': ' + (e.message || 'error')); }
         });
         try { if (AIWallet.renderExecutions) AIWallet.renderExecutions(); } catch(e){}

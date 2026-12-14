@@ -97,6 +97,7 @@
     try {
       if (typeof window.__FinancialBridge !== 'undefined' && window.__FinancialBridge._portfolioSnapshot) {
         var snap = window.__FinancialBridge._portfolioSnapshot;
+        if (snap.scope !== window.AgentFinance?.scope()) return ctx;
         ctx.personalBalances = snap.personal || {};
         ctx.agentBalances = snap.agent || {};
         ctx.totalUsd = snap.totalUsd || 0;
@@ -298,7 +299,7 @@
   };
 
   function updatePortfolioSnapshot(snapshot) {
-    window.__FinancialBridge._portfolioSnapshot = snapshot;
+    window.__FinancialBridge._portfolioSnapshot = {...snapshot,scope:window.AgentFinance?.scope()};
   }
 
   function updateWorkflowsList(list) {

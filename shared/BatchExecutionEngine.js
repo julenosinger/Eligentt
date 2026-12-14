@@ -39,11 +39,12 @@
     lastReport: null
   };
 
+  function scopedKey(k) { return typeof window !== 'undefined' && window.AgentFinance ? window.AgentFinance.key(k) : k; }
   function load() {
-    try { var r = localStorage.getItem(STORAGE_KEY); if (r) state = JSON.parse(r); } catch (_e) {}
+    try { var r = localStorage.getItem(scopedKey(STORAGE_KEY)); if (r) state = JSON.parse(r); } catch (_e) {}
   }
   function save() {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (_e) {}
+    try { localStorage.setItem(scopedKey(STORAGE_KEY), JSON.stringify(state)); } catch (_e) {}
   }
 
   /* ÔöÇÔöÇ Helpers ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ */
@@ -108,11 +109,11 @@
       if (new Date(s.nextRun).getTime() > now) return false;
       // Skip already being executed
       if (state.executions.some(function (e) {
-        return e.scheduleId === s.id && (e.status === 'running' || e.status === 'broadcasting');
+        return e.scheduleId === s.id && (!e.occurrence || e.occurrence === (s.freq==='once'?'once':s.nextRun)) && (e.status === 'running' || e.status === 'broadcasting');
       })) return false;
       // Skip completed/failed in our state
       if (state.executions.some(function (e) {
-        return e.scheduleId === s.id && (e.status === 'completed' || e.status === 'failed');
+        return e.scheduleId === s.id && (!e.occurrence || e.occurrence === (s.freq==='once'?'once':s.nextRun)) && (e.status === 'completed' || e.status === 'failed');
       })) return false;
       return true;
     });
@@ -130,13 +131,15 @@
     for (var i = 0; i < recipients.length; i++) {
       var r = recipients[i];
       var addr = r.addr || r.address || '';
-      var amt = parseFloat(r.amount || sched.amount || 0);
-      if (/^0x[0-9a-fA-F]{40}$/.test(addr) && isFinite(amt) && amt > 0) {
+      try {
+        const row = window.AgentFinance.normalize({addr,amount:r.amount ?? sched.amount,token:r.token || token});
+        if (row.token !== token) throw Error('Mixed batch');
         addrs.push(addr);
-        amts.push(amt);
-      }
+        amts.push(row.amount);
+      } catch (_) { return {token,addresses:[],amounts:[],total:'0'}; }
     }
-    return { token: token, addresses: addrs, amounts: amts, total: amts.reduce(function (s, a) { return s + a; }, 0) };
+    return {token,addresses:addrs,amounts:amts,total:window.AgentFinance.totals(amts.map(amount=>({amount,token})))[token]};
+
   }
 
   /**
@@ -158,7 +161,7 @@
 
     // Shared cross-executor claim (same slot key as AgentScheduleExecutor:
     // "scheduleId|nextRun") so the same schedule is never executed twice.
-    var claimKey = sched.id + '|' + sched.nextRun;
+    var claimKey = sched.id + '|' + (sched.intentId && sched.freq === 'once' ? 'once' : sched.nextRun);
     var _claimAcquired = false;
     if (hasScheduleEngine() && typeof ScheduleEngine.claimExecution === 'function') {
       var _claimRes = await ScheduleEngine.claimExecution(claimKey, 'batch_execution_engine', {
@@ -174,7 +177,7 @@
     var execEntry = {
       id: 'BATX-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
       scheduleId: sched.id,
-      intentId: null,
+      intentId: null, occurrence:sched.freq==='once'?'once':sched.nextRun,
       status: 'running',
       token: params.token,
       recipients: params.addresses.length,
@@ -191,7 +194,7 @@
     if (hasAIWallet()) {
       var intents = window.AIWallet.getIntents();
       for (var j = 0; j < intents.length; j++) {
-        if (intents[j].schedId === sched.id || intents[j].op === 'multisend') {
+        if (intents[j].schedId === sched.id || intents[j].id === sched.intentId) {
           execEntry.intentId = intents[j].id;
           // Update intent status to executing
           if (intents[j].status === 'executing' || intents[j].status === 'approved') {
@@ -221,7 +224,10 @@
       // _agentExecuteMultiSend returns { ok, txHash } and does NOT throw on business
       // failures (insufficient balance, revert, not-confirmed). Treating any
       // non-throwing return as success previously marked failed batches as completed.
-      var msResult = await window._agentExecuteMultiSend(params.token, params.addresses, params.amounts);
+      if (sched.scope && sched.scope !== window.AgentFinance?.scope()) throw Error('Wallet changed');
+      var msResult = await window._agentExecuteMultiSend(params.token, params.addresses, params.amounts, claimKey);
+      if (sched.scope && sched.scope !== window.AgentFinance?.scope()) return {ok:false,error:'Reconcile original wallet'};
+      if (msResult?.ok && !msResult.txHash) return {ok:false,error:'Pending confirmation'};
 
       if (!msResult || msResult.ok !== true) {
         execEntry.status = 'failed';
@@ -253,7 +259,7 @@
       execEntry.report = generateReport(execEntry);
 
       // Update the AI Wallet intent status
-      updateIntentStatus(execEntry, 'executed');
+      // Schedule evidence drives the durable intent transition.
 
       // Update schedule execution count
       updateScheduleAfterExecution(sched, execEntry);
@@ -396,11 +402,12 @@
       if (sched.freq === 'once') {
         ScheduleEngine.update(sched.id, {
           status: 'Completed',
+          executionHistory:[{status:'executed',txHash:execEntry.txHash,confirmed:true,occurrence:execEntry.scheduleId+'|'+execEntry.occurrence,ts:new Date().toISOString()},...(sched.executionHistory || [])],
           execCount: (sched.execCount || 0) + 1,
           lastExecuted: new Date().toISOString()
         });
       } else {
-        var d = new Date();
+        var d = new Date(sched.nextRun);
         switch (sched.freq) {
           case 'daily': d.setUTCDate(d.getUTCDate() + 1); break;
           case 'weekly': d.setUTCDate(d.getUTCDate() + 7); break;
@@ -411,6 +418,7 @@
         nextRun = d ? d.toISOString() : null;
         ScheduleEngine.update(sched.id, {
           nextRun: nextRun,
+          executionHistory:[{status:'executed',txHash:execEntry.txHash,confirmed:true,occurrence:execEntry.scheduleId+'|'+execEntry.occurrence,ts:new Date().toISOString()},...(sched.executionHistory || [])],
           execCount: (sched.execCount || 0) + 1,
           lastExecuted: new Date().toISOString()
         });
@@ -596,4 +604,10 @@
 
     version: '1.0.0'
   };
+  if (typeof window !== 'undefined' && window.AgentFinance && window.BatchExecutionEngine) {
+    window.AgentFinance.bind(window.BatchExecutionEngine,function () {
+      state={executions:[],lastReport:null};
+      load();
+    });
+  }
 })();
