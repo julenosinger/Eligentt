@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -50,7 +50,7 @@ jobs:
     needs: validate
     if: github.event_name == 'workflow_dispatch' && inputs.preview && github.ref_type == 'branch' && github.ref_name != 'main'
     environment: preview
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
