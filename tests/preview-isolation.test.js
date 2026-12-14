@@ -50,3 +50,30 @@ describe('Pages Preview isolation', () => {
     expect(await response.json()).toEqual({ok:false,error:'api_route_not_found'});
   });
 });
+
+// Run the real lazy loader with the UMD namespace exported by version 2.17.0.
+// Stop before a connection. No remote SDK, wallet or signature is needed here.
+it('loads the pinned WalletConnect UMD on demand and handles a cancelled modal', async () => {
+  const {readFileSync} = await import('node:fs');
+  const {runInNewContext} = await import('node:vm');
+  const source = readFileSync('index.html','utf8');
+  expect(source).not.toContain('@web3modal/ethereum@2.7.1/dist/index.js');
+  const loader = source.slice(source.indexOf('async function connectWalletConnect()'), source.indexOf('// Legacy alias', source.indexOf('async function connectWalletConnect()')));
+  const init = vi.fn().mockRejectedValue(new Error('Modal closed'));
+  const win = {location:{origin:host}};
+  const toast = vi.fn();
+  const appendChild = vi.fn(script => {
+    win['@walletconnect/ethereum-provider'] = {EthereumProvider:{init}};
+    script.onload();
+  });
+  const document = {getElementById:()=>null,createElement:()=>({}),head:{appendChild}};
+  const connect = runInNewContext(loader+';connectWalletConnect',{window:win,document,toast,WC_PROJECT_ID:'fixture'});
+  expect(appendChild).not.toHaveBeenCalled();
+  await connect();
+  expect(appendChild).toHaveBeenCalledWith(expect.objectContaining({
+    integrity:'sha384-wrWB8k7e8bdhA9YtMG1sssI6F6Q7US4WrIo2Wl4OpSOTyc9FNn4RluaQ8ezTtSar',
+    crossOrigin:'anonymous',src:'https://cdn.jsdelivr.net/npm/@walletconnect/ethereum-provider@2.17.0/dist/index.umd.js'
+  }));
+  expect(init).toHaveBeenCalledWith(expect.objectContaining({chains:[5042],showQrModal:true}));
+  expect(toast).toHaveBeenCalledWith('WalletConnect cancelled','info');
+});

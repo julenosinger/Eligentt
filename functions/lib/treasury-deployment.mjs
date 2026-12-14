@@ -34,7 +34,8 @@ async function available(env,signal){
 async function batch(url,calls,signal){
   const body=calls.map(([method,...params],i)=>({jsonrpc:'2.0',id:i+1,method:'eth_'+method,params}));
   const response=await fetch(url,{method:'POST',body:JSON.stringify(body),signal,
-    headers:{'Content-Type':'application/json'},cache:'no-store'});
+    // Pages 2024-01-01 rejects RequestInit.cache before sending the POST.
+    headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
   T.check(response.ok,'RPC unavailable');
   const rows=await response.json();
   T.check(Array.isArray(rows)&&rows.length===body.length,'Incomplete RPC batch');
