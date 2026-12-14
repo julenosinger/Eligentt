@@ -95,7 +95,7 @@ const AuthManager = (() => {
     // Guard against SPA HTML fallback, Cloudflare error pages, or 5xx HTML bodies.
     if (!contentType.includes('application/json')) {
       console.error('[AuthManager] Non-JSON response from', API_BASE + endpoint, {
-        status: resp.status, contentType, bodyPreview: text.slice(0, 200)
+        status: resp.status, contentType
       });
       throw new Error(
         resp.status >= 500
@@ -108,7 +108,7 @@ const AuthManager = (() => {
     try {
       data = JSON.parse(text);
     } catch (_) {
-      console.error('[AuthManager] Invalid JSON from', API_BASE + endpoint, text.slice(0, 200));
+      console.error('[AuthManager] Invalid JSON from', API_BASE + endpoint);
       throw new Error('Invalid response from authentication server.');
     }
 
@@ -299,6 +299,7 @@ const AuthManager = (() => {
 
   return {
     requestCode,
+    setInitialPassword: (email,password) => _api('/verify',{email,password,setupPassword:true}),
     verifyCode,
     loginWithPassword,
     validateSession,

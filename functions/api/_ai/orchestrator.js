@@ -117,6 +117,15 @@ function logAiFailure(info) {
  * Non-streaming generation with normalized output + usage metering.
  * Returns { ok:true, result } or { ok:false, error, code }.
  */
+function validatedResult(provider,json,requestId) {
+  try {
+    const result=provider.normalizeResponse(json,requestId);
+    if (typeof result.message !== 'string' || (!result.message.trim() && !result.toolCalls?.length))
+      return null;
+    return result;
+  } catch { return null; }
+}
+
 export async function generate(env, opts) {
   const f = flags(env);
   const requestId = opts.requestId || ('req_' + Math.random().toString(36).slice(2, 10));
@@ -185,7 +194,8 @@ export async function generate(env, opts) {
     return { ok: false, error: 'Malformed AI response', code: 'malformed_response' };
   }
 
-  const result = resolution.provider.normalizeResponse(json, requestId);
+  const result = validatedResult(resolution.provider,json,requestId);
+  if (!result) return {ok:false,error:'Malformed AI response',code:'malformed_response'};
 
   // Usage metering (server-side; never trusts client numbers). Missing provider
   // usage is recorded as null + unconfirmed (never as a confirmed zero).
@@ -235,7 +245,8 @@ async function _fallbackGenerate(env, opts, failedProviderId, requestId) {
   if (!upstream.ok) return { ok: false };
   const json = await upstream.json().catch(() => null);
   if (!json) return { ok: false };
-  const result = fb.normalizeResponse(json, requestId);
+  const result = validatedResult(fb,json,requestId);
+  if (!result) return {ok:false,error:'Malformed AI response',code:'malformed_response'};
   if (opts.userId) {
     await recordUsage(env, {
       requestId, userId: opts.userId, provider: result.provider, model: result.model,

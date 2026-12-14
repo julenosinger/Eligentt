@@ -32,11 +32,13 @@ export async function onRequest({request,env,next}) {
   // Pages aliases share Preview KV. Validate the absolute lifetime and identity
   // even on routes that previously relied exclusively on eventual KV expiration.
   const sessionRoute = /^\/api\/(auth\/(session|sign)|settings|payment-links|invoice|autonoma2\/chat|agent-signer\/(authorize|broadcast|status|nonce))(\/|$)/;
-  if (previewHost && env.AUTH_KV && sessionRoute.test(url.pathname) && request.method !== 'OPTIONS' &&
+  if (previewHost && env.AUTH_KV && (sessionRoute.test(url.pathname) || (request.method === 'DELETE' && url.pathname.startsWith('/api/payment/'))) && request.method !== 'OPTIONS' &&
       !(url.pathname === '/api/auth/session' && request.method === 'DELETE')) {
     const bearer = request.headers.get('Authorization')?.match(/^Bearer (\S+)$/i)?.[1];
     const cookie = request.headers.get('Cookie')?.match(/(?:^|;\s*)elligente_sid=([^;]+)/)?.[1];
     if (bearer && cookie && cookie !== bearer) return error(401,'ambiguous_session');
+    if (request.headers.has('Authorization') && !bearer) return error(401,'invalid_authorization');
+    if (!cookie && request.headers.get('Cookie')?.includes('elligente_sid=')) return error(401,'invalid_cookie');
     const sid = bearer || cookie;
     if (sid) {
       const raw = await env.AUTH_KV.get('session:'+sid);
@@ -50,7 +52,13 @@ export async function onRequest({request,env,next}) {
           user.wallet?.address?.toLowerCase() !== session.walletAddress.toLowerCase())) return error(401,'session_identity_changed');
     }
   }
-  const response=await next();
+  let response;
+  try { response=await next(); }
+  catch (error) {
+    if (!url.pathname.startsWith('/api/auth/')) throw error;
+    return Response.json({ok:false,error:'authentication_unavailable'},{status:503,
+      headers:{'Cache-Control':'no-store','X-Elligentt-Environment':'preview'}});
+  }
   if(/text\/html/i.test(response.headers.get('Content-Type')||'')){
     await response.body?.cancel();
     return response.status>=500?error(502,'upstream_document'):error(404,'api_route_not_found');

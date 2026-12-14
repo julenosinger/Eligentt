@@ -73,7 +73,7 @@ async function getLoginAttempts(KV, email) {
     if (Date.now() - data.windowStart > LOGIN_WINDOW_MS) return { count: 0, windowStart: Date.now() };
     return data;
   } catch (_) {
-    return { count: 0, windowStart: Date.now() };
+    throw Error('Login throttle unavailable');
   }
 }
 
@@ -82,11 +82,11 @@ async function recordLoginFailure(KV, email) {
   data.count = (data.count || 0) + 1;
   try {
     await KV.put(`login_attempt:${email}`, JSON.stringify(data), { expirationTtl: Math.ceil(LOGIN_WINDOW_MS / 1000) });
-  } catch (_) {}
+  } catch (_) { throw Error('Login throttle unavailable'); }
 }
 
 async function clearLoginAttempts(KV, email) {
-  try { await KV.delete(`login_attempt:${email}`); } catch (_) {}
+  await KV.delete(`login_attempt:${email}`);
 }
 
 export async function onRequestOptions(context) {

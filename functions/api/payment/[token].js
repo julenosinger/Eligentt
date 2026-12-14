@@ -1,4 +1,6 @@
-import { units } from '../../lib/billing-amounts.mjs';
+import { paymentDecision } from '../../lib/payment-coordination.mjs';
+import { requireSession } from '../payment-links.js';
+import { units, digest } from '../../lib/billing-amounts.mjs';
 import { ethers } from 'ethers';
 import { RELAYER_CONFIG } from '../shared-config.mjs';
 import { checkPaymentLimit } from '../rate-limit.mjs';
@@ -9,8 +11,8 @@ function getCorsHeaders(request, env) {
   const corsOrigin = allowed.includes(origin) ? origin : allowed[0];
   return {
     'Access-Control-Allow-Origin': corsOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Content-Type': 'application/json',
   };
 }
@@ -66,6 +68,51 @@ function publicView(link) {
   return pub;
 }
 
+function obligation(token, link) {
+  return {token,identity:digest([token,link.id,link.userId,link.ownerWallet,link.requestDigest,
+    link.created,link.chainId,link.token,link.amount,link.feeAmount,link.feeReceiver,link.recipient,link.expiresAt])};
+}
+
+function project(link, record) {
+  if (record.cancelled) return {...link,status:'Disabled',cancelledAt:new Date(record.at).toISOString()};
+  const paidAt = new Date(record.at).toISOString();
+  const asset = resolveChainToken(record.chainId,link.token);
+  return {...link,status:'Paid',paidAt,paidBy:record.payer,paidTx:record.tx,feeTxHash:record.fee,payments:1,
+    verification:{recipientTransfer:{to:link.recipient,value:units(link.amount,asset.decimals).toString()},
+      feeVerified:true,verifiedAt:paidAt,chainId:record.chainId}};
+}
+
+const unavailable = headers => Response.json({error:'Payment coordination unavailable. Retry verification only.'},{status:503,headers});
+const conflict = headers => Response.json({error:'Conflicting payment or receipt'},{status:409,headers});
+
+// Recover a durable decision even after the KV projection failed or is still propagating.
+async function publish(KV, token, link, record, headers) {
+  const updated = project(link,record);
+  try { await KV.put(token,JSON.stringify(updated)); }
+  catch { return unavailable(headers); }
+  return Response.json({ok:true,link:publicView(updated)},{headers});
+}
+
+export async function onRequestDelete({request,params:{token},env}) {
+  const headers = getCorsHeaders(request,env);
+  if (env.GATEWAY_ENV !== 'preview') return Response.json({error:'Not found'},{status:404,headers});
+  if (!/^[\w-]+$/.test(token) || request.headers.get('Origin') !== new URL(request.url).origin)
+    return Response.json({error:'Forbidden'},{status:403,headers});
+  try {
+    const auth = await requireSession(request,env);
+    if (!auth.ok || !auth.user) return Response.json({error:'Unauthorized'},{status:401,headers});
+    const link = JSON.parse(await env.PAYMENT_LINKS.get(token));
+    if (!link || link.userId !== auth.user.userId || (link.ownerWallet &&
+        !addrMatch(link.ownerWallet,auth.user.walletAddress))) return Response.json({error:'Forbidden'},{status:403,headers});
+    if (link.status === 'Disabled') return Response.json({ok:true,link:publicView(link)},{headers});
+    if (link.status !== 'Active') return conflict(headers);
+    const r = await paymentDecision(env,{action:'cancel',...obligation(token,link)});
+    if (r.conflict) return conflict(headers);
+    if (!r.record?.cancelled) return unavailable(headers);
+    return await publish(env.PAYMENT_LINKS,token,link,r.record,headers);
+  } catch { return unavailable(headers); }
+}
+
 export async function onRequestGet(context) {
   const headers = getCorsHeaders(context.request, context.env);
   try {
@@ -80,7 +127,17 @@ export async function onRequestGet(context) {
     const raw = await KV.get(token);
     if (!raw) return new Response(JSON.stringify({ error: 'Payment link not found' }), { status: 404, headers });
 
-    const link = JSON.parse(raw);
+    let link = JSON.parse(raw);
+    if (context.env.GATEWAY_ENV === 'preview' && link.status === 'Active') {
+      link.confirmationReady = false;
+      if (context.env.PAYMENT_LOCK) {
+        try {
+          const result = await paymentDecision(context.env,{action:'read',...obligation(token,link)});
+          if (result.record) link = project(link,result.record);
+          link.confirmationReady = result.record === null && !result.conflict;
+        } catch { link.confirmationReady = false; }
+      }
+    }
 
     if (link.expiresAt && new Date(link.expiresAt) < new Date() && link.status === 'Active') {
       link.status = 'Expired';
@@ -112,7 +169,7 @@ export async function onRequestGet(context) {
 
     return new Response(JSON.stringify({ ok: true, link: publicView(link) }), { status: 200, headers });
   } catch (e) {
-    return new Response(JSON.stringify({ error: 'Payment verification unavailable' }), { status: 500, headers });
+    return Response.json({error:'Payment verification unavailable'},{status:context.env.GATEWAY_ENV === 'preview' ? 503 : 500,headers});
   }
 }
 
@@ -139,8 +196,34 @@ export async function onRequestPost(context) {
 
     const link = JSON.parse(raw);
 
+    const preview = context.env.GATEWAY_ENV === 'preview';
+    if (!preview && link.status === 'Paid') return conflict(headers);
+    const body = await context.request.json();
+    const { txHash, feeTxHash, paidBy } = body;
+    const tx = typeof txHash === 'string' ? txHash.toLowerCase() : '';
+    const fee = typeof feeTxHash === 'string' ? feeTxHash.toLowerCase() : null;
+    if (preview && ((paidBy != null && (typeof paidBy !== 'string' || !/^0x[0-9a-f]{40}$/i.test(paidBy))) ||
+        (feeTxHash != null && !/^0x[a-f0-9]{64}$/.test(fee)))) return conflict(headers);
+    const matches = (hash,feeHash,payer) => tx && tx === hash?.toLowerCase() &&
+      fee === (feeHash?.toLowerCase() ?? null) && (!paidBy || addrMatch(paidBy,payer));
     if (link.status === 'Paid') {
+      if (preview && matches(link.paidTx,link.feeTxHash,link.paidBy))
+        return Response.json({ok:true,link:publicView(link)},{headers});
       return new Response(JSON.stringify({ error: 'Payment already completed' }), { status: 409, headers });
+    }
+    const id = obligation(token,link);
+    if (preview && link.status === 'Active') {
+      if (!/^0x[a-f0-9]{64}$/.test(tx)) return Response.json({error:'Invalid transaction hash'},{status:400,headers});
+      let prior;
+      try { prior = await paymentDecision(context.env,{action:'read',...id}); }
+      catch { return unavailable(headers); }
+      if (prior.conflict) return conflict(headers);
+      if (prior.record) {
+        const r = prior.record;
+        if (r.cancelled || !matches(r.tx,r.fee,r.payer)) return conflict(headers);
+        return publish(KV,token,link,r,headers);
+      }
+      if (prior.record !== null) return unavailable(headers);
     }
     if (link.status === 'Expired' || (link.expiresAt && new Date(link.expiresAt) < new Date())) {
       return new Response(JSON.stringify({ error: 'Payment link expired' }), { status: 410, headers });
@@ -148,9 +231,6 @@ export async function onRequestPost(context) {
     if (link.status === 'Disabled') {
       return new Response(JSON.stringify({ error: 'Payment link disabled' }), { status: 403, headers });
     }
-
-    const body = await context.request.json();
-    const { txHash, feeTxHash, paidBy } = body;
 
     if (!txHash || !/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
       return new Response(JSON.stringify({ error: 'Invalid transaction hash' }), { status: 400, headers });
@@ -177,7 +257,14 @@ export async function onRequestPost(context) {
     const useDO = !!context.env.PAYMENT_LOCK;
     let doId, doStub;
 
-    if (useDO) {
+    if (preview) {
+      if (link.status !== 'Active' || link.id !== token || link.paidTx || link.payments ||
+          (link.expiresAt && !Number.isFinite(Date.parse(link.expiresAt)))) return conflict(headers);
+      if (fee === tx) return conflict(headers);
+      // Never override a legacy KV sentinel while transitioning namespaces.
+      if (await KV.get(idempotencyKey) || (fee && await KV.get('txused:'+destChainIdEarly+':'+fee)))
+        return conflict(headers);
+    } else if (useDO) {
       doId   = context.env.PAYMENT_LOCK.idFromName(idempotencyKey);
       doStub = context.env.PAYMENT_LOCK.get(doId);
 
@@ -238,7 +325,10 @@ export async function onRequestPost(context) {
       : chainToken.rpc;
     const provider = new ethers.JsonRpcProvider(rpcUrl, Number(destChainId));
 
+    if (preview && (Number((await provider.getNetwork()).chainId) !== Number(destChainId) ||
+        (link.feeReceiver && !addrMatch(link.feeReceiver,RELAYER_CONFIG.TREASURY_VAULT)))) return conflict(headers);
     const receipt = await provider.getTransactionReceipt(txHash);
+    if (preview && receipt && receipt.hash?.toLowerCase() !== tx) return conflict(headers);
     if (!receipt) {
       return new Response(JSON.stringify({ error: 'Transaction not found on-chain. It may still be pending.' }), { status: 422, headers });
     }
@@ -248,7 +338,7 @@ export async function onRequestPost(context) {
 
     const expectedAmount = toRaw(link.amount, chainToken.decimals);
     if (expectedAmount <= 0n) return Response.json({error:'Unresolved amount'},{status:422,headers});
-    const transfer = findTransfer(receipt, chainToken.tokenAddress, link.recipient, expectedAmount, link.requestDigest ? 0n : 2n);
+    const transfer = findTransfer(receipt, chainToken.tokenAddress, link.recipient, expectedAmount, preview || link.requestDigest ? 0n : 2n);
     if (!transfer) {
       // Release DO lock on validation failure so payment can be retried with correct data.
       if (useDO && doStub) {
@@ -264,6 +354,8 @@ export async function onRequestPost(context) {
     }
 
     const feeAmount = toRaw(link.feeAmount ?? '0', chainToken.decimals);
+    if (preview && ((paidBy && !addrMatch(paidBy,transfer.from)) || (feeAmount === 0n && fee)))
+      return conflict(headers);
     let feeVerified = feeAmount <= 0;
 
     if (feeAmount > 0) {
@@ -278,6 +370,7 @@ export async function onRequestPost(context) {
       }
 
       const feeReceipt = await provider.getTransactionReceipt(feeTxHash);
+      if (preview && feeReceipt && feeReceipt.hash?.toLowerCase() !== fee) return conflict(headers);
       if (!feeReceipt) {
         if (useDO && doStub) {
           await doStub.fetch('https://do/lock', {
@@ -298,7 +391,7 @@ export async function onRequestPost(context) {
       }
 
       const expectedFee = feeAmount;
-      const feeTransfer = findTransfer(feeReceipt, chainToken.tokenAddress, RELAYER_CONFIG.TREASURY_VAULT, expectedFee, link.requestDigest ? 0n : 2n);
+      const feeTransfer = findTransfer(feeReceipt, chainToken.tokenAddress, RELAYER_CONFIG.TREASURY_VAULT, expectedFee, preview || link.requestDigest ? 0n : 2n);
       if (!feeTransfer || !addrMatch(transfer.from,feeTransfer.from)) {
         if (useDO && doStub) {
           await doStub.fetch('https://do/lock', {
@@ -312,6 +405,20 @@ export async function onRequestPost(context) {
         }), { status: 422, headers });
       }
       feeVerified = true;
+    }
+
+    if (preview) {
+      const payer = transfer.from.toLowerCase();
+      const chainId = Number(destChainId);
+      try {
+        const decision = await paymentDecision(context.env,{action:'settle',...id,chainId,tx,fee,payer,
+          expiresAt:link.expiresAt ? Date.parse(link.expiresAt) : null});
+        if (decision.conflict) return conflict(headers);
+        const r = decision.record;
+        if (!r || r.identity !== id.identity || r.tx !== tx || r.fee !== fee || r.payer !== payer ||
+            r.chainId !== chainId || r.cancelled || !Number.isFinite(r.at)) return unavailable(headers);
+        return await publish(KV,token,link,r,headers);
+      } catch { return unavailable(headers); }
     }
 
     // All verifications passed. Commit the idempotency claim permanently.
@@ -345,6 +452,6 @@ export async function onRequestPost(context) {
 
     return new Response(JSON.stringify({ ok: true, link: publicView(link) }), { status: 200, headers });
   } catch (e) {
-    return new Response(JSON.stringify({ error: 'Payment verification unavailable' }), { status: 500, headers });
+    return Response.json({error:'Payment verification unavailable'},{status:context.env.GATEWAY_ENV === 'preview' ? 503 : 500,headers});
   }
 }

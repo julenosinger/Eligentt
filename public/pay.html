@@ -669,8 +669,31 @@
     }
     var url = '/api/payment/' + encodeURIComponent(token);
     var response = await fetch(url, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(item)});
-    if (response.status === 409) response = await fetch(url, {cache:'no-store'});
+    if (response.status === 409 && !location.hostname.endsWith('.elligentttest.pages.dev')) response = await fetch(url, {cache:'no-store'});
     if (!response.ok || !receiptMatches(await response.json(), item.txHash)) throw new Error('Payment not verified');
+  }
+
+  // A fresh payment must be confirmable. Existing receipts can always be
+  // submitted for reconciliation without prompting a second transfer.
+  async function checkPreviewPayment(target,feeRaw) {
+    if (!location.hostname.endsWith('.elligentttest.pages.dev')) return;
+    if (token) {
+      const res = await fetch('/api/payment/'+encodeURIComponent(token),{cache:'no-store'});
+      const data = await res.json();
+      const fresh = data.link;
+      if (!res.ok || !data.ok || fresh?.status !== 'Active' || fresh.confirmationReady !== true ||
+          fresh.id !== token || ['recipient','chainId','token','amount','feeAmount','feeReceiver','tokenAddress','tokenDecimals']
+            .some(k => fresh[k] !== link[k])) throw Error('Checkout verification unavailable. No payment sent.');
+    }
+    if (target === ARC_CHAIN_ID && feeRaw > 0n) {
+      const res = await fetch('/api/treasury/deployment',{cache:'no-store'});
+      const vault = await res.json();
+      if (!res.ok || vault.status !== 'VERIFIED' || vault.chainId !== target ||
+          vault.vault?.toLowerCase() !== TREASURY_VAULT.toLowerCase() ||
+          vault.paused !== false || vault.coordinationAvailable !== true ||
+          !(Math.abs(Date.now()-vault.checkedAt) < 5000))
+        throw Error('Treasury verification pending. No payment sent.');
+    }
   }
 
   function payNow(){
@@ -701,7 +724,8 @@
 
     var usdcRead, tx, feeTxHash = null;
 
-    var submission = Promise.resolve()
+    var submission = pending ? Promise.resolve() : checkPreviewPayment(target,feeRaw);
+    submission = submission
       .then(function(){ return ensureChain(); })
       .then(async function(){
         checkIdentity();

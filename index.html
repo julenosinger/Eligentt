@@ -7261,8 +7261,6 @@ select.cinput option { background: #161a24; color: #dde2f0; }
 .auth-wallet-row .value{color:#dde2f0;font-weight:600;font-family:'JetBrains Mono',monospace;font-size:8.5px}
 .auth-wallet-row .value.purple{color:#a78bfa}
 .auth-wallet-row .value.green{color:#22c55e}
-.auth-test-code{background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.2);border-radius:8px;padding:8px 12px;margin:10px 0;text-align:center;font-size:10px;color:#f59e0b}
-.auth-test-code strong{font-size:18px;letter-spacing:4px;display:block;margin-top:4px;color:#fbbf24}
 .auth-pw-strength{height:3px;border-radius:2px;background:rgba(255,255,255,.06);margin-top:6px;overflow:hidden}
 .auth-pw-strength .fill{height:100%;border-radius:2px;transition:width .3s,background .3s}
 .auth-loading{display:inline-block;width:14px;height:14px;border:2px solid rgba(255,255,255,.2);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite}
@@ -8549,9 +8547,6 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
         <div style="text-align:center;margin-bottom:4px">
           <div style="font-size:11px;color:#dde2f0;font-weight:600">Verification Code</div>
           <div style="font-size:9.5px;color:#8892aa;margin-top:4px">Enter the 6-digit code sent to <span id="auth-code-email" style="color:#a78bfa">—</span></div>
-        </div>
-        <div id="auth-test-code-display" class="auth-test-code" style="display:none">
-          Testnet Mode — Code:<strong id="auth-test-code-val">000000</strong>
         </div>
         <div class="auth-code-wrap">
           <input class="auth-code-input" id="ac0" maxlength="1" inputmode="numeric" autocomplete="one-time-code"/>
@@ -33012,14 +33007,14 @@ window.CapitalHubCharge = {
   },
 
   _createLink: async function (opts) {
-    var amount = Number(opts.amount) || 0;
+    var amount = typeof opts.amount === 'string' ? opts.amount.trim() : opts.amount;
     var label  = opts.label || 'Payment';
     var addr   = opts.recipient || (typeof walletAddress !== 'undefined' ? walletAddress : '');
     var desc   = opts.desc || '';
     var token  = opts.token || 'USDC';
     var chain  = opts.chain || 'Arc Mainnet';
     var expiry = opts.expiry || 'never';
-    if (amount <= 0) return { ok: false, error: 'amount_required' };
+    if (amount == null || !/^\d+(?:\.\d+)?$/.test(String(amount)) || !/[1-9]/.test(String(amount))) return { ok: false, error: 'amount_required' };
     if (!/^0x[0-9a-fA-F]{40}$/.test(addr || '')) return { ok: false, error: 'invalid_address' };
     try {
       var r = await fetch('/api/payment-links', {
@@ -33037,22 +33032,21 @@ window.CapitalHubCharge = {
   },
 
   _createInvoice: async function (opts) {
-    var amount = Number(opts.amount) || 0;
+    var amount = typeof opts.amount === 'string' ? opts.amount.trim() : opts.amount;
     var addr   = opts.recipient || (typeof walletAddress !== 'undefined' ? walletAddress : '');
     var name   = opts.customerName || 'Client';
     var desc   = opts.desc || '';
     var num    = opts.num || ('INV-' + new Date().toISOString().slice(0, 10).replace(/-/g, ''));
     var chain  = opts.chain || 'Arc Mainnet';
     var expiresAt = this._expiryIso(opts.expiry);
-    if (amount <= 0) return { ok: false, error: 'amount_required' };
+    if (amount == null || !/^\d+(?:\.\d+)?$/.test(String(amount)) || !/[1-9]/.test(String(amount))) return { ok: false, error: 'amount_required' };
     if (!/^0x[0-9a-fA-F]{40}$/.test(addr || '')) return { ok: false, error: 'invalid_address' };
-    var feeBps = this.feeBps('invoice');
-    var feeAmount = parseFloat((amount * feeBps / 10000).toFixed(6));
+    // The invoice endpoint derives the exact fee from atomic units.
     var publicToken = 'inv_' + crypto.randomUUID();
     try {
       var r = await fetch('/api/invoice', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-        body: JSON.stringify({ id: publicToken, number: num, label: num, amount: amount, feeAmount: feeAmount, recipient: addr, recipientName: name, desc: desc, token: 'USDC', chain: chain, expiresAt: expiresAt }),
+        body: JSON.stringify({ id: publicToken, number: num, label: num, amount: amount, recipient: addr, recipientName: name, desc: desc, token: 'USDC', chain: chain, expiresAt: expiresAt }),
       });
       var res = await r.json();
       if (r.status === 401) return { ok: false, error: 'auth_required' };
@@ -51368,12 +51362,10 @@ function prfRenderActivity() {
 //  AUTH MODAL — Email + Code + Password Registration
 // ══════════════════════════════════════════════════════════
 let _authEmail = '';
-let _authTestCode = '';
 let _authIsNewUser = false;
 
 function authOpen() {
   _authEmail = '';
-  _authTestCode = '';
   _authIsNewUser = false;
   _authShowStep('auth-step-email');
   document.getElementById('auth-email-input').value = '';
@@ -51416,13 +51408,6 @@ async function authSendCode() {
 
     document.getElementById('auth-code-email').textContent = email;
 
-    if (result._testCode) {
-      _authTestCode = result._testCode;
-      const testDisplay = document.getElementById('auth-test-code-display');
-      const testVal = document.getElementById('auth-test-code-val');
-      if (testDisplay) testDisplay.style.display = 'block';
-      if (testVal) testVal.textContent = result._testCode;
-    }
 
     _authShowStep('auth-step-code');
     _authClearCodeInputs();
@@ -51454,6 +51439,7 @@ async function authVerifyCode() {
     const result = await AuthManager.verifyCode(_authEmail, code);
 
     if (result.ok && result.profile) {
+      _authClearCodeInputs();
       if (result.isNewUser) {
         _authShowStep('auth-step-password');
         setTimeout(() => document.getElementById('auth-pw1').focus(), 200);
@@ -51485,8 +51471,7 @@ async function authSetPassword() {
   }
 
   try {
-    const code = _authGetCodeValue() || _authTestCode;
-    await AuthManager.verifyCode(_authEmail, code, pw1);
+    await AuthManager.setInitialPassword(_authEmail, pw1);
     const profile = AuthManager.getProfile();
     _authCompleteLogin(profile);
   } catch (e) {
@@ -51615,13 +51600,6 @@ async function authLoginPw() {
         const p1 = document.getElementById('auth-pw1'); if (p1) p1.value = pw;
         const p2 = document.getElementById('auth-pw2'); if (p2) p2.value = pw;
         const ce = document.getElementById('auth-code-email'); if (ce) ce.textContent = email;
-        if (chk._testCode) {
-          _authTestCode = chk._testCode;
-          const td = document.getElementById('auth-test-code-display');
-          const tv = document.getElementById('auth-test-code-val');
-          if (td) td.style.display = 'block';
-          if (tv) tv.textContent = chk._testCode;
-        }
         _authShowStep('auth-step-code');
         _authClearCodeInputs();
         setTimeout(() => { const a0 = document.getElementById('ac0'); if (a0) a0.focus(); }, 200);
