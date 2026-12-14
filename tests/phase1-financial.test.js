@@ -1,3 +1,4 @@
+import { T,config,event,fixture } from './treasury-fixtures.js';
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -15,36 +16,45 @@ it('Arc 5042 native gas and ERC-20 quantities retain distinct scales', () => {
   expect(arc.tokens.cirBTC.decimals).toBe(8);
 });
 
-describe('Treasury characterization for Phase 1.1', () => {
-  function accounting() {
-    const state = {
-      chainBalances:{usdc:100, eurc:1, cirbtc:0.01}, lastChainFetch:1,
-      lockedAmounts:{usdc:17}, pendingSettlementAmounts:{usdc:3},
-      pendingRepaymentAmounts:{usdc:5}, fees:{standard:1, turbo:2, settlement:0.25},
-      turboFeeCollected:{usdc:0, eurc:2, cirbtc:0.01}
-    };
-    const start = html.indexOf('const VaultAccounting =');
-    const code = html.slice(start,html.indexOf('})();',start)+5);
-    const rates = html.match(/^const (?:EURC_USD_RATE|BTC_USD_PRICE)\s*=.*$/gm);
-    const vault = vm.runInNewContext(rates.join('\n') + '\n' + code + '\nVaultAccounting', {VaultStore:{get:()=>state}});
-    return {vault,state};
+describe('Treasury financial regressions for Phase 1.1', () => {
+  function accounting(f) {
+    const start=html.indexOf('const VaultAccounting =');
+    const code=html.slice(start,html.indexOf('})();',start)+5);
+    return vm.runInNewContext(code+'\nVaultAccounting',{TreasuryIntegrity:T,VaultChain:{engine:f.engine},VaultStore:{get:()=>f.s}});
   }
-  it('subtracts all commitments, even for old cached balance data (no TTL yet)', () => {
-    const {vault,state} = accounting();
-    expect(vault.getAssetMetrics('usdc')).toMatchObject({available:75,hasChainData:true});
-    state.chainBalances.usdc=2;
-    expect(vault.getTotalAvailable('usdc')).toBe(0);
-    delete state.chainBalances.usdc;
-    expect(vault.getAssetMetrics('usdc')).toMatchObject({available:0,hasChainData:false});
+  it('deducts distinct commitments exactly once and never spends historical observations', async () => {
+    const f=fixture({chainBalances:{usdc:100},lastChainFetch:1});
+    const vault=accounting(f);
+    expect(vault.getAssetMetrics('usdc')).toMatchObject({available:null,hasChainData:false});
+    expect(T.available({total:'100000000',locked:'10000000',settlement:'10000000',repayment:'5000000'})).toEqual({available:'75000000',reconcile:false});
+    f.read=async a=>({...f.response(a),reported:'75000000'});
+    await f.all();
+    expect(vault.getTotalAvailable('usdc')).toBe(75);
+    f.time+=30000;
+    expect(vault.getAssetMetrics('usdc')).toMatchObject({available:null,total:100,hasChainData:false});
   });
-  it('uses fixed EURC and BTC prices today', () => {
-    expect(accounting().vault.getTVL()).toBeCloseTo(100 + 1.08 + 670,8);
+  it('requires fresh asset quotes and distinguishes the BTC proxy',async()=>{
+    expect(html).not.toMatch(/^const (EURC_USD_RATE|BTC_USD_PRICE)\s*=/m);
+    const f=fixture(),vault=accounting(f);
+    await f.all();
+    expect(vault.getTVL()).toBeNull();
+    await f.engine.updatePrices();
+    expect(vault.getTVL()).toBe(211);
+    expect(vault.valuation('total').proxies).toEqual(['cirbtc']);
+    f.time+=120000;await f.all();
+    expect(vault.getTVL()).toBeNull();
   });
-  it('fee summary aggregates categories independently of per-token collections', () => {
-    const {vault,state} = accounting();
-    expect(vault.getTotalFees()).toBe(3.25);
-    state.turboFeeCollected.eurc=0;
-    expect(vault.getTotalFees()).toBe(3.25);
+  it('separates legacy totals and values each confirmed fee in its own units',async()=>{
+    const old=fixture({fees:{standard:1,turbo:2,settlement:0.25},turboFeeCollected:{eurc:2}});
+    expect(accounting(old).getTotalFees()).toBeNull();
+    expect(old.s.legacy.byAsset.eurc).toBe(2);
+    const f=fixture();
+    for(const [i,asset] of T.assets.entries())T.addEvent(f.s,config,{...event,asset,index:i,
+      category:['standard','turbo','settlement'][i],atomic:['1000000','2000000','100000'][i]});
+    expect(accounting(f).getTotalFees()).toBeNull();
+    await f.engine.updatePrices();
+    expect(accounting(f).valuation('fees').value).toBe('103.20');
+    expect(accounting(f).getTotalFees()).toBe(103.2);
   });
 });
 

@@ -16,7 +16,7 @@
     "check:syntax": "node scripts/check-syntax.cjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --maxWorkers=2 --exclude tests/rwa-terminal-layout.test.js --exclude tests/attacks/ratelimit-stress.test.js && vitest run --no-file-parallelism tests/attacks/ratelimit-stress.test.js tests/rwa-terminal-layout.test.js",
-    "test:browser": "node scripts/browser-smoke.mjs && node scripts/ui-verify/swap-routes-scroll.mjs",
+    "test:browser": "node scripts/browser-smoke.mjs && node scripts/ui-verify/swap-routes-scroll.mjs && node scripts/treasury-browser.mjs",
     "verify": "npm run check:dependencies && npm run check:syntax && npm run typecheck && npm test && npm run check:artifacts && npm run test:browser && npm run check:artifacts",
     "pretest": "npm run build"
   },

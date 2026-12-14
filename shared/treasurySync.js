@@ -1,213 +1,86 @@
-/**
- * Elligentt Treasury Sync Fix — Phase 5 Remediation
- * Forces ALL treasury balance displays to read from on-chain RPC.
- * Never uses localStorage, hardcoded values, or DOM scraping for balances.
- * Attached to window.TreasurySync
- */
+// The UI, compatibility API and financial preflight share one observation
+// per asset. Vault initialization owns the only background refresh timer.
 (function(){
   'use strict';
-
-  var ARC_RPC = 'https://rpc.mainnet.arc.io';
-  var TREASURY_VAULT = '0xbfC9E8F79bd30b912081ae88F9ad0A515F08c2F1';
-  var CACHE_TTL_MS = 15000;
-
-  var TOKENS = {
-    USDC:   { address: '0x3600000000000000000000000000000000000000', decimals: 6, symbol: 'USDC' },
-    EURC:   { address: '0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1', decimals: 6, symbol: 'EURC' },
-    cirBTC: { address: '0x171A4217b86A807A64eB94757Db6849fb4bDbAA0', decimals: 8, symbol: 'cirBTC' }
+  const TREASURY_VAULT='0xbfC9E8F79bd30b912081ae88F9ad0A515F08c2F1';
+  const TOKENS={
+    USDC:{address:'0x3600000000000000000000000000000000000000',decimals:6,symbol:'USDC'},
+    EURC:{address:'0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1',decimals:6,symbol:'EURC'},
+    cirBTC:{address:'0x171A4217b86A807A64eB94757Db6849fb4bDbAA0',decimals:8,symbol:'cirBTC'}
   };
 
-  var ERC20_ABI = [
-    'function balanceOf(address) view returns (uint256)',
-    'function decimals() view returns (uint8)',
-    'function symbol() view returns (string)'
-  ];
-
-  var _cache = {};
-  var _provider = null;
-  var _pollTimer = null;
-
-  function getProvider() {
-    if (_provider) return _provider;
-    try {
-      if (typeof ethers === 'undefined') return null;
-      if (typeof RPCManager !== 'undefined' && RPCManager.getCurrentProvider) {
-        var p = RPCManager.getCurrentProvider();
-        if (p) { _provider = p; return _provider; }
-      }
-    } catch(e) {}
-    try { _provider = new ethers.JsonRpcProvider(ARC_RPC); } catch(e) { _provider = null; }
-    return _provider;
-  }
-
-  /**
-   * Read REAL on-chain vault balance for a specific token.
-   * Cached for CACHE_TTL_MS (15 seconds).
-   */
-  async function getVaultBalance(tokenSymbol) {
-    var token = TOKENS[tokenSymbol];
-    if (!token) return null;
-
-    var cacheKey = tokenSymbol + '_vault';
-    var cached = _cache[cacheKey];
-    if (cached && (Date.now() - cached.at) < CACHE_TTL_MS) {
-      return cached.value;
+  // Batch the chain probe with the block header so the proxy cannot serve
+  // its single-request chainId shortcut. Pin all reads to the same height.
+  async function read(config,asset,provider,signal) {
+    const url=provider==='proxy'?'/api/rpc/arc':'https://rpc.mainnet.arc.io';
+    async function batch(calls){
+      const response=await fetch(url,{method:'POST',cache:'no-store',signal,
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(calls.map(([method,params],id)=>({id:id+1,jsonrpc:'2.0',method,params})))});
+      if(!response.ok)throw Error('Treasury RPC HTTP '+response.status);
+      const rows=await response.json();
+      if(!Array.isArray(rows)||rows.length!==calls.length||new Set(rows.map(r=>r.id)).size!==calls.length)throw Error('Invalid RPC batch');
+      return calls.map((_,i)=>{
+        const r=rows.find(x=>x.id===i+1);
+        if(!r || r.jsonrpc!=='2.0'||r.error||r.result==null)throw Error('Missing RPC result '+(i+1));
+        return r.result;
+      });
     }
-
-    var provider = getProvider();
-    if (!provider) return null;
-
-    try {
-      var contract = new ethers.Contract(token.address, ERC20_ABI, provider);
-      var balance = await contract.balanceOf(TREASURY_VAULT);
-      var formatted = parseFloat(ethers.formatUnits(balance, token.decimals));
-
-      _cache[cacheKey] = { value: formatted, at: Date.now() };
-      return formatted;
-    } catch(e) {
-      return cached ? cached.value : null;
-    }
+    const [chain,b]=await batch([['eth_chainId',[]],['eth_getBlockByNumber',['latest',false]]]);
+    if(Number(chain)!==config.chainId||!/^0x[0-9a-f]+$/i.test(b.number))throw Error('Wrong network');
+    const token=config.tokens[asset],vault=config.vault;
+    const call=(to,fn,arg)=>['eth_call',[{to,data:ethers.id(fn+'(address)').slice(0,10)+arg.slice(2).toLowerCase().padStart(64,'0')},b.number]];
+    const [bal,free,data,header,network]=await batch([call(token,'balanceOf',vault),call(vault,'getAvailableLiquidity',token),
+      call(vault,'getAssetData',token),['eth_getBlockByNumber',[b.number,false]],['eth_chainId',[]]]);
+    if(header.hash!==b.hash || header.number!==b.number || network!==chain ||
+      ![bal,free].every(x=>/^0x[\da-f]{64}$/i.test(x))||!/^0x[\da-f]{320}$/i.test(data))throw Error('Inconsistent Treasury block');
+    const [deposited,available,locked,pending,fees]=data.slice(2).match(/.{64}/g).map(x=>BigInt('0x'+x).toString());
+    return {atomic:BigInt(bal).toString(),reported:BigInt(free).toString(),token,vault,chainId:Number(chain),
+      block:Number(b.number),blockHash:b.hash,blockTime:Number(b.timestamp)*1000,breakdown:{deposited,available,locked,pending,fees}};
   }
-
-  /**
-   * Get ALL vault balances in a single (parallel) call.
-   */
-  async function getVaultBalances() {
-    var results = {};
-    var promises = [];
-
-    var symbols = Object.keys(TOKENS);
-    for (var i = 0; i < symbols.length; i++) {
-      promises.push(
-        getVaultBalance(symbols[i]).then(function(sym, bal) {
-          return function(v) { results[sym] = v; return v; };
-        }(symbols[i]))
-      );
-    }
-
-    await Promise.allSettled(promises);
-    return results;
+  async function prices(signal){
+    const response=await fetch('/api/treasury/quotes',{signal});
+    if(!response.ok)throw Error('Price service HTTP '+response.status);
+    const body=await response.json();
+    if(!Array.isArray(body.quotes))throw Error('Missing price quotes');
+    return body.quotes;
   }
-
-  /**
-   * Get a combined treasury snapshot with on-chain data.
-   */
-  async function getTreasurySnapshot() {
-    var balances = await getVaultBalances();
-
-    var usdcPrice = 1.0;
-    var eurcPrice = 1.08;
-    var btcPrice = 67000;
-
-    // Try to get live prices from any available source
-    try {
-      if (typeof window.ElligenteFees !== 'undefined') {
-        eurcPrice = window.ElligenteFees.EURC_USD_RATE || eurcPrice;
-        if (window.ElligenteFees.BTC_USD_PRICE) btcPrice = window.ElligenteFees.BTC_USD_PRICE;
-      }
-    } catch(e) {}
-
-    var totalUsd = 0;
-    if (typeof balances.USDC === 'number') totalUsd += balances.USDC * usdcPrice;
-    if (typeof balances.EURC === 'number') totalUsd += balances.EURC * eurcPrice;
-    if (typeof balances.cirBTC === 'number') totalUsd += balances.cirBTC * btcPrice;
-
-    return {
-      vaultAddress: TREASURY_VAULT,
-      balances: balances,
-      totalUsd: totalUsd,
-      deployed: true, // Always true — we verified on-chain
-      syncedAt: Date.now(),
-      source: 'on-chain RPC'
-    };
+  async function getVaultBalance(symbol){
+    if(!Object.hasOwn(TOKENS,symbol))return null;
+    const a=symbol.toLowerCase();
+    if(!VaultAccounting.getAssetMetrics(a).hasChainData)await VaultChain.engine.refresh(a);
+    const m=VaultAccounting.getAssetMetrics(a);
+    return m.hasChainData?m.total:null;
   }
-
-  /**
-   * Force-refresh ALL treasury UI elements with on-chain data.
-   * Call this instead of existing refreshTreasury / renderTreasury functions.
-   */
-  async function syncUI() {
-    var snapshot = await getTreasurySnapshot();
-
-    // Update DOM elements with REAL on-chain data
-    _setText('tv-usdc-bal', snapshot.balances.USDC !== null && snapshot.balances.USDC !== undefined ? snapshot.balances.USDC.toLocaleString('en-US', {maximumFractionDigits: 2}) : '—');
-    _setText('tv-eurc-bal', snapshot.balances.EURC !== null && snapshot.balances.EURC !== undefined ? snapshot.balances.EURC.toLocaleString('en-US', {maximumFractionDigits: 2}) : '—');
-    _setText('tv-cirbtc-bal', snapshot.balances.cirBTC !== null && snapshot.balances.cirBTC !== undefined ? snapshot.balances.cirBTC.toFixed(8) : '—');
-    _setText('tv-total-usd', snapshot.totalUsd > 0 ? '$' + snapshot.totalUsd.toLocaleString('en-US', {maximumFractionDigits: 2}) : '$0.00');
-    _setText('tv-status', '● Live');
-    _setText('tv-status-detail', 'On-chain verified · ' + new Date().toLocaleTimeString());
-
-    // Fix "Not Deployed" display
-    var deployedEl = document.getElementById('tv-deployed');
-    if (deployedEl) {
-      deployedEl.textContent = 'Deployed';
-      deployedEl.style.color = 'var(--green)';
-    }
-
-    var notDeployedEl = document.querySelector('[data-treasury="not-deployed"]');
-    if (notDeployedEl) notDeployedEl.style.display = 'none';
-
-    return snapshot;
+  async function getVaultBalances(){
+    return Object.fromEntries(await Promise.all(Object.keys(TOKENS).map(async s=>[s,await getVaultBalance(s)])));
   }
-
-  function _setText(id, value) {
-    var el = document.getElementById(id);
-    if (el) el.textContent = value;
+  async function getTreasurySnapshot(){
+    const [balances]=await Promise.all([getVaultBalances(),VaultChain.engine.updatePrices()]);
+    const valuation=VaultAccounting.valuation('total');
+    return {vaultAddress:TREASURY_VAULT,balances,valuation,totalUsd:valuation.complete?Number(valuation.value):null,
+      deployed:Object.values(balances).some(x=>x!=null),syncedAt:VaultStore.get().lastChainFetch||null,source:'Arc RPC'};
   }
-
-  /** Start periodic on-chain sync (every 30 seconds). */
-  function startSync() {
-    if (_pollTimer) return;
-    syncUI().catch(function(){});
-
-    _pollTimer = setInterval(function() {
-      syncUI().catch(function(){});
-    }, 30000);
+  async function syncUI(){
+    const s=await getTreasurySnapshot();
+    const set=(id,v)=>{const node=document.getElementById(id);if(node)node.textContent=v;};
+    for(const [a,n] of Object.entries(s.balances))set('tv-'+a.toLowerCase()+'-bal',n??'—');
+    set('tv-total-usd',s.totalUsd==null?'—':'$'+s.valuation.value);
+    set('tv-status',s.valuation.complete?'Updated':'Partial / unavailable');
+    set('tv-status-detail',s.syncedAt?new Date(s.syncedAt).toLocaleTimeString():'—');
+    return s;
   }
-
-  function stopSync() {
-    if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
+  let listening=false;
+  function render(){syncUI().catch(e=>console.warn('Treasury sync',e.message));}
+  function startSync(){if(!listening){listening=true;window.addEventListener('vault:refreshed',render);render();}}
+  function stopSync(){window.removeEventListener('vault:refreshed',render);listening=false;}
+  async function reconcileGuard(){
+    const checks=Object.keys(TOKENS).map(token=>{
+      const m=VaultAccounting.getAssetMetrics(token.toLowerCase());
+      return {token,status:m.spendable?'ok':'error',treasuryBalance:m.hasChainData?m.total:null,error:m.reconciliation||m.error};
+    });
+    const alerts=checks.filter(c=>c.status!=='ok');
+    return {timestamp:Date.now(),checks,alerts,status:alerts.length?'alert':'ok'};
   }
-
-  /** Replace TreasuryGuard.checkInvariant with on-chain version. */
-  async function reconcileGuard(provider) {
-    var snapshot = await getTreasurySnapshot();
-    var checks = [];
-    var alerts = [];
-
-    var symbols = Object.keys(TOKENS);
-    for (var i = 0; i < symbols.length; i++) {
-      var sym = symbols[i];
-      var bal = snapshot.balances[sym];
-      if (bal === null || bal === undefined) {
-        checks.push({ token: sym, status: 'error', error: 'RPC unavailable' });
-      } else if (bal < 0) {
-        checks.push({ token: sym, status: 'critical', treasuryBalance: bal });
-        alerts.push({ level: 'critical', message: sym + ' balance negative', balance: bal });
-      } else {
-        checks.push({ token: sym, status: 'ok', treasuryBalance: bal, rawBalance: bal.toString() });
-      }
-    }
-
-    return { timestamp: Date.now(), checks: checks, alerts: alerts, status: alerts.length > 0 ? 'alert' : 'ok' };
-  }
-
-  // Auto-start when DOM is ready
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function() { setTimeout(startSync, 3000); });
-  } else {
-    setTimeout(startSync, 2000);
-  }
-
-  window.TreasurySync = {
-    getVaultBalance: getVaultBalance,
-    getVaultBalances: getVaultBalances,
-    getTreasurySnapshot: getTreasurySnapshot,
-    syncUI: syncUI,
-    startSync: startSync,
-    stopSync: stopSync,
-    reconcileGuard: reconcileGuard,
-    TREASURY_VAULT: TREASURY_VAULT,
-    TOKENS: TOKENS
-  };
+  window.TreasurySync={read,prices,getVaultBalance,getVaultBalances,getTreasurySnapshot,syncUI,startSync,stopSync,reconcileGuard,TREASURY_VAULT,TOKENS};
 })();

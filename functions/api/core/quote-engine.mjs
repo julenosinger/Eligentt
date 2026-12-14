@@ -1,3 +1,4 @@
+import '../../../shared/treasuryIntegrity.js';
 /**
  * Treasury Core API — Quote Engine (Phase 2)
  * ═══════════════════════════════════════════
@@ -20,11 +21,6 @@ function decimalsFor(token) {
   return token === 'cirbtc' ? 8 : 6;
 }
 
-function round(n, dp) {
-  const f = Math.pow(10, dp);
-  return Math.round((n + Number.EPSILON) * f) / f;
-}
-
 function resolveChain(idOrName) {
   if (idOrName == null) return null;
   const key = String(idOrName);
@@ -43,23 +39,31 @@ function resolveChain(idOrName) {
  */
 export function getQuote(req) {
   const token = String(req.token || req.asset || 'usdc').toLowerCase();
-  const amount = Number(req.amount);
+  const T=globalThis.TreasuryIntegrity;
   const dp = decimalsFor(token);
+  const raw=T.parse(req.amount,dp);
+  function compatible(n){
+    const str=T.format(n,dp);
+    try{if(T.parse(Number(str),dp)===n)return Number(str);}catch{ return str; }
+    return str;
+  }
+  const amount=compatible(raw);
 
   const dest = resolveChain(req.destChain) || resolveChain(ARC_CHAIN_ID);
   const source = resolveChain(req.sourceChain);
 
   // Bridge selection mirrors the frontend engine: Turbo for amounts the Treasury
   // can front instantly, Standard CCTP otherwise.
-  const useTurbo = amount > 0 && amount <= TURBO_MAX_AMOUNT;
+  const useTurbo = raw>0n && raw<=T.parse(TURBO_MAX_AMOUNT,dp);
   const bridge = useTurbo ? 'Turbo' : 'Standard';
 
   const feeBps = useTurbo
     ? (RELAYER_CONFIG.TURBO_FEE_BPS ?? 100)
-    : Math.round((RELAYER_CONFIG.STANDARD_BRIDGE_FEE_RATE ?? 0.0005) * 10000);
+    : Number(T.parse(RELAYER_CONFIG.STANDARD_BRIDGE_FEE_RATE,4));
 
-  const fee = round((amount * feeBps) / 10000, dp);
-  const receive = round(Math.max(0, amount - fee), dp);
+  const charge=T.fee(raw,feeBps);
+  const fee=compatible(charge);
+  const receive=compatible(raw-charge);
 
   // ETA: Turbo pays instantly then reimburses via CCTP; Standard waits for CCTP
   // attestation. Values mirror the configured polling envelopes (seconds).
@@ -86,7 +90,9 @@ export function getQuote(req) {
     receive,
     slippage: 0,                  // stable-asset settlement — no slippage
     eta,
-    liquidityAvailable,
+    // Backwards-compatible target only. No spendable balance is quoted.
+    liquidityAvailable,liquiditySource:'target',liquidityConfirmed:false,availableAtomic:null,
+    grossAtomic:String(raw),feeAtomic:String(charge),netAtomic:String(raw-charge),
     sourceChain: source ? source.name : (req.sourceChain != null ? String(req.sourceChain) : null),
     destChain: dest ? dest.name : 'Arc_Mainnet',
   };

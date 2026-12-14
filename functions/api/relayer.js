@@ -1,3 +1,4 @@
+import '../../shared/treasuryIntegrity.js';
 /**
  * Turbo Bridge Operator Relayer
  * ═══════════════════════════════
@@ -123,13 +124,17 @@ export async function onRequest(context) {
     return json({ error: 'Missing fields: intentBytes32, asset, grossAmount, feeAmount, userAddress' }, 400);
   }
 
-  if (typeof grossAmount !== 'number' || grossAmount <= 0) {
-    return json({ error: 'Invalid grossAmount: must be positive' }, 400);
-  }
-  if (typeof feeAmount !== 'number' || feeAmount < 0 || feeAmount > grossAmount) {
-    return json({ error: 'Invalid feeAmount: must be between 0 and grossAmount' }, 400);
-  }
-  if (!ethers.isAddress(userAddress)) {
+  const T=globalThis.TreasuryIntegrity;
+  let rawGross,rawFee;
+  try {
+    rawGross=T.parse(grossAmount,T.decimals[asset]);
+    rawFee=T.parse(feeAmount,T.decimals[asset]);
+    T.check(rawGross>rawFee,'Invalid net payment');
+    if(authResult?.scheme==='eip712'){
+      T.check(T.uint(String(body.auth.grossAmount))===rawGross && T.uint(String(body.auth.feeAmount))===rawFee,'Authorization mismatch');
+    }
+  }catch(e){return json({error:e.message},400);}
+  if (!ethers.isAddress(userAddress)||userAddress===ethers.ZeroAddress) {
     return json({ error: 'Invalid userAddress: not a valid Ethereum address' }, 400);
   }
   if (typeof intentBytes32 !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(intentBytes32)) {
@@ -159,42 +164,64 @@ export async function onRequest(context) {
     provider = new ethers.JsonRpcProvider(rpc);
     signer   = new ethers.Wallet(key, provider);
   } catch (e) {
-    return json({ error: 'Failed to create signer: ' + e.message }, 500);
+    return json({ error: 'Failed to initialize relayer' }, 500);
   }
 
   // Verify operator role on-chain
+  const addr=ASSETS[asset];
   try {
-    const vault = new ethers.Contract(TREASURY_VAULT, VAULT_ABI, provider);
-    if (!(await vault.isOperator(await signer.getAddress()))) {
-      return json({ error: 'Wallet is not an operator on TreasuryVault' }, 403);
+    const vault=new ethers.Contract(TREASURY_VAULT,[...VAULT_ABI,
+      'function getAvailableLiquidity(address) view returns(uint256)',
+      'function getAssetData(address) view returns(uint256,uint256,uint256,uint256,uint256)',
+      'function turboFeeBps() view returns(uint256)'],provider);
+    T.check(Number((await provider.getNetwork()).chainId)===RELAYER_CONFIG.ARC_CHAIN_ID,'Wrong destination');
+    if(!await vault.isOperator(await signer.getAddress()))return json({error:'Not an operator'},403);
+    const state=await vault.intentState(intentBytes32);
+    if(state>=2n)return json({skipped:true,reason:'Awaiting receipt reconciliation',intentState:Number(state)});
+
+    if(body.burnTxHash){
+      const source=Number(body.sourceChainId);
+      const cfg=RELAYER_CONFIG.CHAIN_REGISTRY[source];
+      const domain=RELAYER_CONFIG.CCTP_DOMAINS[source]?.domain;
+      T.check(asset==='usdc'&&source!==5042&&cfg&&domain!=null&&ethers.isHexString(body.burnTxHash,32),'Invalid burn route');
+      const reader=new ethers.JsonRpcProvider(cfg.rpc);
+      try {
+        const [network,tx,receipt]=await Promise.all([reader.getNetwork(),reader.getTransaction(body.burnTxHash),
+          reader.getTransactionReceipt(body.burnTxHash)]);
+        T.check(Number(network.chainId)===source,'Wrong origin');
+        T.verifyBurn(ethers,{tx,receipt,source,domain,token:cfg.tokens.USDC.address,messenger:RELAYER_CONFIG.TOKEN_MESSENGER,
+          transmitter:RELAYER_CONFIG.MESSAGE_TRANSMITTER,vault:TREASURY_VAULT,amount:rawGross,
+          recipient:userAddress,intent:intentBytes32,txHash:body.burnTxHash});
+      }finally{reader.destroy();}
+    }else{
+      // Non-CCTP disbursements require an existing operator's signed mandate.
+      // Bind the asset and recipient too, since the legacy typed data omits them.
+      const mandate=ethers.solidityPackedKeccak256(['uint256','address','address','address','bytes32'],
+        [RELAYER_CONFIG.ARC_CHAIN_ID,TREASURY_VAULT,addr,userAddress,body.operationId||ethers.ZeroHash]);
+      if(authResult?.scheme!=='eip712'||!body.operationId||mandate!==intentBytes32||!await vault.isOperator(authResult.address))
+        return json({error:'Missing verifiable payout evidence'},403);
     }
-    // Skip if already fulfilled
-    const state = await vault.intentState(intentBytes32);
-    if (Number(state) >= 2) {
-      return json({ skipped: true, reason: 'Already fulfilled/settled (state=' + state + ')', intentState: Number(state) });
-    }
+
+    const token=new ethers.Contract(addr,['function balanceOf(address) view returns(uint256)'],provider);
+    const header=await provider.getBlock('latest');
+    const at={blockTag:header.number};
+    const [raw,free,data,bps,current]=await Promise.all([token.balanceOf(TREASURY_VAULT,at),
+      vault.getAvailableLiquidity(addr,at),vault.getAssetData(addr,at),vault.turboFeeBps(at),vault.intentState(intentBytes32,at)]);
+    const confirm=await provider.getBlock(header.number);
+    const age=Date.now()-header.timestamp*1000;
+    T.check(header.hash && confirm.hash===header.hash && age>=-5000 && age<30000 &&
+      Number((await provider.getNetwork()).chainId)===5042,'Unreliable Treasury block');
+    T.check(current===state && free<=raw && data[1]===free && free>=rawGross,'Liquidity or intent requires reconciliation');
+    T.check(T.fee(rawGross,bps)===rawFee,'Fee mismatch');
   } catch (e) {
-    return json({ error: 'On-chain pre-check failed: ' + e.message }, 500);
+    return json({error:'Payout evidence unavailable or inconsistent',reason:e.code||'RECONCILE'},409);
   }
 
-  // Parse amounts
-  const addr = ASSETS[asset];
-  if (!addr) return json({ error: 'Unknown asset: ' + asset }, 400);
-  const dec = asset === 'cirbtc' ? 8 : 6;
-
-  let rawGross, rawFee;
-  try {
-    rawGross = ethers.parseUnits(String(grossAmount), dec);
-    rawFee   = ethers.parseUnits(String(feeAmount), dec);
-  } catch (e) {
-    return json({ error: 'Amount parse error: ' + e.message }, 400);
-  }
-
-  // Execute fulfillAndPayWithFee
   try {
     const vault = new ethers.Contract(TREASURY_VAULT, VAULT_ABI, signer);
     const tx = await vault.fulfillAndPayWithFee(addr, rawGross, rawFee, intentBytes32, userAddress);
     const rc = await tx.wait();
+    T.payout(ethers,rc,tx,{token:addr,vault:TREASURY_VAULT,recipient:userAddress,gross:rawGross,charge:rawFee,intent:intentBytes32});
 
     console.log('[RELAYER] Fulfilled:', intentBytes32.slice(0, 16) + '…');
     console.log('[RELAYER] TX:', tx.hash);
@@ -215,9 +242,9 @@ export async function onRequest(context) {
       const ledgerKv = env.LEDGER_KV || env.PAYMENT_LINKS || null;
       await recordLedgerEntry(ledgerKv, { ...ledgerBase, stage: LEDGER_STAGES.VAULT_DEBIT });
       await recordLedgerEntry(ledgerKv, { ...ledgerBase, stage: LEDGER_STAGES.TREASURY_PAYMENT });
-    } catch (_) {}
+    } catch (_) { console.warn('Payout ledger reconciliation pending'); }
 
-    return json({ success: true, txHash: tx.hash, blockNumber: rc.blockNumber, application: appCtx.application, client: appCtx.client });
+    return json({ verified:true,success: true, txHash: tx.hash, blockNumber: rc.blockNumber, application: appCtx.application, client: appCtx.client });
   } catch (e) {
     console.error('[RELAYER] Fail:', e.shortMessage || e.message || e);
     return json({ success: false, error: e.shortMessage || e.message || 'Unknown' }, 500);

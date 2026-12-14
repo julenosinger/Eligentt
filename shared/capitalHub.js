@@ -184,6 +184,15 @@
     } catch (_) { return null; }
   }
   function vaultBalances() {
+    if (typeof VaultAccounting !== 'undefined' && VaultAccounting.getAssetMetrics) {
+      const result={timestamps:{}};
+      for(const a of ['usdc','eurc','cirbtc']){
+        const m=VaultAccounting.getAssetMetrics(a);
+        result[a]=m.spendable?m.available:null;
+        result.timestamps[a]=m.success??null;
+      }
+      return {...result,ts:result.timestamps.usdc};
+    }
     try {
       var s = (typeof VaultStore !== 'undefined') ? VaultStore.get() : null;
       if (!s || !s.chainBalances || !s.lastChainFetch) return null;

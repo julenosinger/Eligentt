@@ -1,3 +1,4 @@
+import '../../../shared/treasuryIntegrity.js';
 /**
  * Treasury Core API — Validation Layer (Phase 2)
  * ═══════════════════════════════════════════════
@@ -15,6 +16,10 @@ const BYTES32 = /^0x[0-9a-fA-F]{64}$/;
 export function isAddress(v) { return typeof v === 'string' && HEX_ADDRESS.test(v); }
 export function isBytes32(v) { return typeof v === 'string' && BYTES32.test(v); }
 export function isAsset(v) { return typeof v === 'string' && ASSETS.includes(v.toLowerCase()); }
+function exactAmount(value,symbol){
+  try{return globalThis.TreasuryIntegrity.parse(value,globalThis.TreasuryIntegrity.decimals[String(symbol||'usdc').toLowerCase()])>0n;}
+  catch{return false;}
+}
 export function isPositiveNumber(v) { return typeof v === 'number' && isFinite(v) && v > 0; }
 export function isNonNegativeNumber(v) { return typeof v === 'number' && isFinite(v) && v >= 0; }
 
@@ -25,7 +30,7 @@ export function validateCreateIntent(body) {
   const b = body && typeof body === 'object' ? body : {};
   const errors = [];
   if (!isAsset(b.asset)) errors.push(err('INVALID_ASSET', 'asset must be one of: ' + ASSETS.join(', '), 'asset'));
-  if (!isPositiveNumber(b.amount)) errors.push(err('INVALID_AMOUNT', 'amount must be a positive number', 'amount'));
+  if (!exactAmount(b.amount,b.asset)) errors.push(err('INVALID_AMOUNT', 'amount must be a positive number', 'amount'));
   if (!isAddress(b.wallet || b.userAddress)) errors.push(err('INVALID_WALLET', 'wallet must be a valid address', 'wallet'));
   if (b.sourceChain != null && typeof b.sourceChain !== 'string' && typeof b.sourceChain !== 'number') {
     errors.push(err('INVALID_SOURCE_CHAIN', 'sourceChain must be a string or number', 'sourceChain'));
@@ -38,7 +43,7 @@ export function validateCreateIntent(body) {
     amount: b.amount,
     wallet: b.wallet || b.userAddress || null,
     sourceChain: b.sourceChain != null ? String(b.sourceChain) : null,
-    destChain: b.destChain != null ? String(b.destChain) : 'Arc_Testnet',
+    destChain: b.destChain != null ? String(b.destChain) : 'Arc_Mainnet',
     reference: typeof b.reference === 'string' ? b.reference.slice(0, 128) : null,
     // Optional: source-chain CCTP burn tx + domain, when the caller already
     // performed the burn. Enables the shared server-side settlement pipeline.
@@ -53,12 +58,12 @@ export function validateQuote(body) {
   const b = body && typeof body === 'object' ? body : {};
   const errors = [];
   if (!isAsset(b.token || b.asset)) errors.push(err('INVALID_TOKEN', 'token must be one of: ' + ASSETS.join(', '), 'token'));
-  if (!isPositiveNumber(b.amount)) errors.push(err('INVALID_AMOUNT', 'amount must be a positive number', 'amount'));
+  if (!exactAmount(b.amount,b.token||b.asset)) errors.push(err('INVALID_AMOUNT', 'amount must be a positive number', 'amount'));
   const value = {
     token: (b.token || b.asset || '').toLowerCase() || null,
     amount: b.amount,
     sourceChain: b.sourceChain != null ? String(b.sourceChain) : (b.origin != null ? String(b.origin) : null),
-    destChain: b.destChain != null ? String(b.destChain) : (b.destination != null ? String(b.destination) : 'Arc_Testnet'),
+    destChain: b.destChain != null ? String(b.destChain) : (b.destination != null ? String(b.destination) : 'Arc_Mainnet'),
   };
   return { valid: errors.length === 0, errors, value };
 }
@@ -78,7 +83,7 @@ export function validateExecute(body) {
   if (b.asset != null && !isAsset(b.asset)) {
     errors.push(err('INVALID_ASSET', 'asset must be a supported asset', 'asset'));
   }
-  if (b.grossAmount != null && !isPositiveNumber(b.grossAmount)) {
+  if (b.grossAmount != null && !exactAmount(b.grossAmount,b.asset)) {
     errors.push(err('INVALID_AMOUNT', 'grossAmount must be a positive number', 'grossAmount'));
   }
   if (b.userAddress != null && !isAddress(b.userAddress)) {

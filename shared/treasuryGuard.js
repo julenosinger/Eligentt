@@ -23,7 +23,7 @@ const TreasuryGuard = (() => {
       try {
         const contract = new ethers.Contract(t.address, ERC20_ABI, provider);
         const balance = await contract.balanceOf(TREASURY_VAULT);
-        const formatted = parseFloat(ethers.formatUnits(balance, t.decimals));
+        const formatted = ethers.formatUnits(balance, t.decimals);
 
         const check = {
           token: t.symbol,
@@ -33,13 +33,14 @@ const TreasuryGuard = (() => {
           status: 'ok',
         };
 
-        if (formatted < 0) {
+        if (balance < 0n) {
           check.status = 'critical';
           results.alerts.push({ level: 'critical', message: t.symbol + ' balance negative', balance: formatted });
         }
 
         results.checks.push(check);
       } catch (e) {
+        results.alerts.push({level:'warning',message:t.symbol+' unavailable'});
         results.checks.push({ token: t.symbol, status: 'error', error: e.message });
       }
     }
@@ -58,10 +59,12 @@ const TreasuryGuard = (() => {
       try {
         const contract = new ethers.Contract(expected.address, ERC20_ABI, provider);
         const actual = await contract.balanceOf(TREASURY_VAULT);
-        const actualFormatted = parseFloat(ethers.formatUnits(actual, expected.decimals || 6));
-        const diff = Math.abs(actualFormatted - (expected.balance || 0));
-
-        if (diff > (expected.tolerance || 0.01)) {
+        const d=expected.decimals??6;
+        const actualFormatted=ethers.formatUnits(actual,d);
+        const reference=TreasuryIntegrity.parse(expected.balance,d);
+        const delta=actual>reference?actual-reference:reference-actual;
+        const diff=ethers.formatUnits(delta,d);
+        if (delta>TreasuryIntegrity.parse(expected.tolerance??'0',d)) {
           result.discrepancies.push({
             token: expected.symbol,
             expected: expected.balance,
@@ -72,6 +75,7 @@ const TreasuryGuard = (() => {
           result.status = 'mismatch';
         }
       } catch (e) {
+        result.status='error';
         result.discrepancies.push({ token: expected.symbol, status: 'error', error: e.message });
       }
     }

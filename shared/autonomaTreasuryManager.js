@@ -123,6 +123,7 @@
     try {
       if (typeof VaultAccounting === 'undefined') return;
       var available = VaultAccounting.getTotalAvailable ? VaultAccounting.getTotalAvailable('usdc') : 0;
+      if (available == null) return;
       if (available < config.lowBalanceThreshold) {
         findings.push({
           type: 'vault_low', severity: 'warning',

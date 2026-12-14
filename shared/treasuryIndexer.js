@@ -29,25 +29,23 @@ const TreasuryIndexer = (() => {
     'function balanceOf(address) view returns (uint256)'
   ];
 
-  const STORE_KEY = 'elligente_treasury_index';
+  const STORE_KEY = 'elligente_treasury_index:mainnet:5042:'+TREASURY_VAULT.toLowerCase();
   const CACHE_VERSION = 2;
   const BATCH_SIZE = 2000;
   const PREFIX = 'ELLIGENTE';
 
   function _loadState() {
-    try {
-      const raw = localStorage.getItem(STORE_KEY);
-      if (!raw) return _emptyState();
-      const s = JSON.parse(raw);
-      if (s.cacheVersion !== CACHE_VERSION) return _emptyState();
-      return s;
-    } catch (_) { return _emptyState(); }
+    const raw=localStorage.getItem(STORE_KEY);
+    if(raw===null)return _emptyState();
+    const state=JSON.parse(raw);
+    if(state.cacheVersion!==CACHE_VERSION||!Array.isArray(state.settlements))throw Error('Incompatible Treasury index');
+    return state;
   }
 
   function _saveState(state) {
     state.cacheVersion = CACHE_VERSION;
     state.lastSyncTimestamp = Date.now();
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (_) {}
+    localStorage.setItem(STORE_KEY, JSON.stringify(state));
   }
 
   function _emptyState() {
@@ -69,8 +67,8 @@ const TreasuryIndexer = (() => {
       if (!str.startsWith(PREFIX + '|')) return null;
       const parts = str.split('|');
       if (parts.length < 5) return null;
-      const amt = parseFloat(parts[4]);
-      if (isNaN(amt) || amt < 0) return null;
+      const amt = parts[4];
+      if (!/^\d+(?:\.\d+)?$/.test(amt)) return null;
       if (!parts[2] || !parts[3]) return null;
       return {
         prefix: parts[0],
@@ -101,7 +99,9 @@ const TreasuryIndexer = (() => {
         for (const ev of events) {
           try {
             const parsed = _parseMemo(ev.args.memo);
-            if (!parsed || parsed.action !== 'REPAY') continue;
+            if (!parsed || parsed.action !== 'REPAY'||ev.removed||
+              !TreasuryIntegrity.assets.includes(parsed.asset.toLowerCase())||
+              ev.args.target?.toLowerCase()!=='0x81d40f21f12a8f0e3252bccb954d722d4c464b64')continue;
             results.push({
               intentId: parsed.intentId,
               action: parsed.action,
@@ -116,14 +116,14 @@ const TreasuryIndexer = (() => {
               sender: ev.args.sender,
               target: ev.args.target,
               memoId: ev.args.memoId,
-              status: 'Settled',
-              _treasuryReimbursed: true,
+              status: 'Awaiting Reimbursement',
+              _treasuryReimbursed: false,
               _dataSource: 'chain',
             });
-          } catch (_) {}
+          } catch (error) {console.warn('Invalid Treasury memo',error.message);}
         }
       } catch (e) {
-        console.warn('[TreasuryIndexer] Batch scan error:', start, '-', end, e.message ?? e);
+        throw Error('Treasury scan incomplete at '+start+': '+e.message);
       }
     }
     return results;
@@ -133,7 +133,7 @@ const TreasuryIndexer = (() => {
     try {
       const token = new ethers.Contract(USDC_ADDRESS, ERC20_ABI, provider);
       const bal = await token.balanceOf(TREASURY_VAULT);
-      return parseFloat(ethers.formatUnits(bal, 6));
+      return ethers.formatUnits(bal, 6);
     } catch (_) { return null; }
   }
 
@@ -142,7 +142,8 @@ const TreasuryIndexer = (() => {
 
     const state = _loadState();
     let currentBlock;
-    try { currentBlock = await provider.getBlockNumber(); } catch (_) { return state; }
+    if (Number((await provider.getNetwork()).chainId)!==5042) throw Error('Wrong Treasury chain');
+    currentBlock = await provider.getBlockNumber();
 
     if (currentBlock <= state.lastChainSyncBlock && state.synced) return state;
 
@@ -193,23 +194,23 @@ const TreasuryIndexer = (() => {
       client: settlement.client ?? 'default',
       srcChain: null,
       dstChain: 'Arc_Mainnet',
-      status: 'Settled',
+      status: 'Awaiting Reimbursement',
       txHash: null,
       sourceDomain: null,
       createdAt: settlement.timestamp ?? Date.now(),
       updatedAt: Date.now(),
-      settledAt: settlement.timestamp ?? Date.now(),
+      settledAt: null,
       cctpMsgHash: null,
       attestation: null,
-      arcTxHash: settlement.txHash,
+      arcTxHash: null,
       arcFulfillmentTimestamp: settlement.timestamp ?? Date.now(),
       settlementTxHash: settlement.txHash,
       mintTxHash: settlement.txHash,
       mintBlockNumber: settlement.blockNumber,
       memo: settlement.memo,
       memoOnChain: true,
-      _treasuryReimbursed: true,
-      _reimbursementProof: { onChainVerified: true, recoveredFromMemo: true },
+      _treasuryReimbursed: false,
+      _reimbursementProof: { onChainVerified: false, recoveredFromMemo: true },
       _dataSource: 'chain',
       _recoveredFromChain: true,
       failReason: null,
@@ -244,8 +245,8 @@ const TreasuryIndexer = (() => {
             mintTxHash: cs.txHash ?? local.mintTxHash,
             mintBlockNumber: cs.blockNumber ?? local.mintBlockNumber,
             _dataSource: 'chain',
-            status: local.status === 'Failed' ? local.status : (cs.status ?? local.status),
-            _treasuryReimbursed: local._treasuryReimbursed || cs._treasuryReimbursed,
+            status: local.status,
+            _treasuryReimbursed: local._treasuryReimbursed,
           };
           updated++;
         }
@@ -278,7 +279,7 @@ const TreasuryIndexer = (() => {
         results.issues.push({ intentId: cs.intentId, issue: 'ON_CHAIN_NOT_IN_LOCAL', chainAmount: cs.amount });
         continue;
       }
-      if (local.amount !== cs.amount) {
+      if (TreasuryIntegrity.parse(local.grossAmount??local.amount,TreasuryIntegrity.decimals[local.asset]) !== TreasuryIntegrity.parse(cs.amount,TreasuryIntegrity.decimals[local.asset])) {
         results.mismatched++;
         results.issues.push({ intentId: cs.intentId, issue: 'AMOUNT_MISMATCH', local: local.amount, chain: cs.amount });
       } else {
@@ -300,22 +301,17 @@ const TreasuryIndexer = (() => {
     }
 
     if (chainState.treasuryBalance !== null) {
-      const settledTotal = chainState.settlements.reduce((sum, s) => sum + (s.amount ?? 0), 0);
-      results.treasuryBalance = chainState.treasuryBalance;
-      results.settledTotal = settledTotal;
+      results.treasuryBalance=chainState.treasuryBalance;
+      // Memos identify candidates only. Never sum memo amounts as paid USD.
+      results.settledTotal=null;
+      results.pendingProof=chainState.settlements.length;
     }
 
     return results;
   }
 
   function validateAgainstBalance(chainState, expectedReimbursement) {
-    if (chainState.treasuryBalance === null) return { valid: false, reason: 'balance_unavailable' };
-    return {
-      valid: true,
-      treasuryBalance: chainState.treasuryBalance,
-      expectedReimbursement,
-      delta: chainState.treasuryBalance - expectedReimbursement,
-    };
+    return {valid:false,reason:'receipt_required',treasuryBalance:chainState.treasuryBalance,expectedReimbursement};
   }
 
   function getLastSyncBlock() {

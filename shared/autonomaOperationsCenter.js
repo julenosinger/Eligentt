@@ -63,8 +63,9 @@
     try {
       if (typeof VaultAccounting !== 'undefined') {
         snap.treasury.vaultAvailable = VaultAccounting.getTotalAvailable ? VaultAccounting.getTotalAvailable('usdc') : 0;
-        snap.treasury.vaultUSD = snap.treasury.vaultAvailable;
-        if (snap.treasury.vaultAvailable < 1) snap.treasury.status = 'Low';
+        snap.treasury.vaultUSD = VaultAccounting.valuation?.('available')?.complete ? Number(VaultAccounting.valuation('available').value) : null;
+        if(snap.treasury.vaultAvailable==null)snap.treasury.status='Unavailable';
+        else if (snap.treasury.vaultAvailable < 1) snap.treasury.status = 'Low';
       }
     } catch (_) {}
 
@@ -129,7 +130,7 @@
     o += '</div>';
 
     o += R.section('Health');
-    o += statusRow('Vault', snap.treasury.status, snap.treasury.vaultAvailable.toFixed(2) + ' USDC');
+    o += statusRow('Vault', snap.treasury.status, snap.treasury.vaultAvailable==null?'—':snap.treasury.vaultAvailable.toFixed(2) + ' USDC');
     o += statusRow('Gas', snap.gas.status, snap.gas.arcEth.toFixed(4) + ' ETH');
     o += statusRow('Portfolio', snap.portfolio.totalUSD > 0 ? 'Active' : 'Empty', '$' + snap.portfolio.totalUSD.toFixed(2));
 

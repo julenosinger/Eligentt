@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, work/elligentt-phase-1.0-stabilization]
   workflow_dispatch:
     inputs:
       preview:

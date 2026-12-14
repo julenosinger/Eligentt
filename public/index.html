@@ -4549,9 +4549,9 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
 <!-- Bridge Kit vendor bundle (Circle CCTP) -->
 <script defer src="/vendor/bridge-kit.js"></script>
 <!-- Core Bundle: 25 modules (synchronous) -->
-<script src="/bundles/core.71051335.js"></script>
-<!-- App Bundle: 121 modules (deferred) -->
-<script defer src="/bundles/app.62a24c6e.js"></script>
+<script src="/bundles/core.faf1c4e0.js"></script>
+<!-- App Bundle: 122 modules (deferred) -->
+<script defer src="/bundles/app.74bde59a.js"></script>
 <!-- Dormant modules skipped: 10 (oracle + unused) -->
 <!-- Inline scripts extracted: 7 files -->
 </head>
@@ -8073,15 +8073,15 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
 
       <!-- Vault ticker -->
       <div class="vault-ticker" id="vault-ticker">
-        <div class="vault-ticker-item"><span>USDC On-chain</span><strong id="tk-usdc">0.00</strong></div>
+        <div class="vault-ticker-item"><span>USDC On-chain</span><strong id="tk-usdc">—</strong></div>
         <div class="vault-ticker-item"><span>|</span></div>
-        <div class="vault-ticker-item"><span>EURC On-chain</span><strong id="tk-eurc">0.00</strong></div>
+        <div class="vault-ticker-item"><span>EURC On-chain</span><strong id="tk-eurc">—</strong></div>
         <div class="vault-ticker-item"><span>|</span></div>
-        <div class="vault-ticker-item"><span>cirBTC On-chain</span><strong id="tk-cirbtc">0.000000</strong></div>
+        <div class="vault-ticker-item"><span>cirBTC On-chain</span><strong id="tk-cirbtc">—</strong></div>
         <div class="vault-ticker-item"><span>|</span></div>
-        <div class="vault-ticker-item"><span>Available Liq</span><strong id="tk-avail">$0.00</strong></div>
+        <div class="vault-ticker-item"><span>Available Liq</span><strong id="tk-avail">—</strong></div>
         <div class="vault-ticker-item"><span>|</span></div>
-        <div class="vault-ticker-item"><span>Intents</span><strong id="tk-intents">0</strong></div>
+        <div class="vault-ticker-item"><span>Intents</span><strong id="tk-intents">—</strong></div>
         <div class="vault-ticker-item"><span>|</span></div>
         <div class="vault-ticker-item"><span>Settlement Rate</span><strong id="tk-settlement" style="color:var(--green)">100%</strong></div>
       </div>
@@ -8141,7 +8141,7 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                 <div class="vmc-icon" style="background:rgba(79,142,247,.12);color:#7b9ef7"><i class="ti ti-coin"></i></div>
                 <div class="vmc-body">
                   <div class="vmc-label">Total Treasury Value</div>
-                  <div class="vmc-value" id="ov-tvl">$0.00</div>
+                  <div class="vmc-value" id="ov-tvl">—</div>
                   <div class="vmc-sub" id="ov-tvl-sub">Raw on-chain balanceOf</div>
                 </div>
               </div>
@@ -8149,7 +8149,7 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                 <div class="vmc-icon" style="background:rgba(34,197,94,.12);color:var(--green)"><i class="ti ti-wallet"></i></div>
                 <div class="vmc-body">
                   <div class="vmc-label">Available Liquidity</div>
-                  <div class="vmc-value" id="ov-avail" style="color:var(--green)">$0.00</div>
+                  <div class="vmc-value" id="ov-avail" style="color:var(--green)">—</div>
                   <div class="vmc-sub" id="ov-avail-sub">On-chain minus locked & pending</div>
                 </div>
               </div>
@@ -8157,7 +8157,7 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                 <div class="vmc-icon" style="background:rgba(34,197,94,.12);color:var(--green)"><i class="ti ti-trending-up"></i></div>
                 <div class="vmc-body">
                   <div class="vmc-label">Fees Earned (All Time)</div>
-                  <div class="vmc-value" id="ov-fees">$0.00</div>
+                  <div class="vmc-value" id="ov-fees">—</div>
                   <div class="vmc-sub" id="ov-fees-sub">Standard + Turbo fees</div>
                 </div>
               </div>
@@ -8165,7 +8165,7 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                 <div class="vmc-icon" style="background:rgba(245,158,11,.12);color:var(--yellow)"><i class="ti ti-bolt"></i></div>
                 <div class="vmc-body">
                   <div class="vmc-label">Active Intents</div>
-                  <div class="vmc-value" id="ov-intents">0</div>
+                  <div class="vmc-value" id="ov-intents">—</div>
                   <div class="vmc-sub" id="ov-intents-sub">Pending · Settling</div>
                 </div>
               </div>
@@ -8174,7 +8174,7 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                 <div class="vmc-body">
                   <div class="vmc-label">Settlement Rate</div>
                   <div class="vmc-value" id="ov-settlement" style="color:var(--green)">100%</div>
-                  <div class="vmc-sub">All intents resolved</div>
+                  <div class="vmc-sub" id="ov-settlement-sub">—</div>
                 </div>
               </div>
             </div>
@@ -8187,14 +8187,14 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                   <div class="vac-icon"><div class="vac-tk-icon" style="width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:800;color:#fff;background:#2775ca">U</div></div>
                   <div><div class="vac-name">USDC</div><div class="vac-chain">USD Coin · Circle</div></div>
                   <div style="margin-left:auto;text-align:right">
-                    <div class="vac-total" id="vac-usdc-total">$0.00</div>
+                    <div class="vac-total" id="vac-usdc-total">—</div>
                     <div style="font-size:8.5px;color:var(--green)">On-chain Balance</div>
                   </div>
                 </div>
                 <div class="vac-bars">
-                  <div class="vac-bar-row"><span>Available</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-usdc-avail" style="width:0%;background:var(--green)"></div></div><span id="vac-usdc-avail">0.00</span></div>
-                  <div class="vac-bar-row"><span>Locked</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-usdc-locked" style="width:0%;background:var(--yellow)"></div></div><span id="vac-usdc-locked">0.00</span></div>
-                  <div class="vac-bar-row"><span>Pending</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-usdc-pend" style="width:0%;background:var(--blue)"></div></div><span id="vac-usdc-pend">0.00</span></div>
+                  <div class="vac-bar-row"><span>Available</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-usdc-avail" style="width:0%;background:var(--green)"></div></div><span id="vac-usdc-avail">—</span></div>
+                  <div class="vac-bar-row"><span>Locked</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-usdc-locked" style="width:0%;background:var(--yellow)"></div></div><span id="vac-usdc-locked">—</span></div>
+                  <div class="vac-bar-row"><span>Pending</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-usdc-pend" style="width:0%;background:var(--blue)"></div></div><span id="vac-usdc-pend">—</span></div>
                 </div>
               </div>
               <div class="vault-asset-card">
@@ -8207,9 +8207,9 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                   </div>
                 </div>
                 <div class="vac-bars">
-                  <div class="vac-bar-row"><span>Available</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-eurc-avail" style="width:0%;background:var(--green)"></div></div><span id="vac-eurc-avail">0.00</span></div>
-                  <div class="vac-bar-row"><span>Locked</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-eurc-locked" style="width:0%;background:var(--yellow)"></div></div><span id="vac-eurc-locked">0.00</span></div>
-                  <div class="vac-bar-row"><span>Pending</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-eurc-pend" style="width:0%;background:var(--blue)"></div></div><span id="vac-eurc-pend">0.00</span></div>
+                  <div class="vac-bar-row"><span>Available</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-eurc-avail" style="width:0%;background:var(--green)"></div></div><span id="vac-eurc-avail">—</span></div>
+                  <div class="vac-bar-row"><span>Locked</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-eurc-locked" style="width:0%;background:var(--yellow)"></div></div><span id="vac-eurc-locked">—</span></div>
+                  <div class="vac-bar-row"><span>Pending</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-eurc-pend" style="width:0%;background:var(--blue)"></div></div><span id="vac-eurc-pend">—</span></div>
                 </div>
               </div>
               <div class="vault-asset-card">
@@ -8217,14 +8217,14 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                   <div class="vac-icon"><div class="vac-tk-icon" style="width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:800;color:#fff;background:#f7931a">₿</div></div>
                   <div><div class="vac-name">cirBTC</div><div class="vac-chain">Circle Bitcoin · CCTP</div></div>
                   <div style="margin-left:auto;text-align:right">
-                    <div class="vac-total" id="vac-cirbtc-total">0.000000 BTC</div>
+                    <div class="vac-total" id="vac-cirbtc-total">—</div>
                     <div style="font-size:8.5px;color:var(--green)">On-chain Balance</div>
                   </div>
                 </div>
                 <div class="vac-bars">
-                  <div class="vac-bar-row"><span>Available</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-btc-avail" style="width:0%;background:var(--green)"></div></div><span id="vac-cirbtc-avail">0.000000</span></div>
-                  <div class="vac-bar-row"><span>Locked</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-btc-locked" style="width:0%;background:var(--yellow)"></div></div><span id="vac-cirbtc-locked">0.000000</span></div>
-                  <div class="vac-bar-row"><span>Pending</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-btc-pend" style="width:0%;background:var(--blue)"></div></div><span id="vac-cirbtc-pend">0.000000</span></div>
+                  <div class="vac-bar-row"><span>Available</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-btc-avail" style="width:0%;background:var(--green)"></div></div><span id="vac-cirbtc-avail">—</span></div>
+                  <div class="vac-bar-row"><span>Locked</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-btc-locked" style="width:0%;background:var(--yellow)"></div></div><span id="vac-cirbtc-locked">—</span></div>
+                  <div class="vac-bar-row"><span>Pending</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-btc-pend" style="width:0%;background:var(--blue)"></div></div><span id="vac-cirbtc-pend">—</span></div>
                 </div>
               </div>
             </div>
@@ -8364,14 +8364,14 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                     <div style="font-size:8.5px;color:var(--muted2)">USD Coin</div>
                   </div>
                   <div style="margin-left:auto">
-                    <div class="liq-util-badge" id="liq-usdc-util">0% utilized</div>
+                    <div class="liq-util-badge" id="liq-usdc-util">—</div>
                   </div>
                 </div>
                 <div class="liq-metric-row">
-                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-avail">0.00</div><div class="lm-lbl">Available</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-locked" style="color:var(--yellow)">0.00</div><div class="lm-lbl">Locked</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-pend" style="color:var(--blue)">0.00</div><div class="lm-lbl">Pending</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-total" style="color:var(--text)">0.00</div><div class="lm-lbl">Total</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-avail">—</div><div class="lm-lbl">Available</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-locked" style="color:var(--yellow)">—</div><div class="lm-lbl">Locked</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-pend" style="color:var(--blue)">—</div><div class="lm-lbl">Pending</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-total" style="color:var(--text)">—</div><div class="lm-lbl">Total</div></div>
                 </div>
                 <div class="liq-bar-wrap">
                   <div class="liq-stacked-bar">
@@ -8396,14 +8396,14 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                     <div style="font-size:8.5px;color:var(--muted2)">Euro Coin</div>
                   </div>
                   <div style="margin-left:auto">
-                    <div class="liq-util-badge" id="liq-eurc-util">0% utilized</div>
+                    <div class="liq-util-badge" id="liq-eurc-util">—</div>
                   </div>
                 </div>
                 <div class="liq-metric-row">
-                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-avail">0.00</div><div class="lm-lbl">Available</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-locked" style="color:var(--yellow)">0.00</div><div class="lm-lbl">Locked</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-pend" style="color:var(--blue)">0.00</div><div class="lm-lbl">Pending</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-total" style="color:var(--text)">0.00</div><div class="lm-lbl">Total</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-avail">—</div><div class="lm-lbl">Available</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-locked" style="color:var(--yellow)">—</div><div class="lm-lbl">Locked</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-pend" style="color:var(--blue)">—</div><div class="lm-lbl">Pending</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-total" style="color:var(--text)">—</div><div class="lm-lbl">Total</div></div>
                 </div>
                 <div class="liq-bar-wrap">
                   <div class="liq-stacked-bar">
@@ -8428,14 +8428,14 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                     <div style="font-size:8.5px;color:var(--muted2)">Circle Bitcoin</div>
                   </div>
                   <div style="margin-left:auto">
-                    <div class="liq-util-badge" id="liq-btc-util">0% utilized</div>
+                    <div class="liq-util-badge" id="liq-btc-util">—</div>
                   </div>
                 </div>
                 <div class="liq-metric-row">
-                  <div class="liq-metric"><div class="lm-val" id="liq-btc-avail">0.000000</div><div class="lm-lbl">Available</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-btc-locked" style="color:var(--yellow)">0.000000</div><div class="lm-lbl">Locked</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-btc-pend" style="color:var(--blue)">0.000000</div><div class="lm-lbl">Pending</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-btc-total" style="color:var(--text)">0.000000</div><div class="lm-lbl">Total</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-btc-avail">—</div><div class="lm-lbl">Available</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-btc-locked" style="color:var(--yellow)">—</div><div class="lm-lbl">Locked</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-btc-pend" style="color:var(--blue)">—</div><div class="lm-lbl">Pending</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-btc-total" style="color:var(--text)">—</div><div class="lm-lbl">Total</div></div>
                 </div>
                 <div class="liq-bar-wrap">
                   <div class="liq-stacked-bar">
@@ -8590,31 +8590,31 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
             <div class="vault-grid" style="grid-template-columns:repeat(4,1fr)">
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(79,142,247,.12);color:#7b9ef7"><i class="ti ti-coin"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Total Treasury</div><div class="vmc-value" id="an-tvl">$0.00</div><div class="vmc-sub">All assets combined</div></div>
+                <div class="vmc-body"><div class="vmc-label">Total Treasury</div><div class="vmc-value" id="an-tvl">—</div><div class="vmc-sub" id="an-tvl-sub">—</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(34,197,94,.12);color:var(--green)"><i class="ti ti-cash"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Total Fees</div><div class="vmc-value" id="an-fees">$0.00</div><div class="vmc-sub">Standard + Turbo</div></div>
+                <div class="vmc-body"><div class="vmc-label">Total Fees</div><div class="vmc-value" id="an-fees">—</div><div class="vmc-sub">Standard + Turbo + Settlement</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(245,158,11,.12);color:var(--yellow)"><i class="ti ti-bolt"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Turbo Volume</div><div class="vmc-value" id="an-turbo-vol">$0.00</div><div class="vmc-sub" id="an-turbo-count">0 bridges</div></div>
+                <div class="vmc-body"><div class="vmc-label">Turbo Volume</div><div class="vmc-value" id="an-turbo-vol">—</div><div class="vmc-sub" id="an-turbo-count">0 bridges</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(139,92,246,.12);color:var(--purple)"><i class="ti ti-topology-star-3"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Standard Volume</div><div class="vmc-value" id="an-std-vol">$0.00</div><div class="vmc-sub" id="an-std-count">0 bridges</div></div>
+                <div class="vmc-body"><div class="vmc-label">Standard Volume</div><div class="vmc-value" id="an-std-vol">—</div><div class="vmc-sub" id="an-std-count">0 bridges</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(239,68,68,.12);color:var(--red)"><i class="ti ti-clock"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Pending Settlements</div><div class="vmc-value" id="an-pending">0</div><div class="vmc-sub">Awaiting CCTP</div></div>
+                <div class="vmc-body"><div class="vmc-label">Pending Settlements</div><div class="vmc-value" id="an-pending">—</div><div class="vmc-sub">Awaiting CCTP</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(34,197,94,.12);color:var(--green)"><i class="ti ti-circle-check"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Completed</div><div class="vmc-value" id="an-completed">0</div><div class="vmc-sub">Fully settled</div></div>
+                <div class="vmc-body"><div class="vmc-label">Completed</div><div class="vmc-value" id="an-completed">—</div><div class="vmc-sub">Fully settled</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(79,142,247,.12);color:#7b9ef7"><i class="ti ti-percentage"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Liq Utilization</div><div class="vmc-value" id="an-util">0%</div><div class="vmc-sub">Of total capacity</div></div>
+                <div class="vmc-body"><div class="vmc-label">Liq Utilization</div><div class="vmc-value" id="an-util">—</div><div class="vmc-sub">USDC capacity</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(139,92,246,.12);color:var(--purple)"><i class="ti ti-clock-hour-4"></i></div>
@@ -8630,18 +8630,18 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                 <div style="display:flex;flex-direction:column;gap:8px">
                   <div style="display:flex;justify-content:space-between;align-items:center;font-size:9.5px">
                     <span style="display:flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:2px;background:var(--green);display:inline-block"></span>Standard Bridge Fees</span>
-                    <span id="rev-std" style="font-weight:700;color:var(--text)">$0.00</span>
+                    <span id="rev-std" style="font-weight:700;color:var(--text)">—</span>
                   </div>
                   <div style="display:flex;justify-content:space-between;align-items:center;font-size:9.5px">
                     <span style="display:flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:2px;background:var(--yellow);display:inline-block"></span>Turbo Liquidity Fees</span>
-                    <span id="rev-turbo" style="font-weight:700;color:var(--text)">$0.00</span>
+                    <span id="rev-turbo" style="font-weight:700;color:var(--text)">—</span>
                   </div>
                   <div style="display:flex;justify-content:space-between;align-items:center;font-size:9.5px">
                     <span style="display:flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:2px;background:var(--blue);display:inline-block"></span>Settlement Rebates</span>
-                    <span id="rev-settle" style="font-weight:700;color:var(--text)">$0.00</span>
+                    <span id="rev-settle" style="font-weight:700;color:var(--text)">—</span>
                   </div>
                   <div style="border-top:1px solid var(--trs-hr,rgba(255,255,255,.06));padding-top:8px;display:flex;justify-content:space-between;font-size:10px;font-weight:700">
-                    <span>Total Revenue</span><span id="rev-total" style="color:var(--green)">$0.00</span>
+                    <span>Total Revenue</span><span id="rev-total" style="color:var(--green)">—</span>
                   </div>
                 </div>
               </div>
@@ -8649,7 +8649,7 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
                 <div style="font-size:10px;font-weight:700;margin-bottom:10px;color:var(--text)">Bridge Volume Split</div>
                 <div style="display:flex;gap:8px;margin-bottom:10px">
                   <div style="flex:1;padding:10px;background:rgba(245,158,11,.06);border:1px solid rgba(245,158,11,.15);border-radius:8px;text-align:center">
-                    <div style="font-size:16px;font-weight:800;color:var(--yellow)" id="an-turbo-pct">0%</div>
+                    <div style="font-size:16px;font-weight:800;color:var(--yellow)" id="an-turbo-pct">—</div>
                     <div style="font-size:8.5px;color:var(--muted2)">Turbo</div>
                   </div>
                   <div style="flex:1;padding:10px;background:rgba(79,142,247,.06);border:1px solid rgba(79,142,247,.15);border-radius:8px;text-align:center">
@@ -9037,31 +9037,31 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
           <!-- ── FEE REVENUE ──────────────────────────────────────── -->
           <div class="trs-section" id="trs-fee-revenue">
             <div class="trs-section-title" style="margin-bottom:16px"><i class="ti ti-receipt-2"></i> Elligentt Fee Revenue</div>
-            <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:20px">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,104px),1fr));overflow-wrap:anywhere;gap:10px;margin-bottom:20px">
               <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px 12px;text-align:center">
                 <div style="font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px">Payment Links</div>
-                <div style="font-size:16px;font-weight:700;color:var(--blue)" id="fr-paylinks">0.00</div>
-                <div style="font-size:8px;color:var(--muted2)">USDC</div>
+                <div style="font-size:16px;font-weight:700;color:var(--blue)" id="fr-paylinks">—</div>
+                <div style="font-size:8px;color:var(--muted2)">USD est.</div>
               </div>
               <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px 12px;text-align:center">
                 <div style="font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px">Invoices</div>
-                <div style="font-size:16px;font-weight:700;color:var(--purple)" id="fr-invoices">0.00</div>
-                <div style="font-size:8px;color:var(--muted2)">USDC</div>
+                <div style="font-size:16px;font-weight:700;color:var(--purple)" id="fr-invoices">—</div>
+                <div style="font-size:8px;color:var(--muted2)">USD est.</div>
               </div>
               <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px 12px;text-align:center">
                 <div style="font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px">Send Assets</div>
-                <div style="font-size:16px;font-weight:700;color:var(--teal)" id="fr-send">0.00</div>
-                <div style="font-size:8px;color:var(--muted2)">USDC</div>
+                <div style="font-size:16px;font-weight:700;color:var(--teal)" id="fr-send">—</div>
+                <div style="font-size:8px;color:var(--muted2)">USD est.</div>
               </div>
               <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px 12px;text-align:center">
                 <div style="font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px">MultiSend</div>
-                <div style="font-size:16px;font-weight:700;color:var(--green)" id="fr-multisend">0.00</div>
-                <div style="font-size:8px;color:var(--muted2)">USDC</div>
+                <div style="font-size:16px;font-weight:700;color:var(--green)" id="fr-multisend">—</div>
+                <div style="font-size:8px;color:var(--muted2)">USD est.</div>
               </div>
               <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px 12px;text-align:center">
                 <div style="font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px">Total Revenue</div>
-                <div style="font-size:16px;font-weight:700;color:#fff" id="fr-total">0.00</div>
-                <div style="font-size:8px;color:var(--muted2)">USDC</div>
+                <div style="font-size:16px;font-weight:700;color:var(--text)" id="fr-total">—</div>
+                <div style="font-size:8px;color:var(--muted2)">USD est.</div>
               </div>
             </div>
             <div style="font-size:10px;font-weight:700;color:var(--text);margin-bottom:8px">Fee History</div>
@@ -11442,7 +11442,7 @@ window.__ARC_PAY_CONFIG__ = window.__ARC_PAY_CONFIG__ || {
 };
 </script>
 
-<script defer src="/bundles/inline-1.8662e179.js"></script>
+<script defer src="/bundles/inline-1.eec45e20.js"></script>
 
   <!-- ═══ SMART PAYMENT LANDING MODAL ═══ -->
   <div class="pay-modal-overlay" id="pay-landing-overlay" style="display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important;">

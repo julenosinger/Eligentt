@@ -147,7 +147,7 @@ async function callMintRelayer(env, { intentId, asset, amount, message, attestat
       attestationSignature: attestation,
       intentId,
       asset,
-      amount: typeof amount === 'number' ? amount : Number(amount) || 0,
+      amount,
       applicationId: application,
       clientId: client,
       version: version || '1',
@@ -205,7 +205,7 @@ export async function driveSettlement(env, intentId, opts) {
   const application = rec.application || 'ELLIGENT';
   const client = rec.client || 'default';
   const asset = rec.asset || 'usdc';
-  const amount = rec.amount != null ? Number(rec.amount) : null;
+  const amount = rec.grossAmount ?? rec.amount;
 
   const burnTxHash = (rec.txHashes && (rec.txHashes.burn || rec.txHashes.deposit))
     || rec.burnTxHash || rec.cctpBurnTxHash || null;
@@ -283,7 +283,7 @@ export async function driveSettlement(env, intentId, opts) {
     return { ok: false, status: 'reimbursement_error', reason: (e && e.message) || 'mint_call_failed' };
   }
 
-  const reimbursed = !!(mintData && (mintData.success || mintData.status === 'already_processed'));
+  const reimbursed = !!(mintData && mintData.success && mintData.verified && isValidTxHash(mintData.txHash));
   if (!reimbursed) {
     // Transient failure — keep FULFILLED, record sub-status, allow retry on next poll.
     setSettlement(rec, { state: SETTLEMENT_STATE.REIMBURSEMENT_FAILED, reason: (mintData && mintData.error) || 'unknown' });

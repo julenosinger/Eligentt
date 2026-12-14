@@ -1,3 +1,4 @@
+import '../../../shared/treasuryIntegrity.js';
 /**
  * Turbo Bridge CCTP Mint Relayer + Arc Transaction Memo
  * ═══════════════════════════════════════════════════════
@@ -163,10 +164,6 @@ export async function onRequest(context) {
   if (asset !== undefined && !['usdc', 'eurc', 'cirbtc'].includes(String(asset).toLowerCase())) {
     return json({ error: 'Invalid asset: must be usdc, eurc, or cirbtc' }, 400);
   }
-  if (amount !== undefined && (typeof amount !== 'number' || !isFinite(amount) || amount < 0)) {
-    return json({ error: 'Invalid amount: must be a non-negative number' }, 400);
-  }
-
   if (typeof messageBytes !== 'string' || !/^0x[0-9a-fA-F]+$/.test(messageBytes) || messageBytes.length < 10) {
     return json({ error: 'Invalid messageBytes: must be 0x-prefixed hex' }, 400);
   }
@@ -181,7 +178,7 @@ export async function onRequest(context) {
     provider = new ethers.JsonRpcProvider(rpc);
     signer   = new ethers.Wallet(key, provider);
   } catch (e) {
-    return json({ error: 'Failed to create signer: ' + e.message }, 500);
+    return json({ error: 'Failed to initialize relayer' }, 500);
   }
 
   const operatorAddr = await signer.getAddress();
@@ -206,24 +203,32 @@ export async function onRequest(context) {
     return json({ error: 'Operator check failed: ' + e.message }, 500);
   }
 
-  // ── Check nonce — skip if already processed ──
-  console.log('[RELAYER] CCTP mint request received — intent:', (intentId || '?').slice(0, 16) + '…');
-  console.log('[RELAYER] Checking nonce…');
-
-  try {
-    const mtRead = new ethers.Contract(MESSAGE_TRANSMITTER, MT_ABI, provider);
-    const msgHash = ethers.keccak256(messageBytes);
-    const nonce = await mtRead.usedNonces(msgHash);
-    if (Number(nonce) > 0) {
-      console.log('[RELAYER] Nonce already used — nonce:', Number(nonce));
-      return json({ success: true, status: 'already_processed', nonce: Number(nonce) });
+  const T=globalThis.TreasuryIntegrity;
+  let expected;
+  try{
+    const domain=Number(BigInt(ethers.dataSlice(messageBytes,4,8)));
+    const source=Object.keys(RELAYER_CONFIG.CCTP_DOMAINS).find(k=>RELAYER_CONFIG.CCTP_DOMAINS[k].domain===domain);
+    const symbol=String(asset??'usdc').toLowerCase();
+    const token=RELAYER_CONFIG.CHAIN_REGISTRY[source]?.tokens[symbol.toUpperCase()]?.address;
+    T.check(token && domain!==26,'Unsupported CCTP origin');
+    expected={payload:messageBytes,domain,token,vault:RELAYER_CONFIG.TREASURY_VAULT,
+      amount:T.parse(amount,T.decimals[symbol]),arcToken:RELAYER_CONFIG.ASSETS[symbol],
+      transmitter:MESSAGE_TRANSMITTER,memoContract:MEMO_CONTRACT_ADDRESS};
+    const {nonce}=T.message(ethers,messageBytes,expected);
+    T.check(nonce!==ethers.ZeroHash,'Missing nonce');
+    const mtRead=new ethers.Contract(MESSAGE_TRANSMITTER,MT_ABI,provider);
+    if(await mtRead.usedNonces(nonce)>0n){
+      const head=await provider.getBlockNumber();
+      const rows=await provider.getLogs({address:MESSAGE_TRANSMITTER,fromBlock:Math.max(0,head-5000),toBlock:head,
+        topics:[ethers.id('MessageReceived(address,uint32,bytes32,bytes32,uint32,bytes)'),null,nonce]});
+      const hash=rows.find(r=>!r.removed)?.transactionHash;
+      if(!hash)return json({success:false,status:'pending_reconciliation',error:'Missing mint receipt'},409);
+      const [rc,tx]=await Promise.all([provider.getTransactionReceipt(hash),provider.getTransaction(hash)]);
+      T.mint(ethers,rc,tx,expected);
+      return json({success:true,verified:true,status:'already_processed',txHash:hash,blockNumber:rc.blockNumber});
     }
-  } catch (e) {
-    console.error('[RELAYER] Nonce check error:', e.shortMessage || e.message || e);
-    return json({ error: 'Nonce check failed: ' + (e.shortMessage || e.message) }, 500);
-  }
+  }catch(e){return json({error:'Mint evidence requires reconciliation',reason:e.code||'RECONCILE'},409);}
 
-  // ── Generate Elligente Transaction Memo ──
   const memoStr = generateMemo('REPAY', intentId ?? 'UNKNOWN', asset ?? 'USDC', amount ?? 0, appCtx.application, appCtx.client);
   const memoId = ethers.id(intentId ?? 'UNKNOWN');
   const memoData = ethers.toUtf8Bytes(memoStr);
@@ -245,6 +250,9 @@ export async function onRequest(context) {
       memoOnChain = true;
       console.log('[RELAYER] Memo-wrapped receiveMessage submitted — TX:', tx.hash);
     } catch (memoErr) {
+      // A transport error may occur after submission. Only retry a call
+      // known to have reverted in estimation, before any broadcast.
+      if(memoErr.action!=='estimateGas'||memoErr.code!=='CALL_EXCEPTION')throw memoErr;
       console.warn('[RELAYER] Memo-wrapped call failed, falling back to direct receiveMessage:', memoErr.shortMessage || memoErr.message);
       const mtWrite = new ethers.Contract(MESSAGE_TRANSMITTER, MT_ABI, signer);
       tx = await mtWrite.receiveMessage(messageBytes, attestationSignature);
@@ -267,6 +275,7 @@ export async function onRequest(context) {
       return json({ success: false, error: 'Transaction not confirmed on re-verification', txHash: tx.hash }, 500);
     }
 
+    T.mint(ethers,rc,tx,expected);
     console.log('[RELAYER] Treasury mint confirmed — TX:', tx.hash, 'Block:', rc.blockNumber, 'Memo:', memoStr, 'OnChain:', memoOnChain);
     relayerEvent('mint_success', { endpoint: 'mint', mode: mintPath, application: appCtx.application, client: appCtx.client });
 
