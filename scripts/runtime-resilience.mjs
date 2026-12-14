@@ -39,6 +39,10 @@ await context.route('**/*',async route=>{
     await resume;
     return route.abort('aborted');
   }
+  if(u.pathname.startsWith('/bundles/inline-1.')) {
+    // The contacts script executes before the deferred application bundle.
+    await new Promise(done=>setTimeout(done,400));
+  }
   if(u.pathname==='/favicon-main.svg') return route.abort('failed');
   return serveOffline(route,undefined,missing);
 });
@@ -91,6 +95,25 @@ try {
   assert.equal(attempts.length,15);
   assert(attempts.every(([,method])=>['eth_call','eth_chainId'].includes(method)));
   await page.locator('#page-capital-hub.active').waitFor();
+  // Statistics are replaced on entry. A slow first load used to put the
+  // filters inside that transient container and lose them on re-render.
+  await page.waitForFunction(()=>typeof window.renderContactsV2==='function',null,{timeout:3000});
+  const recipients = await page.evaluate(()=>{
+    ContactsHub.injectV2UI();
+    showPage('recipients');
+    _rcpUpdateStats();
+    const toolbar=document.getElementById('rcp-chain-filter').parentElement;
+    const group=toolbar.querySelector('#rcp-group-filter');
+    const toggle=toolbar.querySelector('#rcp-v2-toggle');
+    if(!group||!toggle) return {missing:true};
+    group.dispatchEvent(new Event('change'));
+    toggle.click();
+    const expanded=document.getElementById('rcp-analytics').style.display!=='none';
+    toggle.click();
+    return {expanded,collapsed:document.getElementById('rcp-analytics').style.display==='none',
+      controls:document.querySelectorAll('#rcp-group-filter,#rcp-v2-toggle').length};
+  });
+  assert.deepEqual(recipients,{expanded:true,collapsed:true,controls:2});
   const checkout=await context.newPage();
   await checkout.goto(origin+payment);
   assert.deepEqual(await checkout.evaluate(()=>[ethers.version,typeof QRCode]),['6.7.1','function']);
