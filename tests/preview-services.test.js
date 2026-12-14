@@ -314,3 +314,23 @@ it('never treats unrelated cryptographic failures as a successful verification',
   vi.spyOn(crypto.subtle,'deriveBits').mockRejectedValue(new Error('runtime error'));
   await expect(hashPassword('fixture','test',600000)).rejects.toThrow('runtime error');
 });
+
+it('uses private SQLite worker CPU for hosted v2 without changing password bytes',async()=>{
+  const {hashPassword}=await import('../functions/lib/password-kdf.mjs');
+  const {pbkdf2Sync}=await import('node:crypto');
+  const input='local-ação-🚀',salt='f9a0738d0995ac44';
+  const expected=pbkdf2Sync(input,salt,600000,32,'sha256').toString('hex');
+  vi.spyOn(crypto.subtle,'deriveBits').mockRejectedValue(new DOMException('Hosted limit','NotSupportedError'));
+  expect(await hashPassword(input,salt,600000,fixture())).toEqual(expected);
+});
+it('rejects missing, failed, wrongly scoped and malformed derivation responses on Preview',async()=>{
+  const {hashPassword}=await import('../functions/lib/password-kdf.mjs');
+  vi.spyOn(crypto.subtle,'deriveBits').mockRejectedValue(new DOMException('Hosted limit','NotSupportedError'));
+  const env={GATEWAY_ENV:'preview'};
+  const derive=()=>hashPassword('fixture','test',600000,env);
+  await expect(derive()).rejects.toThrow('unavailable');
+  for(const response of [new Response(null,{status:503}),Response.json({environment:'production',hash:'a'.repeat(64)}),Response.json({environment:'preview',hash:'abc'})]){
+    env.AUTH_CHALLENGE={newUniqueId:()=>1,get:()=>({fetch:async()=>response})};
+    await expect(derive()).rejects.toThrow(/derivation/);
+  }
+});

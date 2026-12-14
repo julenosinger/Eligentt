@@ -112,7 +112,7 @@ async function _handleVerify(context) {
         !(session.createdAt <= Date.now() && Date.now() < session.createdAt+600000) ||
         (session.expiresAt != null && !(session.expiresAt > Date.now())))
       return json({error:'Password setup expired'},403);
-    const rawHash = await hashPassword(password,user.passwordSalt,PBKDF2_V2);
+    const rawHash = await hashPassword(password,user.passwordSalt,PBKDF2_V2, env);
     if (preview) {
       const status = await challenge(env,normalizedEmail,{action:'password',session:await fingerprint(sid)});
       if (status !== 200) return json({error:'Password setup unavailable'},status);
@@ -179,7 +179,7 @@ async function _handleVerify(context) {
 
     if (password && typeof password === 'string' && password.length >= 6) {
       const salt = user.passwordSalt;
-      const rawHash = await hashPassword(password, salt, PBKDF2_V2);
+      const rawHash = await hashPassword(password, salt, PBKDF2_V2, env);
       user.passwordHash = HASH_PREFIX_V2 + rawHash;
     }
   } else {
@@ -192,7 +192,7 @@ async function _handleVerify(context) {
     const passwordSalt = Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b => b.toString(16).padStart(2, '0')).join('');
     let passwordHash = null;
     if (password && typeof password === 'string' && password.length >= 6) {
-      passwordHash = HASH_PREFIX_V2 + await hashPassword(password, passwordSalt, PBKDF2_V2);
+      passwordHash = HASH_PREFIX_V2 + await hashPassword(password, passwordSalt, PBKDF2_V2, env);
     }
 
     user = {

@@ -1,3 +1,5 @@
+import { deriveV2 } from '../../functions/lib/password-kdf.mjs';
+
 // One instance per hashed, normalized email. No address, password, bearer
 // token or plaintext OTP is stored here. Only Pages can invoke this binding.
 export class AuthChallenge {
@@ -6,6 +8,14 @@ export class AuthChallenge {
   async fetch(request) {
     if (request.method !== 'POST' || this.env.LOCK_ENV !== 'preview')
       return new Response(null,{status:403});
+    // Ephemeral internal call. Never write to storage or log credentials.
+    if (request.url === 'https://internal/derive-v2') {
+      const {password,salt} = await request.json();
+      if (typeof password !== 'string' || !password || typeof salt !== 'string' || !salt)
+        return new Response(null,{status:400});
+      return Response.json({environment:'preview',hash:deriveV2(password,salt)},
+        {headers:{'Cache-Control':'no-store'}});
+    }
     const {action,salt,valid,session} = await request.json();
     const result = await this.db.transaction(async db => {
       const now=Date.now();

@@ -22,12 +22,12 @@ function versionedHash(hexHash, version) {
   return (version === 2 ? HASH_PREFIX_V2 : HASH_PREFIX_V1) + hexHash;
 }
 
-async function verifyAndRehash(password, storedHash, salt, KV, normalizedEmail, user) {
+async function verifyAndRehash(password, storedHash, salt, KV, normalizedEmail, user, env) {
   let ok = false;
   let rehash = false;
   if (storedHash.startsWith(HASH_PREFIX_V2)) {
     const expected = storedHash.substring(HASH_PREFIX_V2.length);
-    const computed = await hashPassword(password, salt, PBKDF2_V2);
+    const computed = await hashPassword(password, salt, PBKDF2_V2, env);
     ok = timingSafeEqualHex(computed, expected);
   } else if (storedHash.startsWith(HASH_PREFIX_V1)) {
     const expected = storedHash.substring(HASH_PREFIX_V1.length);
@@ -40,7 +40,7 @@ async function verifyAndRehash(password, storedHash, salt, KV, normalizedEmail, 
     rehash = ok;
   }
   if (ok && rehash) {
-    const newHash = await hashPassword(password, salt, PBKDF2_V2);
+    const newHash = await hashPassword(password, salt, PBKDF2_V2, env);
     user.passwordHash = versionedHash(newHash, 2);
     try { await KV.put(`user:${normalizedEmail}`, JSON.stringify(user)); } catch (_) {}
   }
@@ -126,7 +126,7 @@ export async function onRequestPost(context) {
     return json({ error: 'Invalid credentials' }, 401);
   }
 
-  const verified = await verifyAndRehash(password, user.passwordHash, user.passwordSalt, KV, normalizedEmail, user);
+  const verified = await verifyAndRehash(password, user.passwordHash, user.passwordSalt, KV, normalizedEmail, user, env);
   if (!verified) {
     await recordLoginFailure(KV, normalizedEmail);
     return json({ error: 'Invalid credentials' }, 401);
