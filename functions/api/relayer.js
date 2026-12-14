@@ -1,3 +1,4 @@
+import {journal,pending,replay,checkSource} from '../lib/treasury-relay.mjs';
 import '../../shared/treasuryIntegrity.js';
 /**
  * Turbo Bridge Operator Relayer
@@ -169,6 +170,11 @@ export async function onRequest(context) {
 
   // Verify operator role on-chain
   const addr=ASSETS[asset];
+  const log=journal(env,'payout',intentBytes32,asset,rawGross,[String(rawFee),userAddress.toLowerCase()]);
+  const verify=(receipt,tx)=>T.payout(ethers,receipt,tx,{token:addr,vault:TREASURY_VAULT,
+    recipient:userAddress,gross:rawGross,charge:rawFee,intent:intentBytes32});
+  let submitted;
+
   try {
     const vault=new ethers.Contract(TREASURY_VAULT,[...VAULT_ABI,
       'function getAvailableLiquidity(address) view returns(uint256)',
@@ -177,22 +183,9 @@ export async function onRequest(context) {
     T.check(Number((await provider.getNetwork()).chainId)===RELAYER_CONFIG.ARC_CHAIN_ID,'Wrong destination');
     if(!await vault.isOperator(await signer.getAddress()))return json({error:'Not an operator'},403);
     const state=await vault.intentState(intentBytes32);
-    if(state>=2n)return json({skipped:true,reason:'Awaiting receipt reconciliation',intentState:Number(state)});
-
+    T.check(body.operationVersion==null||body.operationVersion===1,'Unknown payout version');
     if(body.burnTxHash){
-      const source=Number(body.sourceChainId);
-      const cfg=RELAYER_CONFIG.CHAIN_REGISTRY[source];
-      const domain=RELAYER_CONFIG.CCTP_DOMAINS[source]?.domain;
-      T.check(asset==='usdc'&&source!==5042&&cfg&&domain!=null&&ethers.isHexString(body.burnTxHash,32),'Invalid burn route');
-      const reader=new ethers.JsonRpcProvider(cfg.rpc);
-      try {
-        const [network,tx,receipt]=await Promise.all([reader.getNetwork(),reader.getTransaction(body.burnTxHash),
-          reader.getTransactionReceipt(body.burnTxHash)]);
-        T.check(Number(network.chainId)===source,'Wrong origin');
-        T.verifyBurn(ethers,{tx,receipt,source,domain,token:cfg.tokens.USDC.address,messenger:RELAYER_CONFIG.TOKEN_MESSENGER,
-          transmitter:RELAYER_CONFIG.MESSAGE_TRANSMITTER,vault:TREASURY_VAULT,amount:rawGross,
-          recipient:userAddress,intent:intentBytes32,txHash:body.burnTxHash});
-      }finally{reader.destroy();}
+      await checkSource(body,asset,rawGross,intentBytes32,userAddress);
     }else{
       // Non-CCTP disbursements require an existing operator's signed mandate.
       // Bind the asset and recipient too, since the legacy typed data omits them.
@@ -202,9 +195,22 @@ export async function onRequest(context) {
         return json({error:'Missing verifiable payout evidence'},403);
     }
 
+    const prior=await log('lookup');
+    if(prior.record?.txHash)return json(await replay(provider,log,prior.record,verify));
+    if(state>=2n){
+      if(state===2n||state===3n){
+        const head=await provider.getBlockNumber();
+        const rows=await provider.getLogs({address:TREASURY_VAULT,fromBlock:Math.max(0,head-5000),toBlock:head,
+          topics:[ethers.id('IntentFulfilled(bytes32,address,address,uint256)'),intentBytes32]});
+        const txHash=rows.find(r=>!r.removed)?.transactionHash;
+        if(txHash)return json(await replay(provider,prior.record?log:async()=>prior,{txHash},verify));
+      }
+      return json({skipped:true,reason:'Awaiting receipt reconciliation',intentState:Number(state)});
+    }
+    if(prior.record||body.reconcileOnly)return json(pending(),202);
     const token=new ethers.Contract(addr,['function balanceOf(address) view returns(uint256)'],provider);
     const header=await provider.getBlock('latest');
-    const at={blockTag:header.number};
+    const at={blockTag:header.number},observed=Date.now();
     const [raw,free,data,bps,current]=await Promise.all([token.balanceOf(TREASURY_VAULT,at),
       vault.getAvailableLiquidity(addr,at),vault.getAssetData(addr,at),vault.turboFeeBps(at),vault.intentState(intentBytes32,at)]);
     const confirm=await provider.getBlock(header.number);
@@ -213,6 +219,8 @@ export async function onRequest(context) {
       Number((await provider.getNetwork()).chainId)===5042,'Unreliable Treasury block');
     T.check(current===state && free<=raw && data[1]===free && free>=rawGross,'Liquidity or intent requires reconciliation');
     T.check(T.fee(rawGross,bps)===rawFee,'Fee mismatch');
+    const claim=await log('claim',{snapshot:{block:header.number,blockHash:header.hash,at:observed,available:String(free)}});
+    if(!claim.unbound&&!claim.acquired)return json(pending(claim.record?.txHash),202);
   } catch (e) {
     return json({error:'Payout evidence unavailable or inconsistent',reason:e.code||'RECONCILE'},409);
   }
@@ -220,8 +228,12 @@ export async function onRequest(context) {
   try {
     const vault = new ethers.Contract(TREASURY_VAULT, VAULT_ABI, signer);
     const tx = await vault.fulfillAndPayWithFee(addr, rawGross, rawFee, intentBytes32, userAddress);
-    const rc = await tx.wait();
-    T.payout(ethers,rc,tx,{token:addr,vault:TREASURY_VAULT,recipient:userAddress,gross:rawGross,charge:rawFee,intent:intentBytes32});
+    submitted=tx.hash;
+    await log('submitted',{txHash:submitted});
+    const rc=await tx.wait(1,25000);
+    const proof=await T.canonical(provider,rc);
+    verify(rc,tx);
+    await log('resolve',{txHash:submitted,proof});
 
     console.log('[RELAYER] Fulfilled:', intentBytes32.slice(0, 16) + '…');
     console.log('[RELAYER] TX:', tx.hash);
@@ -246,11 +258,12 @@ export async function onRequest(context) {
 
     return json({ verified:true,success: true, txHash: tx.hash, blockNumber: rc.blockNumber, application: appCtx.application, client: appCtx.client });
   } catch (e) {
-    console.error('[RELAYER] Fail:', e.shortMessage || e.message || e);
-    return json({ success: false, error: e.shortMessage || e.message || 'Unknown' }, 500);
+    relayerEvent('payout_reconciliation',{reason:e.code||'unknown'});
+    return json(pending(submitted),202);
   }
 
   function json(data, status = 200) {
+    if(status>=400&&!data.txHash&&!data.status)data.beforeSubmission=true;
     return new Response(JSON.stringify(data), {
       status,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },

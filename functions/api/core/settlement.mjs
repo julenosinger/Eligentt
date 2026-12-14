@@ -25,7 +25,7 @@
  */
 import { RELAYER_CONFIG } from '../shared-config.mjs';
 import { recordLedgerEntry, LEDGER_STAGES, LEDGER_STATUS } from '../ledger.mjs';
-import { ledgerKv } from './store.mjs';
+import { saveIntent, ledgerKv } from './store.mjs';
 import { loadIntent, persistIntent, addTimeline, INTENT_STATUS } from './intent-service.mjs';
 import { onRequest as mintOnRequest } from '../relayer/mint.js';
 
@@ -138,11 +138,12 @@ function setSettlement(rec, patch) {
  * MessageTransmitter.receiveMessage() and mints USDC back into the Vault. We do
  * NOT re-implement any of that logic here.
  */
-async function callMintRelayer(env, { intentId, asset, amount, message, attestation, application, client, version }) {
+async function callMintRelayer(env, { intentId, asset, amount, message, attestation, application, client, version, evidence }) {
   const req = new Request('https://internal/api/relayer/mint', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      ...evidence,
       messageBytes: message,
       attestationSignature: attestation,
       intentId,
@@ -155,7 +156,7 @@ async function callMintRelayer(env, { intentId, asset, amount, message, attestat
   });
   const res = await mintOnRequest({ request: req, env });
   let data;
-  try { data = await res.json(); } catch (_) { data = { success: false, error: 'invalid_relayer_response' }; }
+  try { data = await res.json(); } catch (_) { data = { success: false, status:'pending_reconciliation',error:'invalid_relayer_response' }; }
   return data;
 }
 
@@ -268,25 +269,34 @@ export async function driveSettlement(env, intentId, opts) {
   }
 
   // ── Delegate reimbursement to the EXISTING relayer/mint endpoint ──
+  const reconcileOnly=!!rec.settlement?.broadcastPending||!!rec.txHashes?.mint;
+  if(!reconcileOnly){
+    rec.settlement={...rec.settlement,broadcastPending:true};
+    if(!await saveIntent(env,rec))return {ok:false,status:'pending_reconciliation',reason:'journal_unavailable'};
+  }
   let mintData;
   try {
     mintData = await callMintRelayer(env, {
       intentId, asset, amount,
       message: att.message, attestation: att.attestation,
+      evidence:{reconcileOnly,burnTxHash,operationVersion:rec.operationVersion,userAddress:rec.wallet,
+        sourceChainId:Number(Object.keys(RELAYER_CONFIG.CCTP_DOMAINS).find(k=>RELAYER_CONFIG.CCTP_DOMAINS[k].domain===domain))},
       application, client, version: rec.version,
     });
-  } catch (e) {
-    setSettlement(rec, { state: SETTLEMENT_STATE.REIMBURSEMENT_FAILED, reason: (e && e.message) || 'mint_call_failed' });
-    addTimeline(rec, 'reimbursement_error', { reason: (e && e.message) || 'mint_call_failed' });
-    await persistIntent(env, rec);
-    log('settlement', { intentId, stage: 'reimbursement_error' });
-    return { ok: false, status: 'reimbursement_error', reason: (e && e.message) || 'mint_call_failed' };
+  } catch {
+    mintData={status:'pending_reconciliation'};
+  }
+  if(mintData?.status==='pending_reconciliation'){
+    if(isValidTxHash(mintData.txHash))rec.txHashes={...rec.txHashes,pendingMint:mintData.txHash};
+    setSettlement(rec,{state:'pending_reconciliation',broadcastPending:true,reason:'awaiting_mint_proof'});
+    await persistIntent(env,rec);
+    return {ok:false,status:'pending_reconciliation'};
   }
 
   const reimbursed = !!(mintData && mintData.success && mintData.verified && isValidTxHash(mintData.txHash));
   if (!reimbursed) {
     // Transient failure — keep FULFILLED, record sub-status, allow retry on next poll.
-    setSettlement(rec, { state: SETTLEMENT_STATE.REIMBURSEMENT_FAILED, reason: (mintData && mintData.error) || 'unknown' });
+    setSettlement(rec, { state: SETTLEMENT_STATE.REIMBURSEMENT_FAILED, broadcastPending:reconcileOnly||!mintData?.beforeSubmission, reason: (mintData && mintData.error) || 'unknown' });
     addTimeline(rec, 'reimbursement_failed', { reason: (mintData && mintData.error) || 'unknown' });
     await persistIntent(env, rec);
     log('settlement', { intentId, stage: 'reimbursement_failed' });
@@ -299,7 +309,7 @@ export async function driveSettlement(env, intentId, opts) {
   rec.status = INTENT_STATUS.SETTLED;
   rec.settledAt = Date.now();
   rec.txHashes = { ...(rec.txHashes || {}), mint: mintTxHash || (rec.txHashes && rec.txHashes.mint) || null };
-  setSettlement(rec, { state: SETTLEMENT_STATE.REIMBURSED, mintTxHash, reason: null });
+  setSettlement(rec, { state: SETTLEMENT_STATE.REIMBURSED, broadcastPending:false, mintTxHash, reason: null });
   addTimeline(rec, 'treasury_settlement', { txHash: mintTxHash });
   addTimeline(rec, 'vault_reimbursed', { txHash: mintTxHash });
   await persistIntent(env, rec);

@@ -203,3 +203,87 @@ describe('Manage Funds delegates execution', () => {
     expect(tabs).not.toContain('ch-mf-');
   });
 });
+
+describe('Capital Hub during isolated Treasury reconciliation',()=>{
+  const pending={id:'same',type:'Transfer',salt:'fixture',status:'Processing',asset:'USDC',amount:'1',dstChainId:5042};
+  const hash='0x'+'2'.repeat(64);
+  const testnet=()=>({chainId:5042002,testnet:true});
+  it('does not replace Mainnet history on the same transfer id in Testnet',()=>{
+    const c=load(),h=c.CapitalHub,main=c.getActiveChain;
+    h.record(pending);
+    c.getActiveChain=testnet;
+    h.record({...pending,amount:'2'});
+    expect(h.ops().map(o=>o.amount)).toEqual(['2']);
+    c.getActiveChain=main;
+    expect(h.ops().map(o=>o.amount)).toEqual(['1']);
+  });
+  for(const change of ['wallet','environment']){
+    it('keeps delayed Verify evidence in the original scope after switching '+change,async()=>{
+      let done;
+      const c=load({fetch:()=>new Promise(r=>{done=r;})}),h=c.CapitalHub,main=c.getActiveChain;
+      h.record({...pending,txHash:hash});
+      const waiting=h.verifySettlement('same');
+      if(change==='wallet')c.walletAddress=W2;else c.getActiveChain=testnet;
+      done(Response.json({ok:true,status:'confirmed'}));
+      await waiting;
+      expect(h.ops()).toEqual([]);
+      c.walletAddress=W;c.getActiveChain=main;
+      expect(h.ops()[0]).toMatchObject({status:'Confirmed',txHash:hash});
+    });
+    it('does not invoke mint on a stale claim after switching '+change,async()=>{
+      let done,calls=0;
+      const c=load({_execGatewayMint:async()=>{calls++;return {txHash:hash};},
+        fetch:url=>url.endsWith('claim')?new Promise(r=>{done=r;}):Promise.resolve(Response.json({ok:true}))});
+      c.CapitalHub.record(pending);
+      const waiting=c.CapitalHub.finishMint('same','fixture','fixture',5042);
+      if(change==='wallet')c.walletAddress=W2;else c.getActiveChain=testnet;
+      done(Response.json({ok:true,claimToken:'fixture'}));
+      await waiting;
+      expect(calls).toBe(0);
+      expect(c.CapitalHub.ops()).toEqual([]);
+    });
+  }
+  it('Complete Mint and Verify share one claim and retain the submitted hash across reload',async()=>{
+    let calls=0,claims=0;
+    const c=load({_execGatewayMint:async()=>{calls++;return {txHash:hash};},
+      fetch:async url=>{
+        if(url.endsWith('claim')){claims++;return Response.json({ok:true,claimToken:'fixture'});}
+        return Response.json({ok:true,status:'pending'});
+      }});
+    const h=c.CapitalHub;
+    h.record(pending);
+    expect(await h.finishMint('same','fixture','fixture',5042)).toMatchObject({status:'pending',txHash:hash});
+    await h.finishMint('same','fixture','fixture',5042);
+    expect([calls,claims]).toEqual([1,1]);
+    const resumed=load({localStorage:c.localStorage,fetch:async()=>Response.json({ok:true,status:'confirmed'})}).CapitalHub;
+    await resumed.verifySettlement('same');
+    expect(resumed.ops()).toMatchObject([{txHash:hash,status:'Confirmed'}]);
+  });
+  it('preserves pending Charge and payment link identity during reload',()=>{
+    const c=load();
+    c.CapitalHub.record({...pending,type:'Charge',linkId:'link-a'});
+    const h=load({localStorage:c.localStorage}).CapitalHub;
+    expect(h.ops()[0]).toMatchObject({linkId:'link-a',status:'Processing'});
+    h.record({id:'same',status:'Confirmed'});
+    expect(h.ops()).toMatchObject([{linkId:'link-a',status:'Confirmed'}]);
+  });
+  it('preserves confirmed zero and unavailable Gateway independently from Treasury refresh and recovery',async()=>{
+    const {fixture}=await import('./treasury-fixtures.js');
+    const f=fixture(),c=load({VaultStore:{get:()=>f.s}}),h=c.CapitalHub;
+    const balance=()=>h.total(h.gateway(),'USDC');
+    h.record(pending);
+    c._ubGwCache={data:{USDC:rows(['0','0']),errors:{}},ts:Date.now(),addr:W,status:'ok'};
+    await f.engine.refresh('usdc');
+    expect(balance()).toBe(0n);
+    expect(h.ops()[0].status).toBe('Processing');
+    c._ubGwCache={status:'error',addr:W,data:null};
+    expect(balance()).toBeNull();
+    const refreshing=f.engine.refresh('usdc',true);
+    h.record({id:'same',status:'Confirmed'});
+    c._ubGwCache={data:{USDC:rows(['4','1']),errors:{}},ts:Date.now(),addr:W,status:'ok'};
+    await refreshing;
+    expect(f.engine.metrics('usdc').availableAtomic).toBe('100000000');
+    expect(balance()).toBe(5000000n);
+    expect(h.ops()).toMatchObject([{status:'Confirmed'}]);
+  });
+});

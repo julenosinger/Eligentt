@@ -197,3 +197,18 @@ describe('Core API — endpoints (v1)', () => {
     }
   });
 });
+
+it('preserves a fulfilled operation and rejects amount, source and beneficiary changes before relay',async()=>{
+  const env=makeEnv();
+  const {saveIntent,getStoredIntent}=await import('../../functions/api/core/store.mjs');
+  const intentId='fulfilled-test',txHash='0x'+'4'.repeat(64);
+  const previous={intentId,asset:'usdc',sourceChain:'Base',wallet:'0x'+'3'.repeat(40),status:'Fulfilled',
+    grossAmount:'100',feeAmount:'1',txHashes:{fulfill:txHash},application:'ELLIGENT',client:'default'};
+  await saveIntent(env,previous);
+  const call=extra=>execute({request:post('https://app/api/core/v1/execute',{intentId,...extra}),env});
+  expect((await (await call({grossAmount:'100.000000'})).json()).data).toMatchObject({transactionHash:'***REDACTED***',status:'Fulfilled'});
+  for(const patch of [{grossAmount:'99'},{feeAmount:'0'},{sourceDomain:7},{sourceChain:'Ethereum'},{userAddress:'0x'+'2'.repeat(40)}]){
+    expect((await call(patch)).status,JSON.stringify(patch)).toBe(409);
+  }
+  expect(await getStoredIntent(env,intentId)).toEqual(previous);
+});

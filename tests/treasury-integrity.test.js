@@ -245,7 +245,7 @@ describe('Receipt and source binding without a wallet',()=>{
   function payload(nonce){
     const b=Buffer.alloc(376);
     for(const [i,n] of [[0,1],[4,6],[8,26],[140,2000],[148,1]])b.writeUInt32BE(n,i);
-    for(const [i,v] of [[12,nonce],[152,pad(token)],[184,pad(vault)],[216,eth.toBeHex(amount,32)],[280,eth.toBeHex(500000,32)]]){
+    for(const [i,v] of [[12,nonce],[44,pad(messenger)],[76,pad(messenger)],[248,pad(sender)],[152,pad(token)],[184,pad(vault)],[216,eth.toBeHex(amount,32)],[280,eth.toBeHex(500000,32)]]){
       b.set(eth.getBytes(v),i);
     }
     return eth.concat([b,hook]);
@@ -327,9 +327,9 @@ it('does not manufacture completion after 12 seconds or truncate a previous requ
   const html=fs.readFileSync('index.html','utf8');
   const start=html.indexOf('const RebalancingEngine =');
   const code=html.slice(start,html.indexOf('})();',start)+5);
-  const s={rebalConfig:{target:'100'},rebalHistory:Array.from({length:100},(_,i)=>({id:String(i)}))};
+  const s={scope:T.scope(config),rebalConfig:{target:'100'},rebalHistory:Array.from({length:100},(_,i)=>({id:String(i)}))};
   const timer=vi.fn(),checkRole=vi.fn();
-  const e=vm.runInNewContext(code+'\nRebalancingEngine',{VaultStore:{get:()=>s,mutate:fn=>fn(s)},VaultSecurity:{checkRole},
+  const e=vm.runInNewContext(code+'\nRebalancingEngine',{TreasuryIntegrity:T,TreasuryConfig:config,crypto,VaultStore:{get:()=>s,save:vi.fn(),mutate:fn=>fn(s)},VaultSecurity:{checkRole},
     setTimeout:timer,showToast:vi.fn(),vaultRefreshUI:vi.fn()});
   const entry=e.trigger('usdc','Manual');
   expect(e.trigger('usdc','Manual')).toBe(entry);

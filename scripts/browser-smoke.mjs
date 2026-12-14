@@ -26,6 +26,7 @@ try {
     });
     await page.clock.setFixedTime(new Date('2026-12-01T12:00:00Z'));
     const start = Date.now();
+    await page.addInitScript(()=>localStorage.setItem('elligente_owner_mode','1'));
     await page.goto('http://localhost/');
     const initial = await page.evaluate(loadMs => ({
       ready:typeof window.showPage, page:document.querySelector('.page.active')?.id,
@@ -37,7 +38,7 @@ try {
     for (const theme of ['dark','light']) {
       if (await page.evaluate(() => (document.documentElement.dataset.theme || 'dark')) !== theme)
         await page.evaluate(() => toggleTheme());
-      for (const id of ['swap','bridge','send','capital-hub','autonoma']) {
+      for (const id of ['swap','bridge','send','capital-hub','settings','autonoma']) {
         await page.evaluate(id => {showPage(id)},id);
         const panel = page.locator('#page-'+id);
         await panel.waitFor({state:'visible',timeout:3000});

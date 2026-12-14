@@ -11,10 +11,13 @@
 
   // Batch the chain probe with the block header so the proxy cannot serve
   // its single-request chainId shortcut. Pin all reads to the same height.
+  // Only concurrent probes share a header. Each read still verifies its own
+  // pinned block and network. Cancelling one asset must not abort the others.
+  const probes=new Map();
   async function read(config,asset,provider,signal) {
     const url=provider==='proxy'?'/api/rpc/arc':'https://rpc.mainnet.arc.io';
-    async function batch(calls){
-      const response=await fetch(url,{method:'POST',cache:'no-store',signal,
+    async function batch(calls,abort=signal){
+      const response=await fetch(url,{method:'POST',cache:'no-store',signal:abort,
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify(calls.map(([method,params],id)=>({id:id+1,jsonrpc:'2.0',method,params})))});
       if(!response.ok)throw Error('Treasury RPC HTTP '+response.status);
@@ -26,7 +29,14 @@
         return r.result;
       });
     }
-    const [chain,b]=await batch([['eth_chainId',[]],['eth_getBlockByNumber',['latest',false]]]);
+    let probe=probes.get(url);
+    if(!probe){
+      probe=batch([['eth_chainId',[]],['eth_getBlockByNumber',['latest',false]]],AbortSignal.timeout(4000))
+        .finally(()=>probes.delete(url));
+      probes.set(url,probe);
+    }
+    const [chain,b]=await probe;
+    signal?.throwIfAborted();
     if(Number(chain)!==config.chainId||!/^0x[0-9a-f]+$/i.test(b.number))throw Error('Wrong network');
     const token=config.tokens[asset],vault=config.vault;
     const call=(to,fn,arg)=>['eth_call',[{to,data:ethers.id(fn+'(address)').slice(0,10)+arg.slice(2).toLowerCase().padStart(64,'0')},b.number]];
@@ -40,10 +50,10 @@
   }
   async function prices(signal){
     const response=await fetch('/api/treasury/quotes',{signal});
-    if(!response.ok)throw Error('Price service HTTP '+response.status);
     const body=await response.json();
+    if(!response.ok&&!body.conflicts?.length)throw Error('Price service HTTP '+response.status);
     if(!Array.isArray(body.quotes))throw Error('Missing price quotes');
-    return body.quotes;
+    return body.quotes.concat((body.conflicts||[]).map(asset=>({asset,conflict:true})));
   }
   async function getVaultBalance(symbol){
     if(!Object.hasOwn(TOKENS,symbol))return null;
