@@ -27,8 +27,9 @@ for (const { id } of [...config.kv_namespaces, ...preview.kv_namespaces]) {
   assert(!productionIds.has(id) && !ids.has(id), 'Shared KV namespace');
   ids.add(id);
 }
-const missing = (preview.vars.PREVIEW_UNBOUND_KV || '').split(',').filter(Boolean);
-assert.deepEqual([...preview.kv_namespaces.map(k => k.binding), ...missing].sort(),
+assert.deepEqual(config.kv_namespaces, [], 'No default writable KV bindings');
+assert(!preview.vars.PREVIEW_UNBOUND_KV, 'Remove obsolete Preview KV denylist');
+assert.deepEqual(preview.kv_namespaces.map(k => k.binding).sort(),
   ['AUTH_KV', 'PAYMENT_LINKS', 'RATE_LIMIT_KV']);
 for (const binding of preview.durable_objects.bindings) {
   assert(binding.script_name && !production.durable_objects.bindings.some(p => p.script_name === binding.script_name),
@@ -55,7 +56,7 @@ try {
     assert(paths.has('/api/' + path), 'Missing ' + path);
   }
   assert(JSON.parse(readFileSync(routingFile,'utf8')).include.includes('/api/*'), 'API fallback not protected');
-  console.log('Pages routes:', paths.size, 'Unbound Preview storage:', missing.join(',') || 'none');
+  console.log('Pages routes:', paths.size, 'Preview KV bindings:', preview.kv_namespaces.length);
   wrangler('deploy','--dry-run','--config','workers/gateway-op-lock/wrangler.toml','--outdir',join(out,'worker'));
   const entries = ['workers/treasury/coordinator.mjs','functions/api/gateway/gateway-execution-coordinator.do.js',
     'functions/api/payment-lock.do.js','functions/api/cpn-lock.do.js','functions/api/x402/x402-intent.do.js'];
