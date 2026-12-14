@@ -1,3 +1,5 @@
+import { hashPassword } from '../../lib/password-kdf.mjs';
+import { challenge, fingerprint } from '../../lib/auth-challenge.mjs';
 import { ethers } from 'ethers';
 
 import { getAuthCors } from './_cors.mjs';
@@ -31,15 +33,6 @@ async function encryptData(plaintext, cryptoKey, saltStr) {
   return JSON.stringify({ iv: Array.from(iv), ct: Array.from(new Uint8Array(cipher)), salt: saltStr, version: 2 });
 }
 
-async function hashPassword(password, salt, iterations) {
-  const enc = new TextEncoder();
-  const material = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: enc.encode(salt), iterations: iterations || 100000, hash: 'SHA-256' },
-    material, 256
-  );
-  return Array.from(new Uint8Array(bits)).map(b => b.toString(16).padStart(2, '0')).join('');
-}
 
 const PBKDF2_V2 = 600000;
 const HASH_PREFIX_V2 = 'v2:';
@@ -77,25 +70,8 @@ export async function onRequestPost(context) {
   try {
     return await _handleVerify(context);
   } catch (err) {
-    console.error('[AUTH/verify] unhandled error:', err && (err.stack || err.message));
-    let corsOrigin = 'https://elligentttest.pages.dev';
-    try {
-      const cors = getAuthCors(context.request, context.env);
-      corsOrigin = cors['Access-Control-Allow-Origin'] || corsOrigin;
-    } catch (_) {}
-    return new Response(JSON.stringify({
-      error: (err && err.message) || 'Internal server error',
-      code: 'INTERNAL_ERROR',
-      debug: { detail: err && err.message, stack: err && err.stack && err.stack.slice(0, 300) }
-    }), {
-      status: 500,
-      headers: {
-        'Content-Type': 'application/json',
-        'Access-Control-Allow-Origin': corsOrigin,
-        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      }
-    });
+    console.error('[AUTH/verify] verification unavailable');
+    return mkJson(getAuthCors(context.request,context.env))({error:'Verification unavailable'},503);
   }
 }
 
@@ -121,11 +97,32 @@ async function _handleVerify(context) {
   if (!email || typeof email !== 'string' || !email.includes('@')) {
     return json({ error: 'Invalid email' }, 400);
   }
-  if (!code || typeof code !== 'string' || code.length !== 6) {
-    return json({ error: 'Invalid verification code' }, 400);
-  }
-
   const normalizedEmail = email.trim().toLowerCase();
+  const preview = env.GATEWAY_ENV === 'preview';
+  // Setting the initial password follows email verification. Never replay the
+  // OTP. Require the exact fresh, host-only signup session and an empty hash.
+  if (body.setupPassword === true) {
+    const sid = request.headers.get('Cookie')?.match(/(?:^|;\s*)elligente_sid=([a-f0-9]{64})(?:;|$)/)?.[1];
+    if (!sid || request.headers.get('Origin') !== new URL(request.url).origin ||
+        typeof password !== 'string' || password.length < 6) return json({error:'Invalid setup request'},403);
+    const session = JSON.parse(await KV.get('session:'+sid));
+    const user = JSON.parse(await KV.get('user:'+normalizedEmail));
+    if (!session || !user || !session.initialPassword || session.email !== normalizedEmail ||
+        session.userId !== user.id || user.passwordHash || !user.auth?.verified ||
+        !(session.createdAt <= Date.now() && Date.now() < session.createdAt+600000) ||
+        (session.expiresAt != null && !(session.expiresAt > Date.now())))
+      return json({error:'Password setup expired'},403);
+    const rawHash = await hashPassword(password,user.passwordSalt,PBKDF2_V2, env);
+    if (preview) {
+      const status = await challenge(env,normalizedEmail,{action:'password',session:await fingerprint(sid)});
+      if (status !== 200) return json({error:'Password setup unavailable'},status);
+    }
+    user.passwordHash = HASH_PREFIX_V2 + rawHash;
+    await KV.put('user:'+normalizedEmail,JSON.stringify(user));
+    return json({ok:true});
+  }
+  if (typeof code !== 'string' || !/^\d{6}$/.test(code))
+    return json({error:'Invalid verification code'},400);
 
   const verifyRaw = await KV.get(`verify:${normalizedEmail}`);
   if (!verifyRaw) {
@@ -140,7 +137,7 @@ async function _handleVerify(context) {
   }
 
   // SECURITY: enforce expiry (defence-in-depth on top of KV TTL).
-  if (verifyData.expiresAt && Date.now() > verifyData.expiresAt) {
+  if (!Number.isFinite(verifyData.expiresAt) || Date.now() >= verifyData.expiresAt) {
     await KV.delete(`verify:${normalizedEmail}`);
     return json({ error: 'Verification code expired. Request a new one.' }, 401);
   }
@@ -155,6 +152,13 @@ async function _handleVerify(context) {
     codeOk = typeof verifyData.code === 'string' && timingSafeEqualHex(code, verifyData.code);
   }
 
+  const sessionToken = generateSessionToken();
+  if (preview) {
+    const status = await challenge(env,normalizedEmail,{action:'attempt',salt:verifyData.salt,
+      valid:codeOk,session:await fingerprint(sessionToken)});
+    if (status !== 200 || !codeOk) return json({error:status === 503 ? 'Verification unavailable' :
+      'Invalid or expired code'},status === 200 ? 401 : status);
+  }
   if (!codeOk) {
     verifyData.attempts = (verifyData.attempts || 0) + 1;
     await KV.put(`verify:${normalizedEmail}`, JSON.stringify(verifyData), { expirationTtl: 600 });
@@ -175,7 +179,7 @@ async function _handleVerify(context) {
 
     if (password && typeof password === 'string' && password.length >= 6) {
       const salt = user.passwordSalt;
-      const rawHash = await hashPassword(password, salt, PBKDF2_V2);
+      const rawHash = await hashPassword(password, salt, PBKDF2_V2, env);
       user.passwordHash = HASH_PREFIX_V2 + rawHash;
     }
   } else {
@@ -188,7 +192,7 @@ async function _handleVerify(context) {
     const passwordSalt = Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b => b.toString(16).padStart(2, '0')).join('');
     let passwordHash = null;
     if (password && typeof password === 'string' && password.length >= 6) {
-      passwordHash = HASH_PREFIX_V2 + await hashPassword(password, passwordSalt, PBKDF2_V2);
+      passwordHash = HASH_PREFIX_V2 + await hashPassword(password, passwordSalt, PBKDF2_V2, env);
     }
 
     user = {
@@ -224,7 +228,7 @@ async function _handleVerify(context) {
   // Provision a per-user Circle developer-controlled wallet on new registration.
   // Graceful: if Circle is not configured or fails, registration still succeeds.
   // The wallet can be provisioned later via POST /api/agent/provision.
-  if (!existingRaw && !user.circleWalletId) {
+  if (!preview && !existingRaw && !user.circleWalletId) {
     console.log('[AUTH/verify] step:circle_create_start');
     try {
       const circleWallet = await createUserWallet(env, user.id);
@@ -241,10 +245,11 @@ async function _handleVerify(context) {
   await KV.put(`user:${normalizedEmail}`, JSON.stringify(user));
   console.log('[AUTH/verify] step:kv_save_ok');
 
-  const sessionToken = generateSessionToken();
+
   await KV.put(`session:${sessionToken}`, JSON.stringify({
     email: normalizedEmail,
     userId: user.id,
+    initialPassword: !existingRaw && !user.passwordHash,
     walletAddress: user.wallet.address,
     circleWalletId: user.circleWalletId || null,
     circleWalletAddress: user.circleWalletAddress || null,

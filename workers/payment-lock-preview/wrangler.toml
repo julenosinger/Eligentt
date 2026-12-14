@@ -1,0 +1,20 @@
+name = "elligentt-payment-lock-preview"
+main = "worker.js"
+compatibility_date = "2024-01-01"
+workers_dev = false
+preview_urls = false
+
+[vars]
+LOCK_ENV = "preview"
+
+[[durable_objects.bindings]]
+name = "PAYMENT_LOCK"
+class_name = "PaymentLock"
+
+[[durable_objects.bindings]]
+name = "AUTH_CHALLENGE"
+class_name = "AuthChallenge"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PaymentLock", "AuthChallenge"]

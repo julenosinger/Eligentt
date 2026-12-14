@@ -38,6 +38,17 @@ for (const binding of preview.durable_objects.bindings) {
 assert.deepEqual(preview.durable_objects.bindings.find(b => b.name === 'GATEWAY_OP_LOCK'),
   { name:'GATEWAY_OP_LOCK', class_name:'GatewayOpLock', script_name:'elligentt-gateway-op-lock' });
 
+const services = preview.durable_objects.bindings.filter(b=>['PAYMENT_LOCK','AUTH_CHALLENGE'].includes(b.name));
+assert.deepEqual(services.map(b=>[b.name,b.class_name,b.script_name]),[
+  ['PAYMENT_LOCK','PaymentLock','elligentt-payment-lock-preview'],
+  ['AUTH_CHALLENGE','AuthChallenge','elligentt-payment-lock-preview']
+]);
+for (const service of services) {
+  for (const scope of [config,production])
+    assert(!scope.durable_objects.bindings.some(b=>b.script_name===service.script_name),
+      'Preview-only service in another environment');
+}
+
 const out = mkdtempSync(join(tmpdir(), 'elligentt-preview-'));
 function wrangler(...args) {
   execFileSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', ...args],
@@ -57,6 +68,7 @@ try {
   }
   assert(JSON.parse(readFileSync(routingFile,'utf8')).include.includes('/api/*'), 'API fallback not protected');
   console.log('Pages routes:', paths.size, 'Preview KV bindings:', preview.kv_namespaces.length);
+  wrangler('deploy','--dry-run','--config','workers/payment-lock-preview/wrangler.toml','--outdir',join(out,'payments'));
   wrangler('deploy','--dry-run','--config','workers/gateway-op-lock/wrangler.toml','--outdir',join(out,'worker'));
   const entries = ['workers/treasury/coordinator.mjs','functions/api/gateway/gateway-execution-coordinator.do.js',
     'functions/api/payment-lock.do.js','functions/api/cpn-lock.do.js','functions/api/x402/x402-intent.do.js'];

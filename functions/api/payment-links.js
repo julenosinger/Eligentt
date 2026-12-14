@@ -30,7 +30,7 @@ function extractSessionToken(request) {
 // SECURITY — FAIL CLOSED:
 // Absent AUTH_KV in production = 503, never open access.
 // DEV_AUTH_BYPASS=true is the only explicit dev opt-out.
-async function requireSession(request, env) {
+export async function requireSession(request, env) {
   if (!env.AUTH_KV) {
     if (env.DEV_AUTH_BYPASS === 'true') return { ok: true, user: null };
     return { ok: false, status: 503, error: 'Authentication service unavailable' };

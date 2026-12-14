@@ -1,0 +1,336 @@
+import { AuthChallenge } from '../workers/payment-lock-preview/challenge.js';
+import { beforeAll, afterAll, afterEach, it, expect, vi } from 'vitest';
+import { Miniflare } from 'miniflare';
+import { buildSync } from 'esbuild';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { ethers } from '../functions/node_modules/ethers/lib.esm/index.js';
+import { onRequestGet as status } from '../functions/api/preview/status.js';
+import { onRequest } from '../functions/api/_middleware.js';
+import { onRequestPost as register } from '../functions/api/auth/register.js';
+import { onRequestPost as verify } from '../functions/api/auth/verify.js';
+import { onRequestPost as login } from '../functions/api/auth/login.js';
+import { onRequestGet as session, onRequestDelete as logout } from '../functions/api/auth/session.js';
+import { onRequestPost as create } from '../functions/api/payment-links.js';
+import { onRequestPost as invoice } from '../functions/api/invoice.js';
+import { onRequestGet as checkout, onRequestPost as confirm, onRequestDelete as cancel } from '../functions/api/payment/[token].js';
+import { paymentDecision } from '../functions/lib/payment-coordination.mjs';
+import { onRequestGet as circle } from '../functions/api/agent-signer/config.js';
+import { generate } from '../functions/api/_ai/orchestrator.js';
+import { RELAYER_CONFIG as config } from '../functions/api/shared-config.mjs';
+
+const dir=mkdtempSync(join(tmpdir(),'preview-lock-'));
+const script=buildSync({entryPoints:['workers/payment-lock-preview/worker.js'],bundle:true,format:'esm',write:false}).outputFiles[0].text;
+const origin='https://isolated.elligentttest.pages.dev';
+const hash=i=>'0x'+i.toString(16).padStart(64,'0');
+const recipient='0x'+'1'.repeat(40), payer='0x'+'2'.repeat(40);
+let runtime, locks, challenges;
+async function start(){
+  runtime=new Miniflare({modules:true,script,compatibilityDate:'2024-01-01',bindings:{LOCK_ENV:'preview'},
+    durableObjectsPersist:dir,durableObjects:{PAYMENT_LOCK:{className:'PaymentLock',useSQLite:true},
+      AUTH_CHALLENGE:{className:'AuthChallenge',useSQLite:true}},outboundService:()=>{throw Error('external request')}});
+  locks=await runtime.getDurableObjectNamespace('PAYMENT_LOCK');
+  challenges=await runtime.getDurableObjectNamespace('AUTH_CHALLENGE');
+}
+beforeAll(start);
+afterAll(async()=>{await runtime.dispose();rmSync(dir,{recursive:true,force:true});});
+afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals();});
+function kv(){
+  const data=new Map();
+  return {data,async get(k){return data.get(k)??null;},async put(k,v){data.set(k,v);},async delete(k){data.delete(k);}};
+}
+function fixture(){
+  const e={GATEWAY_ENV:'preview',ARC_RPC_URL:'http://127.0.0.1:1',AUTH_KV:kv(),PAYMENT_LINKS:kv(),RATE_LIMIT_KV:kv(),
+    AUTH_SECRET:'fixture',MAIL_FROM:'test@example.invalid',RESEND_API_KEY:'fixture',AUTH_MODE:'strict',
+    PAYMENT_LOCK:locks,AUTH_CHALLENGE:challenges};
+  for(const id of ['a','b']){
+    const email=id+'@example.invalid',walletAddress=id==='a'?recipient:payer;
+    e.AUTH_KV.data.set('user:'+email,JSON.stringify({id,email,wallet:{address:walletAddress}}));
+    e.AUTH_KV.data.set('session:'+id.repeat(64),JSON.stringify({email,walletAddress,userId:id,createdAt:Date.now()}));
+  }
+  return e;
+}
+function call(env,handler,path,data,cookie='',method=data?'POST':'GET'){
+  const request=new Request(origin+'/api/'+path,{method,headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},
+    body:JSON.stringify(data)});
+  const context={env,request,params:{token:path.split('/')[1]}};
+  return onRequest({...context,next:()=>handler(context)});
+}
+const owner='elligente_sid='+'a'.repeat(64), stranger='elligente_sid='+'b'.repeat(64);
+const settle=(i,change={})=>paymentDecision(fixture(),{action:'settle',token:'pl_'+i,identity:hash(i),
+  chainId:5042,tx:hash(i),fee:hash(10000+i),payer,...change});
+it('probes a real Preview DO and rejects a binding that merely exists',async()=>{
+  const env=fixture();
+  expect(await (await call(env,status,'preview/status')).json()).toMatchObject({paymentLock:true,authChallenge:true,registration:true});
+  env.PAYMENT_LOCK={};
+  expect((await (await call(env,status,'preview/status')).json()).paymentLock).toBe(false);
+  await expect(paymentDecision({...env,GATEWAY_ENV:'production'},{action:'health'})).rejects.toThrow();
+});
+it('atomically records one obligation even with simultaneous conflicting hashes',async()=>{
+  const rows=await Promise.all([settle(1),settle(1,{tx:hash(20),fee:hash(21)})]);
+  expect(rows.filter(r=>r.ok)).toHaveLength(1);
+  expect(rows.filter(r=>r.conflict)).toHaveLength(1);
+});
+it('prevents reuse of either leg across obligations, including reversed roles',async()=>{
+  expect((await settle(2)).replay).toBe(false);
+  for(const change of [{tx:hash(2)},{fee:hash(10002)},{tx:hash(10002)},{fee:hash(2)}])
+    expect((await settle(3,change)).conflict).toBe(true);
+  expect((await settle(3)).ok).toBe(true);
+});
+it('only one receipt wins across competing public tokens',async()=>{
+  const rows=await Promise.all([4,5,6,7].map(i=>settle(i,{tx:hash(99)})));
+  expect(rows.filter(r=>r.ok)).toHaveLength(1);
+  expect(rows.filter(r=>r.conflict)).toHaveLength(3);
+});
+it('permanently preserves the same decision after workerd restart',async()=>{
+  const row=await settle(8);
+  await runtime.dispose(); await start();
+  expect(await settle(8)).toMatchObject({replay:true,record:row.record});
+  expect((await settle(8,{payer:recipient})).conflict).toBe(true);
+  expect((await settle(8,{identity:hash(199)})).conflict).toBe(true);
+});
+it('rejects expired commitments and conflicting fee identities',async()=>{
+  expect((await settle(9,{expiresAt:Date.now()-1})).conflict).toBe(true);
+  await expect(settle(9,{fee:hash(9)})).rejects.toThrow();
+});
+const payment={type:'fixed',amount:'10.000001',chainId:5042,token:'USDC',recipient};
+async function link(e){
+  const r=await call(e,create,'payment-links',payment,owner);
+  expect(r.status).toBe(201);
+  return (await r.json()).link;
+}
+function rpc(i,bad=false){
+  vi.spyOn(ethers.JsonRpcProvider.prototype,'getNetwork').mockResolvedValue({chainId:5042n});
+  vi.spyOn(ethers.JsonRpcProvider.prototype,'getTransactionReceipt').mockImplementation(async h=>{
+    const fee=h===hash(i+1);
+    const to=fee?config.TREASURY_VAULT:recipient;
+    return {hash:h,status:1,logs:[{address:config.CHAIN_REGISTRY[5042].tokens.USDC.address,
+      topics:[ethers.id('Transfer(address,address,uint256)'),ethers.zeroPadValue(payer,32),ethers.zeroPadValue(to.toLowerCase(),32)],
+      data:ethers.toBeHex(fee?200000n:bad?10000000n:10000001n)}]};
+  });
+  return {txHash:hash(i),feeTxHash:hash(i+1),paidBy:payer};
+}
+it('preserves charge creation, exact fee and public read with no coordinator',async()=>{
+  const e=fixture();delete e.PAYMENT_LOCK;
+  const l=await link(e),path='payment/'+l.id;
+  expect((await (await call(e,checkout,path)).json()).link).toMatchObject({status:'Active',confirmationReady:false,feeAmount:0.2});
+  expect((await call(e,confirm,path,{txHash:hash(333)})).status).toBe(503);
+  expect([...e.PAYMENT_LINKS.data.keys()].some(k=>k.startsWith('txused:'))).toBe(false);
+  expect(await e.AUTH_KV.get(l.id)).toBeNull();
+});
+it('only the owner can cancel an invoice and a cancelled record survives refresh',async()=>{
+  const e=fixture(),id='inv_case123',path='payment/'+id;
+  const r=await call(e,invoice,'invoice',{...payment,id},owner);
+  expect(r.status).toBe(201);
+  expect((await call(e,cancel,path,undefined,stranger,'DELETE')).status).toBe(403);
+  expect((await call(e,cancel,path,undefined,owner,'DELETE')).status).toBe(200);
+  const row=(await (await call(e,checkout,path)).json()).link;
+  expect(row.status).toBe('Disabled');expect(row).not.toHaveProperty('ownerEmail');
+  expect((await call(e,confirm,path,{txHash:hash(30)})).status).toBe(403);
+});
+it('simultaneous confirmation returns one durable recognition, recovery and exact fee',async()=>{
+  const e=fixture(),l=await link(e),path='payment/'+l.id,body=rpc(400);
+  const other=await link(e),before=await e.PAYMENT_LINKS.get(other.id);
+  const rows=await Promise.all([1,2].map(()=>call(e,confirm,path,body)));
+  expect(rows.map(r=>r.status)).toEqual([200,200]);
+  const {link:paid}=await rows[0].json();
+  expect(paid).toMatchObject({payments:1,paidTx:body.txHash,paidBy:payer,status:'Paid',verification:{feeVerified:true}});
+  expect((await rows[1].json()).link).toEqual(paid);
+  expect((await call(e,confirm,path,{...body,feeTxHash:hash(402)})).status).toBe(409);
+  expect(await e.PAYMENT_LINKS.get(other.id)).toBe(before);
+});
+it('recovers after the durable decision even if the KV projection failed',async()=>{
+  const e=fixture(),l=await link(e),path='payment/'+l.id,body=rpc(500);
+  vi.spyOn(e.PAYMENT_LINKS,'put').mockRejectedValueOnce(Error('offline'));
+  expect((await call(e,confirm,path,body)).status).toBe(503);
+  const paid=(await (await call(e,checkout,path)).json()).link;
+  expect(paid.paidTx).toBe(body.txHash);
+  expect((await (await call(e,confirm,path,body)).json()).link.paidAt).toBe(paid.paidAt);
+  expect(JSON.parse(await e.PAYMENT_LINKS.get(l.id)).payments).toBe(1);
+});
+it('rejects even a one atomic unit shortfall and preserves the active record',async()=>{
+  const e=fixture(),l=await link(e);
+  expect((await call(e,confirm,'payment/'+l.id,rpc(600,true))).status).toBe(422);
+  expect(JSON.parse(await e.PAYMENT_LINKS.get(l.id)).status).toBe('Active');
+});
+
+async function deliver(e,email){
+  let code;
+  const transport=vi.fn(async(url,init)=>{
+    if (url!=='https://api.resend.com/emails') throw Error('unexpected transport');
+    code=JSON.parse(init.body).text.match(/\b\d{6}\b/)[0];
+    return Response.json({id:'accepted-fixture'});
+  });
+  vi.stubGlobal('fetch',transport);
+  const r=await call(e,register,'auth/register',{email});
+  expect(r.status).toBe(200);
+  expect(transport).toHaveBeenCalledTimes(1);
+  expect((await r.text()).includes(code)).toBe(false);
+  expect(JSON.parse(await e.AUTH_KV.get('verify:'+email))).not.toHaveProperty('code');
+  return code;
+}
+it.each([429,500,200])('rejects unaccepted delivery (%i), rate limits, then accepts a controlled retry',async statusCode=>{
+  const e=fixture(),email='failure'+statusCode+'@example.invalid';
+  // A local challenge with a controllable clock. The concurrent tests above
+  // and below run the actual workerd storage transaction implementation.
+  const storage=kv();
+  storage.transaction=fn=>fn(storage);
+  storage.setAlarm=vi.fn();
+  const worker=new AuthChallenge({storage},{LOCK_ENV:'preview'});
+  e.AUTH_CHALLENGE={idFromName:x=>x,get:()=>({fetch:(url,options)=>worker.fetch(new Request(url,options))})};
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({},{status:statusCode})));
+  expect((await call(e,register,'auth/register',{email})).status).toBe(503);
+  expect(await e.AUTH_KV.get('verify:'+email)).toBeNull();
+  expect((await call(e,register,'auth/register',{email})).status).toBe(429);
+  vi.spyOn(Date,'now').mockReturnValue(Date.now()+61000);
+  await e.AUTH_KV.delete('ratelimit:register:'+email);
+  await deliver(e,email);
+});
+it('enforces five invalid attempts and rejects the original code afterwards',async()=>{
+  const e=fixture(),email='attempts@example.invalid',code=await deliver(e,email);
+  const fail=()=>call(e,verify,'auth/verify',{email,code:'000000'});
+  const rows=await Promise.all(Array.from({length:5},fail));
+  expect(rows.every(r=>r.status===401)).toBe(true);
+  expect((await call(e,verify,'auth/verify',{email,code})).status).toBe(429);
+});
+it('rejects expired codes even while a KV record exists',async()=>{
+  const e=fixture(),email='expired@example.invalid',code=await deliver(e,email);
+  const k='verify:'+email;
+  await e.AUTH_KV.put(k,JSON.stringify({...JSON.parse(await e.AUTH_KV.get(k)),expiresAt:Date.now()-1}));
+  expect((await call(e,verify,'auth/verify',{email,code})).status).toBe(401);
+  expect(await e.AUTH_KV.get('user:'+email)).toBeNull();
+});
+it('serializes concurrent OTP consumption and rejects stale KV replay',async()=>{
+  const e=fixture(),email='once@example.invalid',code=await deliver(e,email);
+  const k='verify:'+email,stale=await e.AUTH_KV.get(k);
+  const attempt=()=>call(e,verify,'auth/verify',{email,code});
+  const rows=await Promise.all([attempt(),attempt()]);
+  expect(rows.map(r=>r.status).sort()).toEqual([200,401]);
+  await e.AUTH_KV.put(k,stale);
+  expect((await attempt()).status).toBe(401);
+  expect([...e.AUTH_KV.data.keys()].filter(k=>k.startsWith('session:'))).toHaveLength(3);
+});
+it('initial password belongs to the new verified session, can only be set once and does not replay an OTP',async()=>{
+  const e=fixture(),email='setup@example.invalid',password='in-memory-fixture';
+  const code=await deliver(e,email);
+  const r=await call(e,verify,'auth/verify',{email,code});
+  const header=r.headers.get('set-cookie');
+  expect(header).toMatch(/HttpOnly; Secure; SameSite=Lax; Path=\//);
+  expect(header).not.toContain('Domain');
+  const cookie=header.split(';')[0];
+  expect((await r.json()).profile.wallet.address).toBeNull();
+  const setup=c=>call(e,verify,'auth/verify',{email,password,setupPassword:true},c);
+  expect((await setup(stranger)).status).toBe(403);
+  expect((await setup(cookie)).status).toBe(200);
+  expect((await setup(cookie)).status).toBe(403);
+  expect((await call(e,login,'auth/login',{email,password})).status).toBe(200);
+  expect((await call(e,session,'auth/session',undefined,cookie)).status).toBe(200);
+  expect((await call(e,logout,'auth/session',undefined,cookie,'DELETE')).status).toBe(200);
+  expect((await call(e,session,'auth/session',undefined,cookie)).status).toBe(401);
+  expect((await call(e,session,'auth/session',undefined,owner)).status).toBe(200);
+});
+it('blocks changed wallets and expired sessions before billing or chat',async()=>{
+  const e=fixture(),k='session:'+'a'.repeat(64),s=JSON.parse(await e.AUTH_KV.get(k));
+  for (const change of [{walletAddress:payer},{expiresAt:Date.now()-10},{createdAt:Date.now()-86400000}]) {
+    await e.AUTH_KV.put(k,JSON.stringify({...s,...change}));
+    for(const path of ['autonoma2/chat','payment-links','agent-signer/authorize']){
+      const r=await call(e,()=>{throw Error('unexpected handler');},path,{},owner);
+      expect(r.status).toBe(401);
+    }
+  }
+});
+it('never calls AI without a provider and rejects malformed provider success',async()=>{
+  const fetch=vi.fn(async()=>Response.json({choices:[]}));
+  vi.stubGlobal('fetch',fetch);
+  const opts={messages:[{role:'user',content:'Balance?'}]};
+  expect(await generate({},opts)).toMatchObject({ok:false,code:'no_provider'});
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await generate({DEEPSEEK_API_KEY:'fixture'},opts)).toMatchObject({ok:false,code:'malformed_response'});
+  fetch.mockResolvedValueOnce(Response.json({choices:[{message:{content:'Fixture response'}}]}));
+  expect(await generate({DEEPSEEK_API_KEY:'fixture'},opts)).toMatchObject({ok:true,result:{message:'Fixture response'}});
+});
+it('reports missing Circle and WalletConnect independently of Gateway and session KV',async()=>{
+  const env={...fixture(),GATEWAY_OP_LOCK:{}};
+  expect(await (await call(env,circle,'agent-signer/config')).json()).toMatchObject({available:false,reason:'circle_not_configured'});
+  const flags=await (await call(env,status,'preview/status')).json();
+  expect(flags).toMatchObject({walletConnectProjectId:null,circleManagedConfigured:false,gatewayBinding:true,sessions:true});
+  const source=readFileSync('index.html','utf8'),start=source.indexOf('async function connectWalletConnect()');
+  const ethereum={request:vi.fn()},window={ethereum,location:new URL(origin)},toast=vi.fn();
+  const connect=runInNewContext(source.slice(start,source.indexOf('// Legacy alias',start))+';connectWalletConnect',
+    {window,toast,document:{getElementById:()=>null},WC_PROJECT_ID:'',AbortSignal,fetch:async()=>Response.json(flags)});
+  await connect();
+  expect(toast).toHaveBeenCalledWith('WalletConnect project ID is not configured','error');
+  expect(window.ethereum).toBe(ethereum);expect(ethereum.request).not.toHaveBeenCalled();
+});
+it('checks coordination and the Treasury before a new checkout, retaining pending receipt recovery',async()=>{
+  const html=readFileSync('public/pay.html','utf8');
+  const link={id:'pl_fixture',chainId:5042,recipient};
+  const fetch=vi.fn();
+  const check=runInNewContext(html.slice(html.indexOf('  async function checkPreviewPayment'),html.indexOf('  function payNow'))+';checkPreviewPayment',
+    {location:new URL(origin),token:link.id,link,fetch,ARC_CHAIN_ID:5042,TREASURY_VAULT:config.TREASURY_VAULT});
+  fetch.mockResolvedValueOnce(Response.json({ok:true,link:{...link,status:'Active',confirmationReady:false}}));
+  await expect(check(5042,1n)).rejects.toThrow('Checkout verification');
+  fetch.mockResolvedValueOnce(Response.json({ok:true,link:{...link,status:'Active',confirmationReady:true}}))
+    .mockResolvedValueOnce(Response.json({status:'NO_CONTRACT_CODE'}));
+  await expect(check(5042,1n)).rejects.toThrow('Treasury verification');
+  expect(html).toContain('pending ? Promise.resolve() : checkPreviewPayment');
+});
+it.each(['link','invoice'])('routes a Capital Hub %s to its authenticated endpoint with exact units',async type=>{
+  const env=fixture(),source=readFileSync('index.html','utf8'),start=source.indexOf('window.CapitalHubCharge = {');
+  const window={};
+  const fetch=vi.fn(async(url,init)=>{
+    const path=type==='link'?'payment-links':'invoice';
+    expect(url).toBe('/api/'+path);
+    return call(env,type==='link'?create:invoice,path,JSON.parse(init.body),owner);
+  });
+  runInNewContext(source.slice(start,source.indexOf('\n};',start)+3),{window,crypto,fetch});
+  const options={type,amount:'9007199254.740993',recipient,chain:'Arc Mainnet'};
+  const first=window.CapitalHubCharge.create(options);
+  expect(await window.CapitalHubCharge.create(options)).toMatchObject({ok:false,error:'already_creating'});
+  const result=await first;
+  expect(result.ok).toBe(true);
+  expect(result.url).toBe('/pay/'+result.id);
+  expect(result.charge.status).toBe('Active');
+  expect(result.charge.amount).toBe(options.amount);
+  expect(result.charge.feeBps).toBe(200);
+  expect(result.charge.feeReceiver).toBe(config.TREASURY_VAULT);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('preserves all 600000 v2 iterations when the hosted WebCrypto limit differs from local workerd',async()=>{
+  const {hashPassword}=await import('../functions/lib/password-kdf.mjs');
+  const {pbkdf2Sync}=await import('node:crypto');
+  const input='local-ação-🚀',salt='f9a0738d0995ac44';
+  const expected=pbkdf2Sync(input,salt,600000,32,'sha256').toString('hex');
+  expect(await hashPassword(input,salt,600000)).toEqual(expected);
+  vi.spyOn(crypto.subtle,'deriveBits').mockRejectedValue(new DOMException('Iteration limit','NotSupportedError'));
+  expect(await hashPassword(input,salt,600000)).toEqual(expected);
+  await expect(hashPassword(input,salt,100000)).rejects.toMatchObject({name:'NotSupportedError'});
+});
+it('never treats unrelated cryptographic failures as a successful verification',async()=>{
+  const {hashPassword}=await import('../functions/lib/password-kdf.mjs');
+  vi.spyOn(crypto.subtle,'deriveBits').mockRejectedValue(new Error('runtime error'));
+  await expect(hashPassword('fixture','test',600000)).rejects.toThrow('runtime error');
+});
+
+it('uses private SQLite worker CPU for hosted v2 without changing password bytes',async()=>{
+  const {hashPassword}=await import('../functions/lib/password-kdf.mjs');
+  const {pbkdf2Sync}=await import('node:crypto');
+  const input='local-ação-🚀',salt='f9a0738d0995ac44';
+  const expected=pbkdf2Sync(input,salt,600000,32,'sha256').toString('hex');
+  vi.spyOn(crypto.subtle,'deriveBits').mockRejectedValue(new DOMException('Hosted limit','NotSupportedError'));
+  expect(await hashPassword(input,salt,600000,fixture())).toEqual(expected);
+});
+it('rejects missing, failed, wrongly scoped and malformed derivation responses on Preview',async()=>{
+  const {hashPassword}=await import('../functions/lib/password-kdf.mjs');
+  vi.spyOn(crypto.subtle,'deriveBits').mockRejectedValue(new DOMException('Hosted limit','NotSupportedError'));
+  const env={GATEWAY_ENV:'preview'};
+  const derive=()=>hashPassword('fixture','test',600000,env);
+  await expect(derive()).rejects.toThrow('unavailable');
+  for(const response of [new Response(null,{status:503}),Response.json({environment:'production',hash:'a'.repeat(64)}),Response.json({environment:'preview',hash:'abc'})]){
+    env.AUTH_CHALLENGE={newUniqueId:()=>1,get:()=>({fetch:async()=>response})};
+    await expect(derive()).rejects.toThrow(/derivation/);
+  }
+});

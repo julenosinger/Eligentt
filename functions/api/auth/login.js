@@ -1,3 +1,4 @@
+import { hashPassword } from '../../lib/password-kdf.mjs';
 import { getAuthCors } from './_cors.mjs';
 
 function mkJson(headers) {
@@ -11,15 +12,6 @@ function timingSafeEqualHex(a, b) {
   return diff === 0;
 }
 
-async function hashPassword(password, salt, iterations) {
-  const enc = new TextEncoder();
-  const material = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: enc.encode(salt), iterations: iterations || 100000, hash: 'SHA-256' },
-    material, 256
-  );
-  return Array.from(new Uint8Array(bits)).map(b => b.toString(16).padStart(2, '0')).join('');
-}
 
 const PBKDF2_V1 = 100000;
 const PBKDF2_V2 = 600000;
@@ -30,12 +22,12 @@ function versionedHash(hexHash, version) {
   return (version === 2 ? HASH_PREFIX_V2 : HASH_PREFIX_V1) + hexHash;
 }
 
-async function verifyAndRehash(password, storedHash, salt, KV, normalizedEmail, user) {
+async function verifyAndRehash(password, storedHash, salt, KV, normalizedEmail, user, env) {
   let ok = false;
   let rehash = false;
   if (storedHash.startsWith(HASH_PREFIX_V2)) {
     const expected = storedHash.substring(HASH_PREFIX_V2.length);
-    const computed = await hashPassword(password, salt, PBKDF2_V2);
+    const computed = await hashPassword(password, salt, PBKDF2_V2, env);
     ok = timingSafeEqualHex(computed, expected);
   } else if (storedHash.startsWith(HASH_PREFIX_V1)) {
     const expected = storedHash.substring(HASH_PREFIX_V1.length);
@@ -48,7 +40,7 @@ async function verifyAndRehash(password, storedHash, salt, KV, normalizedEmail, 
     rehash = ok;
   }
   if (ok && rehash) {
-    const newHash = await hashPassword(password, salt, PBKDF2_V2);
+    const newHash = await hashPassword(password, salt, PBKDF2_V2, env);
     user.passwordHash = versionedHash(newHash, 2);
     try { await KV.put(`user:${normalizedEmail}`, JSON.stringify(user)); } catch (_) {}
   }
@@ -73,7 +65,7 @@ async function getLoginAttempts(KV, email) {
     if (Date.now() - data.windowStart > LOGIN_WINDOW_MS) return { count: 0, windowStart: Date.now() };
     return data;
   } catch (_) {
-    return { count: 0, windowStart: Date.now() };
+    throw Error('Login throttle unavailable');
   }
 }
 
@@ -82,11 +74,11 @@ async function recordLoginFailure(KV, email) {
   data.count = (data.count || 0) + 1;
   try {
     await KV.put(`login_attempt:${email}`, JSON.stringify(data), { expirationTtl: Math.ceil(LOGIN_WINDOW_MS / 1000) });
-  } catch (_) {}
+  } catch (_) { throw Error('Login throttle unavailable'); }
 }
 
 async function clearLoginAttempts(KV, email) {
-  try { await KV.delete(`login_attempt:${email}`); } catch (_) {}
+  await KV.delete(`login_attempt:${email}`);
 }
 
 export async function onRequestOptions(context) {
@@ -134,7 +126,7 @@ export async function onRequestPost(context) {
     return json({ error: 'Invalid credentials' }, 401);
   }
 
-  const verified = await verifyAndRehash(password, user.passwordHash, user.passwordSalt, KV, normalizedEmail, user);
+  const verified = await verifyAndRehash(password, user.passwordHash, user.passwordSalt, KV, normalizedEmail, user, env);
   if (!verified) {
     await recordLoginFailure(KV, normalizedEmail);
     return json({ error: 'Invalid credentials' }, 401);

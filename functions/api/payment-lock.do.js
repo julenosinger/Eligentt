@@ -12,7 +12,7 @@
  *     → 200 { ok: true, claimed: "same", claimant: token }  — same token retry (idempotent)
  *
  *   { action: "commit", token: "<token>" }
- *     → 200 { ok: true }  — upgrades processing sentinel to permanent (7-day TTL)
+ *     → 200 { ok: true }  — upgrades processing sentinel to permanent
  *
  *   { action: "release", token: "<token>" }
  *     → 200 { ok: true }  — releases the processing sentinel on failure/rollback
@@ -26,10 +26,60 @@
 export class PaymentLock {
   constructor(state, _env) {
     this.state = state;
+    this.env = _env;
   }
 
+  // The Preview worker has its own SQLite namespace. Receipt verification
+  // happens outside the transaction. Only verified evidence may take a slot.
+  async decide(body) {
+    const reply = (data, status=200) => Response.json({environment:'preview',version:1,...data},{status});
+    if (body?.environment !== 'preview' || this.env.LOCK_ENV !== 'preview')
+      return reply({error:'Environment mismatch'},403);
+    const {action,token,identity,chainId,tx,fee,payer,expiresAt} = body;
+    const db = this.state.storage;
+    if (action === 'health') {
+      await db.get('schema');
+      return reply({ok:true,ready:true});
+    }
+    if (!/^[\w-]{1,256}$/.test(token || '') || !/^0x[a-f0-9]{64}$/.test(identity || ''))
+      return reply({error:'Invalid obligation'},400);
+    const key = 'obligation:'+token;
+    if (action === 'read') {
+      const prior = await db.get(key);
+      if (prior && prior.identity !== identity) return reply({conflict:true},409);
+      return reply({ok:true,record:prior || null});
+    }
+    const validHash = h => typeof h === 'string' && /^0x[a-f0-9]{64}$/.test(h);
+    if (action !== 'cancel' && (action !== 'settle' || !Number.isSafeInteger(chainId) || chainId < 1 ||
+        !validHash(tx) || (fee !== null && (!validHash(fee) || fee === tx)) ||
+        !/^0x[a-f0-9]{40}$/.test(payer || ''))) return reply({error:'Invalid receipt'},400);
+    const result = await db.transaction(async storage => {
+      const prior = await storage.get(key);
+      const cancelled = action === 'cancel';
+      if (prior) {
+        if (prior.identity !== identity || prior.cancelled !== cancelled ||
+            (!cancelled && (prior.tx !== tx || prior.fee !== fee || prior.chainId !== chainId ||
+             prior.payer !== payer))) return null;
+        return {record:prior,replay:true};
+      }
+      if (!cancelled && expiresAt != null && !(expiresAt > Date.now())) return null;
+      const hashes = cancelled ? [] : [tx,fee].filter(Boolean);
+      const keys = hashes.map(hash => 'receipt:'+chainId+':'+hash);
+      for (const k of keys) if (await storage.get(k)) return null;
+      const record = {identity,cancelled,at:Date.now()};
+      if (!cancelled) Object.assign(record,{tx,fee,payer,chainId});
+      for (const k of keys) await storage.put(k,token);
+      await storage.put(key,record);
+      return {record,replay:false};
+    });
+    return result ? reply({ok:true,...result}) : reply({conflict:true},409);
+  }
+
+
   async fetch(request) {
+    if (request.method !== 'POST') return new Response(null,{status:405});
     const body = await request.json();
+    if (this.env.LOCK_ENV || new URL(request.url).pathname === '/payment') return this.decide(body);
     const { action, token } = body;
 
     if (!action || !token) {
@@ -66,7 +116,7 @@ export class PaymentLock {
     }
 
     if (action === 'release') {
-      if (existing && existing.token === token) {
+      if (existing?.status === 'processing' && existing.token === token) {
         await this.state.storage.delete('claim');
         await this.state.storage.deleteAlarm();
       }

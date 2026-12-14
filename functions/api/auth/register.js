@@ -1,4 +1,4 @@
-import { ethers } from 'ethers';
+import { challenge } from '../../lib/auth-challenge.mjs';
 
 import { getAuthCors } from './_cors.mjs';
 
@@ -30,8 +30,7 @@ async function hashOTP(code, salt) {
 
 // SECURITY: OTP delivery via Resend transactional email. The raw code is handed
 // only to the email transport — never logged, stored in plaintext, or returned.
-// If RESEND_API_KEY is not configured this stays a no-op so registration never
-// breaks (the hashed code remains in KV).
+// Delivery failures do not activate a challenge. Only an accepted delivery can create a new verification record.
 async function deliverVerificationCode(env, email, code) {
   const apiKey = env && env.RESEND_API_KEY;
   if (!apiKey) return false;
@@ -49,12 +48,15 @@ async function deliverVerificationCode(env, email, code) {
     '</div>';
   try {
     const resp = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
+      method: 'POST', signal: AbortSignal.timeout(8000),
       headers: { 'Authorization': 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ from, to: [email], subject, text, html }),
     });
     // OBSERVABILITY: log only transport status — never the code, email, or key.
-    if (resp.ok) return true;
+    if (resp.ok) {
+      const accepted = await resp.json();
+      return typeof accepted?.id === 'string' && accepted.id.trim().length > 0;
+    }
     if (!resp.ok) {
       console.log(JSON.stringify({ event: 'email_send_failed', status: resp.status, ts: Date.now() }));
     }
@@ -72,7 +74,7 @@ export async function onRequestPost(context) {
   try {
     return await _handleRegister(context);
   } catch (err) {
-    console.error('[AUTH/register] unhandled error:', err && err.message);
+    console.error('[AUTH/register] registration unavailable');
     const headers = getAuthCors(context.request, context.env);
     return new Response(JSON.stringify({ error: 'Server error — please try again.' }), {
       status: 500, headers
@@ -113,14 +115,11 @@ async function _handleRegister(context) {
   const otpSalt = randomSaltHex();
   const otpHash = await hashOTP(code, otpSalt);
 
-  await KV.put(`verify:${normalizedEmail}`, JSON.stringify({
-    otpHash,
-    salt: otpSalt,
-    expiresAt: Date.now() + TTL_SECONDS * 1000,
-    attempts: 0,
-    version: 2,
-  }), { expirationTtl: TTL_SECONDS });
-
+  if (env.GATEWAY_ENV === 'preview') {
+    if (!env.AUTH_SECRET || !env.RESEND_API_KEY || !env.MAIL_FROM?.trim()) return json({error:'Mail unavailable'},503);
+    const status = await challenge(env,normalizedEmail,{action:'start',salt:otpSalt});
+    if (status !== 200) return json({error:status === 429 ? 'Wait 60 seconds before retrying.' : 'Verification unavailable'},status);
+  }
   await KV.put(rateLimitKey, '1', { expirationTtl: 60 });
 
   const existingUser = await KV.get(`user:${normalizedEmail}`);
@@ -130,6 +129,17 @@ async function _handleRegister(context) {
   if (!await deliverVerificationCode(env, normalizedEmail, code)) {
     return json({error:'Verification email unavailable. Please retry after 60 seconds.'},503);
   }
+
+  if (env.GATEWAY_ENV === 'preview' &&
+      await challenge(env,normalizedEmail,{action:'accepted',salt:otpSalt}) !== 200)
+    return json({error:'Verification unavailable'},503);
+  await KV.put(`verify:${normalizedEmail}`, JSON.stringify({
+    otpHash,
+    salt: otpSalt,
+    expiresAt: Date.now() + TTL_SECONDS * 1000,
+    attempts: 0,
+    version: 2,
+  }), { expirationTtl: TTL_SECONDS });
 
   return json({
     ok: true,
