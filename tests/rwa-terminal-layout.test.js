@@ -1,3 +1,4 @@
+import { chromium as installedChromium } from 'playwright';
 import { serveOffline } from '../scripts/offline-assets.mjs';
 /**
  * RWA header + Trade Terminal layout.
@@ -107,12 +108,12 @@ describe('fit CSS is isolated and structural (no offsets or negative margins)', 
 // ── real browser: actual positions and sizes ───────────────────────────────────
 const E2E = !!process.env.RWA_LAYOUT_E2E;
 describe.skipIf(!E2E)('real layout in Chromium (mocked network)', () => {
-  let browser, chromium;
+  let browser;
   const VIEWS = [[1920, 1080], [1440, 900], [1366, 768]];
   const tokens = { '1': [{ symbol: 'SPYx', name: 'S&P 500 ETF', address: '0x1111111111111111111111111111111111111111', decimals: 18, tags: ['rwa'], priceUSD: '548.2' }] };
   const route = { id: 'r1', toAmount: '182356000000000000', toAmountMin: '181420000000000000', toAmountUSD: '99.9', steps: [{ id: 's', tool: 'across', toolDetails: { name: 'Across' }, estimate: { toAmount: '182356000000000000', toAmountMin: '181420000000000000', executionDuration: 20, gasCosts: [{ amountUSD: '0.04' }], feeCosts: [{ amountUSD: '0.25' }] } }] };
   beforeAll(async () => {
-    ({ chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright'));
+    const chromium = process.env.PLAYWRIGHT_MODULE ? (await import(process.env.PLAYWRIGHT_MODULE)).chromium : installedChromium;
     browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, args: ['--no-sandbox', '--disable-gpu'] });
   });
   afterAll(async () => { if (browser) await browser.close(); });

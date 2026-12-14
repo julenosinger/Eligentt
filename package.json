@@ -15,7 +15,7 @@
     "check:dependencies": "npm ls --all --silent && npm ls --prefix functions --all --silent",
     "check:syntax": "node scripts/check-syntax.cjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --maxWorkers=5",
+    "test": "vitest run --maxWorkers=5 --exclude tests/rwa-terminal-layout.test.js && vitest run tests/rwa-terminal-layout.test.js",
     "test:browser": "node scripts/browser-smoke.mjs && node scripts/ui-verify/swap-routes-scroll.mjs",
     "verify": "npm run check:dependencies && npm run check:syntax && npm run typecheck && npm test && npm run check:artifacts && npm run test:browser && npm run check:artifacts",
     "pretest": "npm run build"
