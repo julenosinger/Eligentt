@@ -10,6 +10,10 @@
   function initialize() { if (_init) return; _init = true; }
 
   function getVaultBalance(token) {
+    if (token && typeof VaultAccounting !== 'undefined' && VaultAccounting.getAssetMetrics) {
+      const m=VaultAccounting.getAssetMetrics(String(token).toLowerCase());
+      return m.spendable ? m.availableAtomic : null;
+    }
     try {
       if (typeof VaultStore !== 'undefined' && VaultStore.get) return VaultStore.get();
     } catch (_e) {}

@@ -48,6 +48,7 @@
 <script src="/shared/jsonFix.js"></script>
 <script src="/shared/storageManager.js"></script>
 <script src="/shared/keyMigration.js"></script>
+<script src="/shared/treasuryIntegrity.js"></script>
 <script src="/shared/treasurySync.js"></script>
 <script src="/shared/contractRegistryFix.js"></script>
 <script src="/shared/schedulerFix.js"></script>
@@ -12038,15 +12039,15 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
 
       <!-- Vault ticker -->
       <div class="vault-ticker" id="vault-ticker">
-        <div class="vault-ticker-item"><span>USDC On-chain</span><strong id="tk-usdc">0.00</strong></div>
+        <div class="vault-ticker-item"><span>USDC On-chain</span><strong id="tk-usdc">—</strong></div>
         <div class="vault-ticker-item"><span>|</span></div>
-        <div class="vault-ticker-item"><span>EURC On-chain</span><strong id="tk-eurc">0.00</strong></div>
+        <div class="vault-ticker-item"><span>EURC On-chain</span><strong id="tk-eurc">—</strong></div>
         <div class="vault-ticker-item"><span>|</span></div>
-        <div class="vault-ticker-item"><span>cirBTC On-chain</span><strong id="tk-cirbtc">0.000000</strong></div>
+        <div class="vault-ticker-item"><span>cirBTC On-chain</span><strong id="tk-cirbtc">—</strong></div>
         <div class="vault-ticker-item"><span>|</span></div>
-        <div class="vault-ticker-item"><span>Available Liq</span><strong id="tk-avail">$0.00</strong></div>
+        <div class="vault-ticker-item"><span>Available Liq</span><strong id="tk-avail">—</strong></div>
         <div class="vault-ticker-item"><span>|</span></div>
-        <div class="vault-ticker-item"><span>Intents</span><strong id="tk-intents">0</strong></div>
+        <div class="vault-ticker-item"><span>Intents</span><strong id="tk-intents">—</strong></div>
         <div class="vault-ticker-item"><span>|</span></div>
         <div class="vault-ticker-item"><span>Settlement Rate</span><strong id="tk-settlement" style="color:var(--green)">100%</strong></div>
       </div>
@@ -12106,7 +12107,7 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                 <div class="vmc-icon" style="background:rgba(79,142,247,.12);color:#7b9ef7"><i class="ti ti-coin"></i></div>
                 <div class="vmc-body">
                   <div class="vmc-label">Total Treasury Value</div>
-                  <div class="vmc-value" id="ov-tvl">$0.00</div>
+                  <div class="vmc-value" id="ov-tvl">—</div>
                   <div class="vmc-sub" id="ov-tvl-sub">Raw on-chain balanceOf</div>
                 </div>
               </div>
@@ -12114,7 +12115,7 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                 <div class="vmc-icon" style="background:rgba(34,197,94,.12);color:var(--green)"><i class="ti ti-wallet"></i></div>
                 <div class="vmc-body">
                   <div class="vmc-label">Available Liquidity</div>
-                  <div class="vmc-value" id="ov-avail" style="color:var(--green)">$0.00</div>
+                  <div class="vmc-value" id="ov-avail" style="color:var(--green)">—</div>
                   <div class="vmc-sub" id="ov-avail-sub">On-chain minus locked & pending</div>
                 </div>
               </div>
@@ -12122,7 +12123,7 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                 <div class="vmc-icon" style="background:rgba(34,197,94,.12);color:var(--green)"><i class="ti ti-trending-up"></i></div>
                 <div class="vmc-body">
                   <div class="vmc-label">Fees Earned (All Time)</div>
-                  <div class="vmc-value" id="ov-fees">$0.00</div>
+                  <div class="vmc-value" id="ov-fees">—</div>
                   <div class="vmc-sub" id="ov-fees-sub">Standard + Turbo fees</div>
                 </div>
               </div>
@@ -12130,7 +12131,7 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                 <div class="vmc-icon" style="background:rgba(245,158,11,.12);color:var(--yellow)"><i class="ti ti-bolt"></i></div>
                 <div class="vmc-body">
                   <div class="vmc-label">Active Intents</div>
-                  <div class="vmc-value" id="ov-intents">0</div>
+                  <div class="vmc-value" id="ov-intents">—</div>
                   <div class="vmc-sub" id="ov-intents-sub">Pending · Settling</div>
                 </div>
               </div>
@@ -12139,7 +12140,7 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                 <div class="vmc-body">
                   <div class="vmc-label">Settlement Rate</div>
                   <div class="vmc-value" id="ov-settlement" style="color:var(--green)">100%</div>
-                  <div class="vmc-sub">All intents resolved</div>
+                  <div class="vmc-sub" id="ov-settlement-sub">—</div>
                 </div>
               </div>
             </div>
@@ -12152,14 +12153,14 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                   <div class="vac-icon"><div class="vac-tk-icon" style="width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:800;color:#fff;background:#2775ca">U</div></div>
                   <div><div class="vac-name">USDC</div><div class="vac-chain">USD Coin · Circle</div></div>
                   <div style="margin-left:auto;text-align:right">
-                    <div class="vac-total" id="vac-usdc-total">$0.00</div>
+                    <div class="vac-total" id="vac-usdc-total">—</div>
                     <div style="font-size:8.5px;color:var(--green)">On-chain Balance</div>
                   </div>
                 </div>
                 <div class="vac-bars">
-                  <div class="vac-bar-row"><span>Available</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-usdc-avail" style="width:0%;background:var(--green)"></div></div><span id="vac-usdc-avail">0.00</span></div>
-                  <div class="vac-bar-row"><span>Locked</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-usdc-locked" style="width:0%;background:var(--yellow)"></div></div><span id="vac-usdc-locked">0.00</span></div>
-                  <div class="vac-bar-row"><span>Pending</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-usdc-pend" style="width:0%;background:var(--blue)"></div></div><span id="vac-usdc-pend">0.00</span></div>
+                  <div class="vac-bar-row"><span>Available</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-usdc-avail" style="width:0%;background:var(--green)"></div></div><span id="vac-usdc-avail">—</span></div>
+                  <div class="vac-bar-row"><span>Locked</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-usdc-locked" style="width:0%;background:var(--yellow)"></div></div><span id="vac-usdc-locked">—</span></div>
+                  <div class="vac-bar-row"><span>Pending</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-usdc-pend" style="width:0%;background:var(--blue)"></div></div><span id="vac-usdc-pend">—</span></div>
                 </div>
               </div>
               <div class="vault-asset-card">
@@ -12172,9 +12173,9 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                   </div>
                 </div>
                 <div class="vac-bars">
-                  <div class="vac-bar-row"><span>Available</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-eurc-avail" style="width:0%;background:var(--green)"></div></div><span id="vac-eurc-avail">0.00</span></div>
-                  <div class="vac-bar-row"><span>Locked</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-eurc-locked" style="width:0%;background:var(--yellow)"></div></div><span id="vac-eurc-locked">0.00</span></div>
-                  <div class="vac-bar-row"><span>Pending</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-eurc-pend" style="width:0%;background:var(--blue)"></div></div><span id="vac-eurc-pend">0.00</span></div>
+                  <div class="vac-bar-row"><span>Available</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-eurc-avail" style="width:0%;background:var(--green)"></div></div><span id="vac-eurc-avail">—</span></div>
+                  <div class="vac-bar-row"><span>Locked</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-eurc-locked" style="width:0%;background:var(--yellow)"></div></div><span id="vac-eurc-locked">—</span></div>
+                  <div class="vac-bar-row"><span>Pending</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-eurc-pend" style="width:0%;background:var(--blue)"></div></div><span id="vac-eurc-pend">—</span></div>
                 </div>
               </div>
               <div class="vault-asset-card">
@@ -12182,14 +12183,14 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                   <div class="vac-icon"><div class="vac-tk-icon" style="width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:800;color:#fff;background:#f7931a">₿</div></div>
                   <div><div class="vac-name">cirBTC</div><div class="vac-chain">Circle Bitcoin · CCTP</div></div>
                   <div style="margin-left:auto;text-align:right">
-                    <div class="vac-total" id="vac-cirbtc-total">0.000000 BTC</div>
+                    <div class="vac-total" id="vac-cirbtc-total">—</div>
                     <div style="font-size:8.5px;color:var(--green)">On-chain Balance</div>
                   </div>
                 </div>
                 <div class="vac-bars">
-                  <div class="vac-bar-row"><span>Available</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-btc-avail" style="width:0%;background:var(--green)"></div></div><span id="vac-cirbtc-avail">0.000000</span></div>
-                  <div class="vac-bar-row"><span>Locked</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-btc-locked" style="width:0%;background:var(--yellow)"></div></div><span id="vac-cirbtc-locked">0.000000</span></div>
-                  <div class="vac-bar-row"><span>Pending</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-btc-pend" style="width:0%;background:var(--blue)"></div></div><span id="vac-cirbtc-pend">0.000000</span></div>
+                  <div class="vac-bar-row"><span>Available</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-btc-avail" style="width:0%;background:var(--green)"></div></div><span id="vac-cirbtc-avail">—</span></div>
+                  <div class="vac-bar-row"><span>Locked</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-btc-locked" style="width:0%;background:var(--yellow)"></div></div><span id="vac-cirbtc-locked">—</span></div>
+                  <div class="vac-bar-row"><span>Pending</span><div class="vac-bar"><div class="vac-bar-fill" id="vbar-btc-pend" style="width:0%;background:var(--blue)"></div></div><span id="vac-cirbtc-pend">—</span></div>
                 </div>
               </div>
             </div>
@@ -12329,14 +12330,14 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                     <div style="font-size:8.5px;color:var(--muted2)">USD Coin</div>
                   </div>
                   <div style="margin-left:auto">
-                    <div class="liq-util-badge" id="liq-usdc-util">0% utilized</div>
+                    <div class="liq-util-badge" id="liq-usdc-util">—</div>
                   </div>
                 </div>
                 <div class="liq-metric-row">
-                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-avail">0.00</div><div class="lm-lbl">Available</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-locked" style="color:var(--yellow)">0.00</div><div class="lm-lbl">Locked</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-pend" style="color:var(--blue)">0.00</div><div class="lm-lbl">Pending</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-total" style="color:var(--text)">0.00</div><div class="lm-lbl">Total</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-avail">—</div><div class="lm-lbl">Available</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-locked" style="color:var(--yellow)">—</div><div class="lm-lbl">Locked</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-pend" style="color:var(--blue)">—</div><div class="lm-lbl">Pending</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-usdc-total" style="color:var(--text)">—</div><div class="lm-lbl">Total</div></div>
                 </div>
                 <div class="liq-bar-wrap">
                   <div class="liq-stacked-bar">
@@ -12361,14 +12362,14 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                     <div style="font-size:8.5px;color:var(--muted2)">Euro Coin</div>
                   </div>
                   <div style="margin-left:auto">
-                    <div class="liq-util-badge" id="liq-eurc-util">0% utilized</div>
+                    <div class="liq-util-badge" id="liq-eurc-util">—</div>
                   </div>
                 </div>
                 <div class="liq-metric-row">
-                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-avail">0.00</div><div class="lm-lbl">Available</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-locked" style="color:var(--yellow)">0.00</div><div class="lm-lbl">Locked</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-pend" style="color:var(--blue)">0.00</div><div class="lm-lbl">Pending</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-total" style="color:var(--text)">0.00</div><div class="lm-lbl">Total</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-avail">—</div><div class="lm-lbl">Available</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-locked" style="color:var(--yellow)">—</div><div class="lm-lbl">Locked</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-pend" style="color:var(--blue)">—</div><div class="lm-lbl">Pending</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-eurc-total" style="color:var(--text)">—</div><div class="lm-lbl">Total</div></div>
                 </div>
                 <div class="liq-bar-wrap">
                   <div class="liq-stacked-bar">
@@ -12393,14 +12394,14 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                     <div style="font-size:8.5px;color:var(--muted2)">Circle Bitcoin</div>
                   </div>
                   <div style="margin-left:auto">
-                    <div class="liq-util-badge" id="liq-btc-util">0% utilized</div>
+                    <div class="liq-util-badge" id="liq-btc-util">—</div>
                   </div>
                 </div>
                 <div class="liq-metric-row">
-                  <div class="liq-metric"><div class="lm-val" id="liq-btc-avail">0.000000</div><div class="lm-lbl">Available</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-btc-locked" style="color:var(--yellow)">0.000000</div><div class="lm-lbl">Locked</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-btc-pend" style="color:var(--blue)">0.000000</div><div class="lm-lbl">Pending</div></div>
-                  <div class="liq-metric"><div class="lm-val" id="liq-btc-total" style="color:var(--text)">0.000000</div><div class="lm-lbl">Total</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-btc-avail">—</div><div class="lm-lbl">Available</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-btc-locked" style="color:var(--yellow)">—</div><div class="lm-lbl">Locked</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-btc-pend" style="color:var(--blue)">—</div><div class="lm-lbl">Pending</div></div>
+                  <div class="liq-metric"><div class="lm-val" id="liq-btc-total" style="color:var(--text)">—</div><div class="lm-lbl">Total</div></div>
                 </div>
                 <div class="liq-bar-wrap">
                   <div class="liq-stacked-bar">
@@ -12555,31 +12556,31 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
             <div class="vault-grid" style="grid-template-columns:repeat(4,1fr)">
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(79,142,247,.12);color:#7b9ef7"><i class="ti ti-coin"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Total Treasury</div><div class="vmc-value" id="an-tvl">$0.00</div><div class="vmc-sub">All assets combined</div></div>
+                <div class="vmc-body"><div class="vmc-label">Total Treasury</div><div class="vmc-value" id="an-tvl">—</div><div class="vmc-sub" id="an-tvl-sub">—</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(34,197,94,.12);color:var(--green)"><i class="ti ti-cash"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Total Fees</div><div class="vmc-value" id="an-fees">$0.00</div><div class="vmc-sub">Standard + Turbo</div></div>
+                <div class="vmc-body"><div class="vmc-label">Total Fees</div><div class="vmc-value" id="an-fees">—</div><div class="vmc-sub">Standard + Turbo + Settlement</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(245,158,11,.12);color:var(--yellow)"><i class="ti ti-bolt"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Turbo Volume</div><div class="vmc-value" id="an-turbo-vol">$0.00</div><div class="vmc-sub" id="an-turbo-count">0 bridges</div></div>
+                <div class="vmc-body"><div class="vmc-label">Turbo Volume</div><div class="vmc-value" id="an-turbo-vol">—</div><div class="vmc-sub" id="an-turbo-count">0 bridges</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(139,92,246,.12);color:var(--purple)"><i class="ti ti-topology-star-3"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Standard Volume</div><div class="vmc-value" id="an-std-vol">$0.00</div><div class="vmc-sub" id="an-std-count">0 bridges</div></div>
+                <div class="vmc-body"><div class="vmc-label">Standard Volume</div><div class="vmc-value" id="an-std-vol">—</div><div class="vmc-sub" id="an-std-count">0 bridges</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(239,68,68,.12);color:var(--red)"><i class="ti ti-clock"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Pending Settlements</div><div class="vmc-value" id="an-pending">0</div><div class="vmc-sub">Awaiting CCTP</div></div>
+                <div class="vmc-body"><div class="vmc-label">Pending Settlements</div><div class="vmc-value" id="an-pending">—</div><div class="vmc-sub">Awaiting CCTP</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(34,197,94,.12);color:var(--green)"><i class="ti ti-circle-check"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Completed</div><div class="vmc-value" id="an-completed">0</div><div class="vmc-sub">Fully settled</div></div>
+                <div class="vmc-body"><div class="vmc-label">Completed</div><div class="vmc-value" id="an-completed">—</div><div class="vmc-sub">Fully settled</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(79,142,247,.12);color:#7b9ef7"><i class="ti ti-percentage"></i></div>
-                <div class="vmc-body"><div class="vmc-label">Liq Utilization</div><div class="vmc-value" id="an-util">0%</div><div class="vmc-sub">Of total capacity</div></div>
+                <div class="vmc-body"><div class="vmc-label">Liq Utilization</div><div class="vmc-value" id="an-util">—</div><div class="vmc-sub">USDC capacity</div></div>
               </div>
               <div class="vault-metric-card">
                 <div class="vmc-icon" style="background:rgba(139,92,246,.12);color:var(--purple)"><i class="ti ti-clock-hour-4"></i></div>
@@ -12595,18 +12596,18 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                 <div style="display:flex;flex-direction:column;gap:8px">
                   <div style="display:flex;justify-content:space-between;align-items:center;font-size:9.5px">
                     <span style="display:flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:2px;background:var(--green);display:inline-block"></span>Standard Bridge Fees</span>
-                    <span id="rev-std" style="font-weight:700;color:var(--text)">$0.00</span>
+                    <span id="rev-std" style="font-weight:700;color:var(--text)">—</span>
                   </div>
                   <div style="display:flex;justify-content:space-between;align-items:center;font-size:9.5px">
                     <span style="display:flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:2px;background:var(--yellow);display:inline-block"></span>Turbo Liquidity Fees</span>
-                    <span id="rev-turbo" style="font-weight:700;color:var(--text)">$0.00</span>
+                    <span id="rev-turbo" style="font-weight:700;color:var(--text)">—</span>
                   </div>
                   <div style="display:flex;justify-content:space-between;align-items:center;font-size:9.5px">
                     <span style="display:flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:2px;background:var(--blue);display:inline-block"></span>Settlement Rebates</span>
-                    <span id="rev-settle" style="font-weight:700;color:var(--text)">$0.00</span>
+                    <span id="rev-settle" style="font-weight:700;color:var(--text)">—</span>
                   </div>
                   <div style="border-top:1px solid var(--trs-hr,rgba(255,255,255,.06));padding-top:8px;display:flex;justify-content:space-between;font-size:10px;font-weight:700">
-                    <span>Total Revenue</span><span id="rev-total" style="color:var(--green)">$0.00</span>
+                    <span>Total Revenue</span><span id="rev-total" style="color:var(--green)">—</span>
                   </div>
                 </div>
               </div>
@@ -12614,7 +12615,7 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
                 <div style="font-size:10px;font-weight:700;margin-bottom:10px;color:var(--text)">Bridge Volume Split</div>
                 <div style="display:flex;gap:8px;margin-bottom:10px">
                   <div style="flex:1;padding:10px;background:rgba(245,158,11,.06);border:1px solid rgba(245,158,11,.15);border-radius:8px;text-align:center">
-                    <div style="font-size:16px;font-weight:800;color:var(--yellow)" id="an-turbo-pct">0%</div>
+                    <div style="font-size:16px;font-weight:800;color:var(--yellow)" id="an-turbo-pct">—</div>
                     <div style="font-size:8.5px;color:var(--muted2)">Turbo</div>
                   </div>
                   <div style="flex:1;padding:10px;background:rgba(79,142,247,.06);border:1px solid rgba(79,142,247,.15);border-radius:8px;text-align:center">
@@ -13002,35 +13003,35 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
           <!-- ── FEE REVENUE ──────────────────────────────────────── -->
           <div class="trs-section" id="trs-fee-revenue">
             <div class="trs-section-title" style="margin-bottom:16px"><i class="ti ti-receipt-2"></i> Elligentt Fee Revenue</div>
-            <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:20px">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,104px),1fr));overflow-wrap:anywhere;gap:10px;margin-bottom:20px">
               <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px 12px;text-align:center">
                 <div style="font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px">Payment Links</div>
-                <div style="font-size:16px;font-weight:700;color:var(--blue)" id="fr-paylinks">0.00</div>
-                <div style="font-size:8px;color:var(--muted2)">USDC</div>
+                <div style="font-size:16px;font-weight:700;color:var(--blue)" id="fr-paylinks">—</div>
+                <div style="font-size:8px;color:var(--muted2)">USD est.</div>
               </div>
               <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px 12px;text-align:center">
                 <div style="font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px">Invoices</div>
-                <div style="font-size:16px;font-weight:700;color:var(--purple)" id="fr-invoices">0.00</div>
-                <div style="font-size:8px;color:var(--muted2)">USDC</div>
+                <div style="font-size:16px;font-weight:700;color:var(--purple)" id="fr-invoices">—</div>
+                <div style="font-size:8px;color:var(--muted2)">USD est.</div>
               </div>
               <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px 12px;text-align:center">
                 <div style="font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px">Send Assets</div>
-                <div style="font-size:16px;font-weight:700;color:var(--teal)" id="fr-send">0.00</div>
-                <div style="font-size:8px;color:var(--muted2)">USDC</div>
+                <div style="font-size:16px;font-weight:700;color:var(--teal)" id="fr-send">—</div>
+                <div style="font-size:8px;color:var(--muted2)">USD est.</div>
               </div>
               <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px 12px;text-align:center">
                 <div style="font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px">MultiSend</div>
-                <div style="font-size:16px;font-weight:700;color:var(--green)" id="fr-multisend">0.00</div>
-                <div style="font-size:8px;color:var(--muted2)">USDC</div>
+                <div style="font-size:16px;font-weight:700;color:var(--green)" id="fr-multisend">—</div>
+                <div style="font-size:8px;color:var(--muted2)">USD est.</div>
               </div>
               <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px 12px;text-align:center">
                 <div style="font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px">Total Revenue</div>
-                <div style="font-size:16px;font-weight:700;color:#fff" id="fr-total">0.00</div>
-                <div style="font-size:8px;color:var(--muted2)">USDC</div>
+                <div style="font-size:16px;font-weight:700;color:var(--text)" id="fr-total">—</div>
+                <div style="font-size:8px;color:var(--muted2)">USD est.</div>
               </div>
             </div>
             <div style="font-size:10px;font-weight:700;color:var(--text);margin-bottom:8px">Fee History</div>
-            <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;overflow:hidden">
+            <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;overflow-x:auto">
               <table style="width:100%;border-collapse:collapse;font-size:9px">
                 <thead>
                   <tr style="background:rgba(79,142,247,.06)">
@@ -16270,23 +16271,23 @@ const ElligenteMemo = (() => {
             client: (m.client || 'default'),
             srcChain: null,
             dstChain: 'Arc_Mainnet',
-            status: 'Settled',
+            status: 'Awaiting Reimbursement',
             txHash: null,
             sourceDomain: null,
             createdAt: m.timestamp ?? Date.now(),
             updatedAt: Date.now(),
-            settledAt: m.timestamp ?? Date.now(),
+            settledAt: null,
             cctpMsgHash: null,
             attestation: null,
-            arcTxHash: m.txHash,
+            arcTxHash: null,
             arcFulfillmentTimestamp: m.timestamp ?? Date.now(),
             settlementTxHash: m.txHash,
             mintTxHash: m.txHash,
             mintBlockNumber: m.blockNumber,
             memo: m.memo,
             memoOnChain: true,
-            _treasuryReimbursed: true,
-            _reimbursementProof: { onChainVerified: true, recoveredFromMemo: true },
+            _treasuryReimbursed: false,
+            _reimbursementProof: { onChainVerified: false, recoveredFromMemo: true },
             failReason: null,
             liquidityFee: 0,
             settleFee: 0,
@@ -19919,6 +19920,7 @@ function setupProviderEvents(raw) {
   try { if(raw.removeAllListeners) raw.removeAllListeners(); } catch(e){ _warn('catch', e?.message||e); }
   try {
     raw.on('accountsChanged', async accs => {
+      window.dispatchEvent(new Event('vault:sessionChanged'));
       if(!accs || accs.length === 0) { disconnectWallet(); return; }
       await refreshProviderState();
       // Invalidate BalanceService cache for the PREVIOUS wallet before updating
@@ -19954,6 +19956,7 @@ function setupProviderEvents(raw) {
       // Notify SA_X402 that the network changed — any x402 prepare bound to
       // the previous chain is now stale and must be invalidated.
       try { document.dispatchEvent(new CustomEvent('SA_X402_CHAIN_CHANGED', { detail: { chainId: newChainId } })); } catch(_) {}
+      window.dispatchEvent(new Event('vault:sessionChanged'));
       // Reset pending guard so the chain-change refresh is never skipped
       _refreshBalancePending = false;
       await refreshProviderState();
@@ -31038,7 +31041,7 @@ async function executeBridge(){
     // same results/behaviour, just concurrent instead of sequential (faster popup).
     const [srcSigner, currentAllowance] = await Promise.all([
       srcProvider.getSigner(),
-      usdcRead.allowance(walletAddress, fromConfig.tokenMessenger).catch(() => 0n),
+      usdcRead.allowance(walletAddress, fromConfig.tokenMessenger),
     ]);
     const usdcWrite     = new ethers.Contract(fromConfig.usdc, usdcAbi, srcSigner);
 
@@ -38699,7 +38702,7 @@ async function xcExecuteSend() {
     // same results/behaviour, just concurrent instead of sequential (faster popup).
     const [srcSigner, currentAllowance] = await Promise.all([
       srcProvider.getSigner(),
-      usdcRead.allowance(walletAddress, fromConfig.tokenMessenger).catch(() => 0n),
+      usdcRead.allowance(walletAddress, fromConfig.tokenMessenger),
     ]);
     const usdcWrite = new ethers.Contract(fromConfig.usdc, usdcAbi, srcSigner);
 
@@ -39034,9 +39037,12 @@ async function xcExecuteTurbo(from, to, amt, recipient) {
     };
 
     xcSetStep(0, 'active', null, null);
-    const result = await TurboExecutor.execute(from.id, 'Arc_Mainnet', 'usdc', amt, walletAddress, onStep);
-
-    // Mark remaining steps as success
+    const result=await TurboExecutor.execute(from.id,'Arc_Mainnet','usdc',document.getElementById('xc-amount').value.trim(),recipient,onStep);
+    if(!result.fulfilled){
+      document.getElementById('xc-step-status').textContent='Burn confirmed · Awaiting operator';
+      toast('Payment pending · '+result.intentId,'info');
+      return;
+    }
     for (let i = 0; i < 5; i++) xcSetStep(i, 'success', result?.arcTxHash || result?.txHash, null);
 
     document.getElementById("xc-step-status").textContent = "Complete";
@@ -45467,12 +45473,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
 // ── Constants ─────────────────────────────────────────────────────────
 const VAULT_VERSION    = 'vault_v2_real';
-const VAULT_STORE_KEY  = 'elligente_vault_v2';
+const VAULT_V2_KEY = 'elligente_vault_v2';
 const CCTP_ATTEST_URL  = 'https://iris-api.circle.com/attestations/';
 const TURBO_FEE_BPS    = 100;         // 1.00% turbo liquidity fee
 const SETTLE_FEE_BPS   = 5;           // 0.05% settlement rebate to vault
-const BTC_USD_PRICE    = 67000;       // approximate; refresh via CoinGecko in prod
-const EURC_USD_RATE    = 1.08;
+
 
 // cirBTC — verified Circle Bitcoin on Arc Mainnet (real contract, 8 decimals)
 const CIRBTC_ADDRESS   = '0x171A4217b86A807A64eB94757Db6849fb4bDbAA0';
@@ -45666,49 +45671,19 @@ function getTreasuryVaultContract() {
 }
 
 // ============ On-chain Treasury Reads (replace all mocks) ============
+const TreasuryConfig = Object.freeze({environment:'mainnet',chainId:5042,vault:TREASURY_VAULT_ADDRESS,tokens:TREASURY_ASSETS});
+const VAULT_STORE_KEY = 'elligentt_v3:'+TreasuryIntegrity.scope(TreasuryConfig);
 async function readTreasuryPoolData(asset) {
-  const contract = getTreasuryVaultContract();
-  if (!contract) {
-    return VaultAccounting.getAssetMetrics(asset);
-  }
-
-  // Resolve symbol string ('usdc'/'eurc'/'cirbtc') to on-chain token address
-  const assetAddress = TREASURY_ASSETS[asset];
-  if (!assetAddress) {
-    return VaultAccounting.getAssetMetrics(asset);
-  }
-
-  try {
-    const [total, available, locked, pendingSettlement, feesEarned] = await contract.getAssetData(assetAddress);
-    const data = {
-      total: Number(total) / (asset === 'cirbtc' ? 1e8 : 1e6),
-      available: Number(available) / (asset === 'cirbtc' ? 1e8 : 1e6),
-      locked: Number(locked) / (asset === 'cirbtc' ? 1e8 : 1e6),
-      pendingSettlement: Number(pendingSettlement) / (asset === 'cirbtc' ? 1e8 : 1e6),
-      pendingRepayment: 0,
-      feesEarned: Number(feesEarned) / (asset === 'cirbtc' ? 1e8 : 1e6),
-      hasChainData: true
-    };
-    // NOTE: chainBalances is the single source of truth for "total" — fed ONLY by
-    // fetchVaultBalances() → balanceOf(TREASURY_VAULT_ADDRESS).
-    // readTreasuryPoolData() provides contract-level breakdown (locked, available, fees)
-    // but must NOT overwrite chainBalances since getAssetData().total may differ from raw balanceOf.
-    return data;
-  } catch (e) {
-    _warn('[TreasuryVault] read error, falling back to local:', e.message);
-    return VaultAccounting.getAssetMetrics(asset);
-  }
+  return VaultAccounting.getAssetMetrics(asset);
 }
-
 async function getVaultOnChainBalance(asset) {
-  const contract = getTreasuryVaultContract();
-  if (!contract) return null;
-  try {
-    const bal = await contract.getVaultBalance(asset);
-    return Number(bal) / (asset === 'cirbtc' ? 1e8 : 1e6);
-  } catch (e) {
-    return null;
-  }
+  const row=await VaultChain.engine.refresh(asset);
+  return row.status==='FRESH'?TreasuryIntegrity.format(row.atomic,row.decimals):null;
+}
+async function verifyTreasurySigner(expected){
+  if (!signer || !expected || walletAddress?.toLowerCase()!==expected.toLowerCase() ||
+      (await signer.getAddress()).toLowerCase()!==expected.toLowerCase()) throw Error('Treasury account changed');
+  await verifyCurrentChain(5042,'Treasury');
 }
 
 // ============ Deposit / Withdraw Actions (new UI for Treasury Vault) ============
@@ -45780,11 +45755,13 @@ async function trsConfirmAmount() {
   document.getElementById('trs-amount-modal').style.display = 'none';
   _trsPendingAction = null;
   if (!amountStr) return;
-  const amount = parseFloat(amountStr);
-  if (isNaN(amount) || amount <= 0) { showToast('Invalid amount', 'error'); return; }
+  const amount = amountStr.trim();
   const asset = action.asset;
-  const decimals = asset === 'cirbtc' ? 8 : 6;
-  const rawAmount = ethers.parseUnits(amount.toFixed(decimals), decimals);
+  let rawAmount;
+  try {
+    rawAmount = TreasuryIntegrity.parse(amount,TreasuryIntegrity.decimals[asset]);
+    if (!rawAmount) throw Error('Zero');
+  } catch(e) { showToast('Invalid amount or precision', 'error'); return; }
 
   if (action.type === 'deposit') {
     await _executeTreasuryDeposit(asset, rawAmount, amount);
@@ -45800,8 +45777,11 @@ async function _executeTreasuryDeposit(asset, rawAmount, amount) {
                       '0x171A4217b86A807A64eB94757Db6849fb4bDbAA0';
     const token = new ethers.Contract(tokenAddr, ['function approve(address,uint256)'], signer);
     showToast(`Approving ${amount} ${asset.toUpperCase()}...`, 'info');
+    const depositor=walletAddress;
+    await verifyTreasurySigner(depositor);
     const approveTx = await token.approve(TREASURY_VAULT_ADDRESS, rawAmount);
-    await approveTx.wait();
+    if((await approveTx.wait())?.status!==1)throw Error('Approval not confirmed');
+    await verifyTreasurySigner(depositor);
 
     const contract = getTreasuryVaultContract();
     let tx;
@@ -45809,7 +45789,9 @@ async function _executeTreasuryDeposit(asset, rawAmount, amount) {
     else if (asset === 'eurc') tx = await contract.depositEURC(rawAmount);
     else tx = await contract.depositCirBTC(rawAmount);
     showToast('Depositing to Treasury Vault...', 'info');
-    await tx.wait();
+    const receipt=await tx.wait();
+    TreasuryIntegrity.transfer(ethers,receipt,{token:tokenAddr,from:depositor,to:TREASURY_VAULT_ADDRESS,amount:rawAmount});
+    VaultChain.engine.invalidateAsset(asset);
     showToast(`Deposited ${amount} ${asset.toUpperCase()} to Treasury`, 'success');
     vaultRefreshAll();
   } catch (e) {
@@ -45819,13 +45801,18 @@ async function _executeTreasuryDeposit(asset, rawAmount, amount) {
 
 async function _executeTreasuryWithdraw(asset, rawAmount, amount) {
   try {
+    const owner=walletAddress;
+    await VaultChain.engine.requireFresh(asset,rawAmount);
+    await verifyTreasurySigner(owner);
     const contract = getTreasuryVaultContract();
     let tx;
     if (asset === 'usdc') tx = await contract.withdrawUSDC(rawAmount);
     else if (asset === 'eurc') tx = await contract.withdrawEURC(rawAmount);
     else tx = await contract.withdrawCirBTC(rawAmount);
     showToast('Withdrawing from Treasury Vault...', 'info');
-    await tx.wait();
+    const receipt=await tx.wait();
+    TreasuryIntegrity.transfer(ethers,receipt,{token:TREASURY_ASSETS[asset],from:TREASURY_VAULT_ADDRESS,to:owner,amount:rawAmount});
+    VaultChain.engine.invalidateAsset(asset);
     showToast(`Withdrew ${amount} ${asset.toUpperCase()}`, 'success');
     vaultRefreshAll();
   } catch (e) {
@@ -45918,29 +45905,40 @@ const VaultStore = (() => {
     createdAt: Date.now()
   });
 
+  let revision=null;
   function load() {
     try {
-      const raw = localStorage.getItem(VAULT_STORE_KEY);
-      if (raw) {
-        const p = JSON.parse(raw);
-        _s = Object.assign(_empty(), p);
-        _s.fees         = Object.assign(_empty().fees,         p.fees         || {});
-        _s.bridgeVolume = Object.assign(_empty().bridgeVolume, p.bridgeVolume || {});
-        _s.rebalConfig  = Object.assign(_empty().rebalConfig,  p.rebalConfig  || {});
-        _s.lockedAmounts            = Object.assign(_empty().lockedAmounts,            p.lockedAmounts            || {});
-        _s.pendingSettlementAmounts = Object.assign(_empty().pendingSettlementAmounts, p.pendingSettlementAmounts || p.pendingAmounts || {});
-        _s.pendingRepaymentAmounts  = Object.assign(_empty().pendingRepaymentAmounts,  p.pendingRepaymentAmounts  || {});
-        _s.turboFeeCollected        = Object.assign(_empty().turboFeeCollected,        p.turboFeeCollected        || {});
-        _s.chainBalances  = p.chainBalances || {};
-      } else {
-        _s = _empty();
+      const db=TreasuryIntegrity.storage(localStorage,TreasuryConfig,VAULT_V2_KEY);
+      const p=db.load();
+      revision=localStorage.getItem(db.key);
+      _s=Object.assign(_empty(),p);
+      for(const name of ['fees','bridgeVolume','rebalConfig','lockedAmounts','pendingSettlementAmounts','pendingRepaymentAmounts','turboFeeCollected']){
+        _s[name]=Object.assign(_empty()[name],p[name]||{});
       }
-    } catch(e) { _s = _empty(); }
+      if(!p.pendingSettlementAmounts && p.pendingAmounts)_s.pendingSettlementAmounts={...p.pendingAmounts};
+      // Durable observations are history. No session inherits a fresh permit.
+      for(const r of Object.values(_s.snapshots))r.status=r.atomic!=null?'STALE':'UNKNOWN';
+      _s.lastChainFetch=0;
+      _s.chainBalances={};
+    } catch(error) {
+      _s=TreasuryIntegrity.migrate(_empty(),TreasuryConfig);
+      _s.storageError='Vault history requires reconciliation: '+error.message;
+      console.warn(_s.storageError);
+    }
     return _s;
   }
-
-  function save() {
-    try { localStorage.setItem(VAULT_STORE_KEY, JSON.stringify(_s)); } catch(e) { _warn('catch', e?.message||e); }
+  function save(){
+    if(_s.storageError)return;
+    try{
+      if(localStorage.getItem(VAULT_STORE_KEY)!==revision)throw Error('Vault changed in another session');
+      const next=JSON.stringify(_s);
+      localStorage.setItem(VAULT_STORE_KEY,next);
+      revision=next;
+    }catch(error){
+      _s.storageError=error.message;
+      console.warn('Treasury persistence failed',error.message);
+      throw error;
+    }
   }
 
   function get()   { if (!_s) load(); return _s; }
@@ -45957,63 +45955,16 @@ const VaultStore = (() => {
     (get().intents || []).forEach(i => _usedIntentIds.add(i.id));
   }
 
-  // Accounting helpers — Treasury Pool lifecycle (Liquidity → Lock → PendingSettlement → PendingRepayment → Settled)
-  function lockFunds(asset, amount) {
-    // Move from Available → Locked in Treasury Pool
-    mutate(s => {
-      s.lockedAmounts[asset] = (s.lockedAmounts[asset] || 0) + amount;
-    });
+  function recordFee(event){
+    const s=get();
+    if(TreasuryIntegrity.addEvent(s,TreasuryConfig,event))save();
   }
-  function unlockFunds(asset, amount, toPendingSettlement) {
-    // Release from Locked. If toPendingSettlement=true → move to Pending Settlement (CCTP in flight)
-    mutate(s => {
-      s.lockedAmounts[asset] = Math.max(0, (s.lockedAmounts[asset] || 0) - amount);
-      if (toPendingSettlement) {
-        s.pendingSettlementAmounts[asset] = (s.pendingSettlementAmounts[asset] || 0) + amount;
-      }
-    });
-  }
-  function moveToPendingRepayment(asset, amount) {
-    // For inbound routes: when funds are effectively committed awaiting source repayment
-    mutate(s => {
-      s.pendingRepaymentAmounts[asset] = (s.pendingRepaymentAmounts[asset] || 0) + amount;
-    });
-  }
-  function settleFunds(asset, amount) {
-    // Remove from Pending Settlement (CCTP credited Treasury)
-    mutate(s => {
-      s.pendingSettlementAmounts[asset] = Math.max(0, (s.pendingSettlementAmounts[asset] || 0) - amount);
-    });
-  }
-  function clearPendingRepayment(asset, amount) {
-    mutate(s => {
-      s.pendingRepaymentAmounts[asset] = Math.max(0, (s.pendingRepaymentAmounts[asset] || 0) - amount);
-    });
-  }
-  function addFee(type, amount) {
-    mutate(s => { s.fees[type] = (s.fees[type] || 0) + amount; });
-  }
-  function addTurboFee(asset, amount) {
-    mutate(s => {
-      s.turboFeeCollected[asset] = (s.turboFeeCollected[asset] || 0) + amount;
-      s.fees.turbo = (s.fees.turbo || 0) + amount;
-    });
-  }
-  function addVolume(mode, amount) {
-    mutate(s => {
-      if (mode === 'turbo') {
-        s.bridgeVolume.turbo      = (s.bridgeVolume.turbo || 0) + amount;
-        s.bridgeVolume.turboCount = (s.bridgeVolume.turboCount || 0) + 1;
-      } else {
-        s.bridgeVolume.standard  = (s.bridgeVolume.standard || 0) + amount;
-        s.bridgeVolume.stdCount  = (s.bridgeVolume.stdCount  || 0) + 1;
-      }
-    });
-  }
-  function updateChainBalance(asset, raw) {
-    mutate(s => {
-      s.chainBalances[asset] = raw;
-      s.lastChainFetch = Date.now();
+  function addVolume(mode,amount,asset,id){
+    mutate(s=>{
+      s.volumeByIntent ||= {};
+      if(s.volumeByIntent[id])return;
+      s.volumeByIntent[id]={mode,asset,atomic:String(TreasuryIntegrity.parse(amount,TreasuryIntegrity.decimals[asset]))};
+      s.bridgeVolume[mode==='turbo'?'turboCount':'stdCount']++;
     });
   }
   function upsertIntent(intent) {
@@ -46027,162 +45978,58 @@ const VaultStore = (() => {
   return {
     load, save, get, mutate,
     registerIntent, hydrateReplaySet,
-    lockFunds, unlockFunds, settleFunds,
-    addFee, addTurboFee, addVolume, updateChainBalance, upsertIntent
+    recordFee, addVolume, upsertIntent
   };
 })();
 
 // ── On-chain balance fetcher ───────────────────────────────────────────
 const VaultChain = (() => {
-  // Fetch ERC-20 balance for a given address on the current chain via JSON-RPC
-  // Falls back to a public RPC for any chain, not just the connected one.
-  async function _erc20Balance(tokenAddress, ownerAddress, decimals, rpcUrl) {
-    try {
-      // eth_call: balanceOf(address) → bytes32
-      const data = '0x70a08231' + ownerAddress.replace('0x','').padStart(64,'0');
-      const payload = {
-        jsonrpc: '2.0', id: 1, method: 'eth_call',
-        params: [{ to: tokenAddress, data }, 'latest']
-      };
-      const resp = await fetch(rpcUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      const json = await resp.json();
-      if (json.result && json.result !== '0x') {
-        const raw = BigInt(json.result);
-        return Number(raw) / Math.pow(10, decimals);
-      }
-    } catch(e) { /* silent */ }
-    return null;
+  const engine=TreasuryIntegrity.create({
+    config:TreasuryConfig,state:VaultStore.get,save:VaultStore.save,
+    session:()=>String(activeChainId)+'/'+String(walletAddress||'').toLowerCase(),
+    read:(a,p,signal)=>TreasurySync.read(TreasuryConfig,a,p,signal),prices:TreasurySync.prices
+  });
+  async function fetchVaultBalances(){
+    const all=TreasuryIntegrity.assets;
+    const results=await Promise.allSettled([...all.map(a=>engine.refresh(a)),engine.updatePrices()]);
+    for(const r of results)if(r.status==='rejected')console.warn('Treasury refresh',r.reason?.message);
+    const s=VaultStore.get(), rows=all.map(a=>engine.info(a));
+    s.lastChainFetch=rows.every(r=>r.status==='FRESH')?Math.min(...rows.map(r=>r.success)):0;
+    window.dispatchEvent(new Event('vault:refreshed'));
+    return Object.fromEntries(rows.map((r,i)=>[all[i],r.status==='FRESH'?TreasuryIntegrity.format(r.atomic,r.decimals):null]));
   }
-
-  async function fetchVaultBalances() {
-    // ALWAYS query the dedicated Treasury Vault address for liquidity.
-    // Connected wallet balance is irrelevant for pool availability.
-    const treasuryAddr = TREASURY_VAULT_ADDRESS || vaultTreasuryAddress();
-    if (!treasuryAddr) return null;
-
-    let usdcBal = null, eurcBal = null, cirBtcBal = null;
-
-    const ERC20_ABI = ['function balanceOf(address) view returns (uint256)'];
-
-    // READ EACH TOKEN INDEPENDENTLY — one failure must not block others
-    const rpcProvider = ARC_READ_PROVIDER;
-
-    // USDC
-    try {
-      const usdcAddr = '0x3600000000000000000000000000000000000000';
-      const usdcC = new ethers.Contract(usdcAddr, ERC20_ABI, rpcProvider);
-      const rawUsdc = await safeBalanceOf(usdcC, treasuryAddr);
-      usdcBal = Number(rawUsdc) / 1e6;
-      console.log('[VaultChain] USDC balanceOf:', usdcBal);
-    } catch (e) {
-      console.warn('[VaultChain] USDC fetch failed:', e.message || e);
-    }
-
-    // EURC
-    try {
-      const eurcAddr = '0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1';
-      const eurcC = new ethers.Contract(eurcAddr, ERC20_ABI, rpcProvider);
-      const rawEurc = await safeBalanceOf(eurcC, treasuryAddr);
-      eurcBal = Number(rawEurc) / 1e6;
-      console.log('[VaultChain] EURC balanceOf:', eurcBal);
-    } catch (e) {
-      console.warn('[VaultChain] EURC fetch failed:', e.message || e);
-    }
-
-    // cirBTC
-    try {
-      const cirC = new ethers.Contract(CIRBTC_ADDRESS, ERC20_ABI, rpcProvider);
-      const rawCir = await safeBalanceOf(cirC, treasuryAddr);
-      cirBtcBal = Number(rawCir) / Math.pow(10, CIRBTC_DECIMALS);
-      console.log('[VaultChain] cirBTC balanceOf:', cirBtcBal);
-    } catch (e) {
-      console.warn('[VaultChain] cirBTC fetch failed:', e.message || e);
-    }
-
-    // Persist only non-null (real on-chain Treasury values)
-    if (usdcBal   !== null) VaultStore.updateChainBalance('usdc',   usdcBal);
-    if (eurcBal   !== null) VaultStore.updateChainBalance('eurc',   eurcBal);
-    if (cirBtcBal !== null) VaultStore.updateChainBalance('cirbtc', cirBtcBal);
-
-    console.log('[VaultChain] Fetch complete — usdc:', usdcBal, 'eurc:', eurcBal, 'cirbtc:', cirBtcBal);
-    return { usdc: usdcBal, eurc: eurcBal, cirbtc: cirBtcBal };
-  }
-
-  return { fetchVaultBalances };
+  return {engine,fetchVaultBalances};
 })();
 
-// ── Vault Accounting (computed from chain + protocol state) ────────────
 const VaultAccounting = (() => {
-  // Treasury Pool Accounting — Single source of truth for all Turbo / inbound fulfillment.
-  // Total             = on-chain balance of the dedicated TREASURY VAULT (protocol custody)
-  // Available         = Total - Locked - PendingSettlement - PendingRepayment
-  // Locked            = Funds assigned to active intents (Treasury Pool)
-  // Pending Settlement= Fulfilled but CCTP not yet credited back to Treasury
-  // Pending Repayment = Awaiting repayment from source chain (inbound routes)
-  function getAssetMetrics(asset) {
-    const s = VaultStore.get();
-    const cb = s.chainBalances;
-
-    const locked            = s.lockedAmounts[asset]            || 0;
-    const pendingSettlement = s.pendingSettlementAmounts[asset] || 0;
-    const pendingRepayment  = s.pendingRepaymentAmounts[asset]  || 0;
-
-    // On-chain balance of the Treasury Vault is the source of liquidity (NOT user wallet)
-    let onChain = (cb[asset] !== undefined && cb[asset] !== null) ? Number(cb[asset]) : null;
-
-    if (onChain === null) {
-      // No on-chain data yet — report committed amounts only (real accounting, no mocks)
-      const committed = locked + pendingSettlement + pendingRepayment;
-      return {
-        total: committed,
-        available: 0,
-        locked,
-        pendingSettlement,
-        pendingRepayment,
-        hasChainData: false
-      };
-    }
-
-    const total = onChain;
-    const available = Math.max(0, onChain - locked - pendingSettlement - pendingRepayment);
-
-    return {
-      total,
-      available,
-      locked,
-      pendingSettlement,
-      pendingRepayment,
-      hasChainData: true
-    };
+  const getAssetMetrics=a=>VaultChain.engine.metrics(a);
+  function valuation(field,category){
+    const s=VaultStore.get();
+    let amounts;
+    if(field==='fees')amounts=TreasuryIntegrity.totals(s,category);
+    else if(field==='volume'){
+      const totals={usdc:0n,eurc:0n,cirbtc:0n};
+      for(const op of Object.values(s.volumeByIntent||{}))if(op.mode===category)totals[op.asset]+=BigInt(op.atomic);
+      amounts=totals;
+    }else amounts=Object.fromEntries(TreasuryIntegrity.assets.map(a=>{
+      const m=getAssetMetrics(a);
+      return [a,field==='total'?(m.hasChainData?m.atomic:null):m.availableAtomic];
+    }));
+    const result=VaultChain.engine.value(amounts);
+    if(field==='fees' && (Object.values(s.legacy.fees).some(v=>Number(v)!==0) ||
+        Object.values(s.legacy.byAsset).some(v=>Number(v)!==0)))result.legacy=true;
+    if(field==='volume' && s.bridgeVolume[category])result.legacy=true;
+    if(result.legacy){result.complete=false;if(!Object.values(amounts).some(n=>BigInt(n)>0n))result.value=null;}
+    return result;
   }
-
-  function getTVL() {
-    const usdc   = getAssetMetrics('usdc');
-    const eurc   = getAssetMetrics('eurc');
-    const cirbtc = getAssetMetrics('cirbtc');
-    return usdc.total * 1
-         + eurc.total * EURC_USD_RATE
-         + cirbtc.total * BTC_USD_PRICE;
-  }
-
-  function getTotalAvailable(asset) {
-    // Always returns Treasury Pool Available (never connected wallet balance)
-    return getAssetMetrics(asset).available;
-  }
-
-  function getUtilization(asset) {
-    const m = getAssetMetrics(asset);
-    if (m.total <= 0) return 0;
-    return ((m.locked + m.pendingSettlement + m.pendingRepayment) / m.total) * 100;
-  }
-
-  function getTotalFees() {
-    const f = VaultStore.get().fees;
-    return (f.standard || 0) + (f.turbo || 0) + (f.settlement || 0);
+  function getTVL(){const v=valuation('total');return v.complete?Number(v.value):null;}
+  function getTotalFees(){const v=valuation('fees');return v.complete?Number(v.value):null;}
+  function getTotalAvailable(asset){return getAssetMetrics(asset).available;}
+  function getUtilization(asset){
+    const m=getAssetMetrics(asset);
+    if(!m.spendable)return null;
+    const raw=BigInt(m.atomic);
+    return raw?Number((raw-BigInt(m.availableAtomic))*10000n/raw)/100:0;
   }
 
   function getIntentStats() {
@@ -46200,10 +46047,10 @@ const VaultAccounting = (() => {
 
   function getSettlementRate() {
     const { total, settled, failed } = getIntentStats();
-    if (total === 0)          return 100;
+    if (total === 0)          return null;
     if (total === failed)     return 0;
     const closed = settled + failed;
-    if (closed === 0)         return 100;
+    if (closed === 0)         return null;
     return Math.round((settled / closed) * 100);
   }
 
@@ -46218,26 +46065,111 @@ const VaultAccounting = (() => {
   function checkThresholds() {
     const cfg  = VaultStore.get().rebalConfig;
     const usdc = getAssetMetrics('usdc'); // Treasury USDC Pool
-    if (usdc.available < cfg.emergency) return { severity: 'emergency', asset: 'usdc' };
-    if (usdc.available < cfg.min)       return { severity: 'critical',  asset: 'usdc' };
+    if(!usdc.spendable)return null;
+    if (BigInt(usdc.availableAtomic)<TreasuryIntegrity.parse(cfg.emergency,6)) return { severity: 'emergency', asset: 'usdc' };
+    if (BigInt(usdc.availableAtomic)<TreasuryIntegrity.parse(cfg.min,6))       return { severity: 'critical',  asset: 'usdc' };
     return null;
   }
 
   return {
-    getAssetMetrics, getTVL, getTotalAvailable,
+    valuation, getAssetMetrics, getTVL, getTotalAvailable,
     getUtilization, getTotalFees, getIntentStats,
     getSettlementRate, getAvgSettlementTime, checkThresholds
   };
 })();
 
-// Override VaultAccounting to use real TreasuryVault when deployed
-// MUST be after VaultAccounting declaration to avoid TDZ error
-const _originalGetTotalAvailable = VaultAccounting.getTotalAvailable;
-VaultAccounting.getTotalAvailable = function(asset) {
-  // If contract is configured, the UI will use readTreasuryPoolData which is async.
-  // For sync paths we keep previous behavior until refresh.
-  return _originalGetTotalAvailable.call(VaultAccounting, asset);
-};
+// Only the inbound Treasury route uses these V2 endpoints. The legacy
+// per-network table also contains V1 endpoints, so use it for domains only.
+function treasuryCctp(source){
+  if(source===5042)return CCTP_CONFIG[source];
+  const domain=ElligenteCCTP.CCTP_CONFIG[source]?.domain;
+  const chain=CHAIN_REGISTRY[source];
+  if(!chain || domain==null || chain.testnet)return null;
+  return {...CCTP_CONFIG[5042],domain,usdc:chain.tokens.USDC.address.toLowerCase(),rpc:chain.rpc,explorer:chain.explorer};
+}
+function treasurySource(intent){
+  const chain=CHAINS.find(c=>c.id===intent.srcChain);
+  const source=intent.sourceChainId||chain?.chainId;
+  const cfg=treasuryCctp(source);
+  if(!cfg||source===5042||Number(intent.sourceDomain)!==cfg.domain||intent.asset!=='usdc'||intent.dstChain!=='Arc_Mainnet')
+    throw Error('Invalid CCTP origin');
+  return {source,cfg};
+}
+
+async function prepareTreasuryPayout(intent){
+  const {source,cfg}=treasurySource(intent);
+  const provider=getCachedProvider(cfg.rpc);
+  const [net,tx,receipt]=await Promise.all([provider.getNetwork(),provider.getTransaction(intent.txHash),provider.getTransactionReceipt(intent.txHash)]);
+  if(Number(net.chainId)!==source)throw Error('Wrong source network');
+  const vault=new ethers.Contract(TREASURY_VAULT_ADDRESS,TREASURY_VAULT_ABI,ARC_READ_PROVIDER);
+  const amounts=TreasuryIntegrity.split(intent.grossAmount,intent.asset,await vault.turboFeeBps(),SETTLE_FEE_BPS);
+  const identity=TreasuryIntegrity.burnId(ethers,source,intent.txHash);
+  // Older identifiers stay attached to the historical intent. They must not
+  // be recast as a second intent after a previously confirmed fulfillment.
+  if(intent.intentBytes32!==identity)throw Error('Intent reconciliation required');
+  TreasuryIntegrity.verifyBurn(ethers,{tx,receipt,source,domain:cfg.domain,token:cfg.usdc,messenger:cfg.tokenMessenger,
+    transmitter:cfg.messageTransmitter,vault:TREASURY_VAULT_ADDRESS,amount:amounts.grossAtomic,recipient:intent.userAddress,
+    intent:identity,txHash:intent.txHash});
+  Object.assign(intent,amounts);
+  VaultStore.upsertIntent(intent);
+}
+
+async function recheckTreasuryPayout(intent){
+  const who=walletAddress;
+  const v=new ethers.Contract(TREASURY_VAULT_ADDRESS,TREASURY_VAULT_ABI,ARC_READ_PROVIDER);
+  const [state,rate]=await Promise.all([v.intentState(intent.intentBytes32),v.turboFeeBps()]);
+  if(state>1n||TreasuryIntegrity.fee(intent.grossAtomic,rate)!==BigInt(intent.feeAtomic))throw Error('Intent or fee changed');
+  await VaultChain.engine.requireFresh(intent.asset,intent.grossAtomic,intent.id);
+  await verifyTreasurySigner(who);
+  const now=VaultChain.engine.metrics(intent.asset,intent.id);
+  if(!now.spendable||Date.now()-now.success>=5000||BigInt(now.availableAtomic)<BigInt(intent.grossAtomic))throw Error('Revalidation required');
+}
+
+async function recordTreasuryPayout(intent,receipt,tx){
+  const asset=intent.asset,id=intent.id,d=TreasuryIntegrity.decimals[asset];
+  const gross=String(TreasuryIntegrity.parse(intent.grossAmount,d)),charge=String(TreasuryIntegrity.parse(intent.feeAmount,d));
+  const proof=TreasuryIntegrity.payout(ethers,receipt,tx,{token:TREASURY_ASSETS[asset],vault:TREASURY_VAULT_ADDRESS,
+    recipient:intent.userAddress,gross,charge,intent:intent.intentBytes32});
+  const s=VaultStore.get();
+  if(!s.holds[id])s.holds[id]={asset,atomic:gross,state:'reserved'};
+  const h=s.holds[id];
+  if(h.asset!==asset||h.atomic!==gross||h.state==='released')throw Error('Reservation requires reconciliation');
+  if(h.paid&&h.paid.txHash!==receipt.hash)throw Error('Conflicting fulfillment');
+  VaultChain.engine.transition(id,'paid',proof);
+  VaultStore.recordFee({category:'turbo',operation:id,asset,atomic:charge,status:'confirmed',
+    txHash:receipt.hash,index:proof.index,timestamp:intent.arcFulfillmentTimestamp||Date.now()});
+  VaultStore.addVolume('turbo',intent.grossAmount,asset,id);
+  VaultStore.mutate(()=>{intent.arcTxHash=receipt.hash;intent.arcFulfillmentTimestamp ||= Date.now();});
+  return proof;
+}
+async function recoverTreasuryPayout(intent){
+  let hash=intent.arcTxHash||intent._relayerTxHash;
+  if(!ethers.isHexString(hash,32)){
+    const head=await ARC_READ_PROVIDER.getBlockNumber();
+    const rows=await ARC_READ_PROVIDER.getLogs({address:TREASURY_VAULT_ADDRESS,
+      topics:[ethers.id('IntentFulfilled(bytes32,address,address,uint256)'),intent.intentBytes32],
+      fromBlock:Math.max(0,head-5000),toBlock:head});
+    hash=rows.find(r=>!r.removed)?.transactionHash;
+  }
+  if(!hash)throw Error('Awaiting fulfillment receipt');
+  const [receipt,tx]=await Promise.all([ARC_READ_PROVIDER.getTransactionReceipt(hash),ARC_READ_PROVIDER.getTransaction(hash)]);
+  return recordTreasuryPayout(intent,receipt,tx);
+}
+async function verifiedAttestation(intent,payload){
+  const {cfg}=treasurySource(intent);
+  const expected={domain:cfg.domain,token:cfg.usdc,vault:TREASURY_VAULT_ADDRESS,
+    amount:String(TreasuryIntegrity.parse(intent.grossAmount,6)),arcToken:TREASURY_ASSETS.usdc,memoContract:'0x5294E9927c3306DcBaDb03fe70b92e01cCede505',transmitter:CCTP_CONFIG[5042].messageTransmitter};
+  const decoded=TreasuryIntegrity.message(ethers,payload,expected);
+  if(!ethers.isHexString(intent.txHash,32)||decoded.nonce===ethers.ZeroHash)throw Error('Unconfirmed CCTP nonce');
+  const response=await fetch('https://iris-api.circle.com/v2/messages/'+cfg.domain+'?transactionHash='+intent.txHash,{signal:AbortSignal.timeout(6000)});
+  if(!response.ok)throw Error('Iris unavailable');
+  const {messages}=await response.json();
+  if(!messages?.some(m=>m.status==='complete'&&m.message===payload&&m.attestation&&m.attestation!=='PENDING'))
+    throw Error('CCTP message not bound to burn');
+  return expected;
+}
+
+
 
 // ── Repayment Contract — real intent lifecycle tracking ────────────────
 // Uses real tx hashes from on-chain depositForBurn. No simulated data.
@@ -46246,7 +46178,7 @@ const RepaymentContract = (() => {
   const _repaid = new Set();
   const _preBalances = {};  // intentId → Treasury balance before CCTP reimbursement
 
-  function _genId() { const r = crypto.getRandomValues(new Uint8Array(4)); return 'INT-' + Date.now().toString(36).toUpperCase() + '-' + Array.from(r, b => b.toString(16).padStart(2,'0')).join('').toUpperCase(); }
+
 
   function createIntent({ asset, amount, userAddress, srcChain, dstChain, txHash, sourceDomain, application, client, environment, origin, version }) {
     if (!amount || amount <= 0) throw new Error('INTENT_INVALID_AMOUNT');
@@ -46261,19 +46193,16 @@ const RepaymentContract = (() => {
       ? ApplicationContext.normalizeContext({ application, client, environment, origin, version })
       : { application: (application || 'ELLIGENT'), client: (client || 'default'), version: (version || '1'), environment: (environment || 'production'), origin: origin || null };
 
-    const id = _genId();
+    const source=CHAINS.find(c=>c.id===srcChain);
+    const intentBytes32=TreasuryIntegrity.burnId(ethers,source.chainId,txHash);
+    const id='INT-'+intentBytes32.slice(2);
     VaultStore.registerIntent(id);
-    const intentBytes32 = (typeof ethers !== 'undefined')
-      ? ethers.keccak256(ethers.toUtf8Bytes(id))
-      : id;
-    const feeAmount  = (amount * TURBO_FEE_BPS) / 10000;
-    const grossAmount = amount;
-    const netAmount   = amount - feeAmount;
+    const amounts=TreasuryIntegrity.split(amount,asset,TURBO_FEE_BPS,SETTLE_FEE_BPS);
     const intent = {
       id, intentId: id, intentBytes32,              // intentId for SettlementModule compatibility
       asset,
-      grossAmount, feeAmount, netAmount,          // fee accounting
-      amount,                                       // backward compat
+      ...amounts,sourceChainId:source.chainId,
+      amount:Number(amounts.grossAmount), // legacy presentation only
       userAddress, srcChain, dstChain,
       application: _appCtx.application,             // multi-application attribution
       client: _appCtx.client,
@@ -46287,8 +46216,7 @@ const RepaymentContract = (() => {
       settledAt: null, failReason: null,
       arcTxHash: null, arcFulfillmentTimestamp: null,
       settlementTxHash: null,
-      liquidityFee: feeAmount,
-      settleFee:    (netAmount * SETTLE_FEE_BPS) / 10000,
+
       lastPollAt: null, lastError: null, pollCount: 0,
       settlementError: null,   // Treasury relayer error (visible in UI)
       lastAttempt: null,       // timestamp of last settlement attempt
@@ -46316,9 +46244,7 @@ const RepaymentContract = (() => {
       if (!intent)                      throw new Error('INTENT_NOT_FOUND');
       if (!['Created','Awaiting Operator'].includes(intent.status))  throw new Error('INTENT_WRONG_STATE: ' + intent.status);
 
-      const avail = VaultAccounting.getTotalAvailable(intent.asset);
-      if (avail < intent.grossAmount)
-        throw new Error('INSUFFICIENT_LIQUIDITY: have ' + avail + ' need ' + intent.grossAmount);
+
 
       if (!TREASURY_VAULT_ADDRESS || TREASURY_VAULT_ADDRESS === '0x0000000000000000000000000000000000000000') {
         throw new Error('TREASURY_VAULT_NOT_CONFIGURED');
@@ -46326,30 +46252,17 @@ const RepaymentContract = (() => {
       if (!signer) {
         throw new Error('WALLET_NOT_CONNECTED');
       }
-
-      // Sync fee from on-chain
-      const onChainBps = await fetchTurboFeeBps();
-      const expectedFee = (intent.grossAmount * onChainBps) / 10000;
-      if (Math.abs(intent.feeAmount - expectedFee) > 0.000001) {
-        intent.feeAmount = expectedFee;
-        intent.netAmount = intent.grossAmount - expectedFee;
-        intent.liquidityFee = expectedFee;
-        VaultStore.upsertIntent(intent);
-      }
-
-      const vaultAbi = TREASURY_VAULT_ABI;
-      const vaultContract = new ethers.Contract(TREASURY_VAULT_ADDRESS, vaultAbi, signer);
-      const assetAddr = TREASURY_ASSETS[intent.asset];
-      const decimals = intent.asset === 'cirbtc' ? 8 : 6;
-      const rawGross = ethers.parseUnits(intent.grossAmount.toFixed(decimals), decimals);
-      const rawFee   = ethers.parseUnits(intent.feeAmount.toFixed(decimals), decimals);
+      await prepareTreasuryPayout(intent);
+      const vaultContract=new ethers.Contract(TREASURY_VAULT_ADDRESS,TREASURY_VAULT_ABI,signer);
+      const assetAddr=TREASURY_ASSETS[intent.asset];
+      const rawGross=BigInt(intent.grossAtomic),rawFee=BigInt(intent.feeAtomic);
 
       // Pre-check: read-only on-chain verification (NO frontend whitelist fallback).
       // Only the TreasuryVault contract determines who is an operator.
       // TREASURY_DEPOSIT_WHITELIST / TURBO_OPERATORS are NEVER used as gates here.
       let isOperatorOnChain = false;
       try {
-        const vcRead = new ethers.Contract(TREASURY_VAULT_ADDRESS, vaultAbi, ARC_READ_PROVIDER);
+        const vcRead = new ethers.Contract(TREASURY_VAULT_ADDRESS, TREASURY_VAULT_ABI, ARC_READ_PROVIDER);
         isOperatorOnChain = await vcRead.isOperator(walletAddress);
         _log('[Fulfiller] On-chain operator check:', walletAddress, '→', isOperatorOnChain);
       } catch(e) {
@@ -46365,9 +46278,12 @@ const RepaymentContract = (() => {
       let directFulfilled = false;
       if (isOperatorOnChain) {
         try {
+          await recheckTreasuryPayout(intent);
           const tx = await vaultContract.fulfillAndPayWithFee(assetAddr, rawGross, rawFee, intent.intentBytes32, intent.userAddress);
+          VaultStore.mutate(()=>{intent._relayerTxHash=tx.hash;});
           const receipt = await tx.wait();
           if (receipt && receipt.status === 1) {
+            await recordTreasuryPayout(intent,receipt,tx);
             arcTxHash = tx.hash;
             directFulfilled = true;
           }
@@ -46382,8 +46298,7 @@ const RepaymentContract = (() => {
       }
 
       if (directFulfilled) {
-        VaultStore.lockFunds(intent.asset, intent.grossAmount);
-        VaultStore.addTurboFee(intent.asset, intent.feeAmount);
+
         _mutate(intentId, i => {
           i.status = 'Fulfilled';
           i.txHash = realTxHash || i.txHash;
@@ -46391,7 +46306,7 @@ const RepaymentContract = (() => {
           i.arcFulfillmentTimestamp = Date.now();
           i.updatedAt = Date.now();
         });
-        VaultStore.addVolume('turbo', intent.grossAmount);
+
       } else {
         // Non-operator user: mark intent as Awaiting Operator with retry metadata
         _mutate(intentId, i => {
@@ -46420,7 +46335,7 @@ const RepaymentContract = (() => {
     if (!intent || intent.status !== 'Fulfilled')
       throw new Error('SETTLEMENT_INVALID_STATE');
 
-    VaultStore.unlockFunds(intent.asset, intent.amount, true);
+    // A confirmed outgoing transfer is already absent from balanceOf.
     _messageHashes[intentId] = { burnTxHash: cctpBurnTxHash, domain: sourceDomain };
 
     _mutate(intentId, i => {
@@ -46431,201 +46346,60 @@ const RepaymentContract = (() => {
     });
   }
 
-  async function verifyAndSettle(intentId, attestationData) {
-    if (_repaid.has(intentId)) {
-      _log('[SETTLEMENT] Duplicate settlement call for intent', intentId, '— already processed');
-      return { status: 'Fully Settled', proof: 'already-processed', duplicate: true };
-    }
-    const intent = _find(intentId);
-    if (!intent || !['Settling','Awaiting Reimbursement'].includes(intent.status))
-      throw new Error('SETTLE_INVALID_STATE');
-
-    if (typeof TreasuryIndexer !== 'undefined') {
-      const chainSettlements = TreasuryIndexer.getAllSettlements();
-      const chainMatch = chainSettlements.find(s => s.intentId === intentId);
-      if (chainMatch && chainMatch.memoOnChain && chainMatch.txHash) {
-        _log('[SETTLEMENT] On-chain memo found via TreasuryIndexer — intent=' + intentId);
+  async function verifyAndSettle(intentId,attestationData){
+    return VaultChain.engine.once('repay:'+intentId,async()=>{
+      const intent=_find(intentId);
+      if(!intent)throw Error('INTENT_NOT_FOUND');
+      if(intent.status==='Settled'&&intent._reimbursementProof?.onChainVerified)
+        return {status:'Fully Settled',duplicate:true};
+      if(!['Settling','Awaiting Reimbursement'].includes(intent.status))throw Error('SETTLE_INVALID_STATE');
+      const pending=why=>{
+        _mutate(intentId,i=>{i.lastError=why;i.updatedAt=Date.now();});
+        return {status:'Awaiting Reimbursement',proof:'pending'};
+      };
+      try {
+        const payload=attestationData?.message||intent._attestationMsg;
+        if(!payload)return pending('Awaiting CCTP attestation');
+        const expected=await verifiedAttestation(intent,payload);
+        if(!intent.arcTxHash) return pending('Awaiting payout receipt');
+        const proof=await recoverTreasuryPayout(intent);
+        if(!proof)return pending('Payout not confirmed');
+        let txHash=[attestationData?.mintTxHash,intent.mintTxHash,intent._mintTxHash,intent.settlementTxHash]
+          .find(h=>ethers.isHexString(h,32));
+        if(!txHash){
+          const {nonce}=TreasuryIntegrity.message(ethers,payload,expected);
+          const latest=await ARC_READ_PROVIDER.getBlockNumber();
+          const rows=await ARC_READ_PROVIDER.getLogs({address:expected.transmitter,
+            fromBlock:Math.max(0,latest-5000),toBlock:latest,
+            topics:[ethers.id('MessageReceived(address,uint32,bytes32,bytes32,uint32,bytes)'),null,nonce]});
+          txHash=rows.find(r=>!r.removed)?.transactionHash;
+        }
+        if(!txHash)return pending('Awaiting matching mint transaction');
+        const [receipt,tx]=await Promise.all([ARC_READ_PROVIDER.getTransactionReceipt(txHash),ARC_READ_PROVIDER.getTransaction(txHash)]);
+        const payment=TreasuryIntegrity.mint(ethers,receipt,tx,{...expected,payload});
+        const s=VaultStore.get();
+        if(!s.holds[intentId])return pending('Legacy payment requires reconciliation');
+        if(s.holds[intentId].settled && s.holds[intentId].settled.txHash!==payment.txHash)
+          return pending('Conflicting reimbursement proof');
+        VaultChain.engine.transition(intentId,'settled',payment);
+        // A configured rebate is only accrued until an actual fee event is matched.
+        const log=receipt.logs.find(l=>!l.removed&&l.address.toLowerCase()===TREASURY_VAULT_ADDRESS.toLowerCase()&&
+          l.topics[0]===ethers.id('FeesCollected(address,uint256)')&&l.topics[1]===ethers.zeroPadValue(TREASURY_ASSETS[intent.asset],32).toLowerCase()&&
+          BigInt(l.data)===TreasuryIntegrity.parse(intent.settleFee,6));
+        VaultStore.recordFee({category:'settlement',asset:intent.asset,operation:intentId,txHash,index:log?.index,
+          status:log?'confirmed':'pending',atomic:String(TreasuryIntegrity.parse(intent.settleFee,6)),timestamp:Date.now()});
+        _mutate(intentId,i=>{
+          i.status='Settled';i.settledAt=Date.now();i.updatedAt=i.settledAt;i.lastError=null;
+          i.mintTxHash=txHash;i.settlementTxHash=txHash;i.mintBlockNumber=receipt.blockNumber;
+          i._treasuryReimbursed=true;i._reimbursementProof={onChainVerified:true,...payment};
+          if(!i.memo&&typeof ElligenteMemo!=='undefined')i.memo=ElligenteMemo.generate('REPAY',intentId,i.asset,i.grossAmount);
+        });
         _repaid.add(intentId);
-        VaultStore.settleFunds(intent.asset, intent.amount);
-        VaultStore.addFee('settlement', intent.settleFee);
-        _mutate(intentId, i => {
-          i.status = 'Settled';
-          i.attestation = attestationData || i.attestation;
-          i.settledAt = Date.now();
-          i.settlementTxHash = chainMatch.txHash;
-          i.mintTxHash = chainMatch.txHash;
-          i.mintBlockNumber = chainMatch.blockNumber;
-          i.updatedAt = Date.now();
-          i._treasuryReimbursed = true;
-          i.memo = chainMatch.memo ?? i.memo;
-          i.memoOnChain = true;
-          i._dataSource = 'chain';
-          i._reimbursementProof = { onChainVerified: true, source: 'TreasuryIndexer' };
-        });
-        ElligenteMemo.recordMemo({
-          intentId, action: 'REPAY', memo: chainMatch.memo,
-          mintTxHash: chainMatch.txHash, blockNumber: chainMatch.blockNumber,
-          amount: intent.amount, asset: intent.asset, timestamp: Date.now(),
-          memoOnChain: true,
-        });
-        return { status: 'Fully Settled', proof: 'on-chain-indexer', memoOnChain: true };
-      }
-    }
-
-    if (!intent.arcTxHash) {
-      throw new Error('SETTLE_MISSING_ARC_FULFILLMENT');
-    }
-
-    // ── settlementTxHash declared BEFORE first use (fixes TDZ bug) ──
-    let settlementTxHash = intent.settlementTxHash || null;
-    if (!settlementTxHash && attestationData && attestationData.mintTxHash) {
-      settlementTxHash = attestationData.mintTxHash;
-    }
-
-    // ── Validate settlementTxHash on-chain — retry before clearing ──
-    if (settlementTxHash && settlementTxHash !== 'already-processed' && ARC_READ_PROVIDER) {
-      let _txValid = false;
-      for (let _vr = 0; _vr < 3 && !_txValid; _vr++) {
-        if (_vr > 0) await new Promise(r => setTimeout(r, 2000));
-        try {
-          const txReceipt = await ARC_READ_PROVIDER.getTransactionReceipt(settlementTxHash);
-          if (txReceipt && txReceipt.status === 1) _txValid = true;
-        } catch(txCheckErr) { _warn('[SETTLEMENT] TX receipt check attempt ' + (_vr+1) + ':', txCheckErr.message || txCheckErr); }
-      }
-      if (!_txValid) {
-        _warn('[SETTLEMENT] settlementTxHash not confirmed after 3 attempts — clearing:', settlementTxHash.slice(0, 14) + '…');
-        settlementTxHash = null;
-        _mutate(intentId, i => { i.settlementTxHash = null; i._mintTxHash = null; i._attestationSubmitted = false; i.lastError = 'Settlement TX not confirmed on-chain — will retry'; });
-      }
-    }
-
-    // ── PHASE 1: Verify CCTP reimbursement on-chain ──────────────────
-    let treasuryReimbursed = false;
-    let reimbursementProof = {};
-
-    try {
-      const assetAddr = TREASURY_ASSETS[intent.asset];
-      if (assetAddr && ARC_READ_PROVIDER) {
-        const erc20Abi = ['function balanceOf(address) view returns (uint256)'];
-        const token = new ethers.Contract(assetAddr, erc20Abi, ARC_READ_PROVIDER);
-        const currentBal = await safeBalanceOf(token, TREASURY_VAULT_ADDRESS);
-        const decimals = intent.asset === 'cirbtc' ? 8 : 6;
-        const currentBalNum = parseFloat(ethers.formatUnits(currentBal, decimals));
-
-        // Store post-reimbursement balance
-        const intentIdKey = intentId || intent.intentId;
-        const preBal = _preBalances[intentIdKey] || intent._preBalance;
-        reimbursementProof.balanceBefore = preBal;
-        reimbursementProof.balanceAfter  = currentBalNum;
-
-        // If pre-balance was captured, verify net change
-        if (preBal !== null && preBal !== undefined) {
-          const netChange = currentBalNum - preBal;
-          reimbursementProof.netChange = netChange;
-          // Reimbursement confirmed if:
-          // (a) netChange is meaningfully positive (> 0.000001, accounting for dust)
-          // (b) OR netChange is approximately >= 0 AND attestation + settlement TX exist
-          const hasProofOfReimbursement = netChange > 0.000001;
-          const hasCircumstantialProof = netChange >= -0.000001 && intent.attestation && intent.settlementTxHash;
-          treasuryReimbursed = hasProofOfReimbursement || hasCircumstantialProof;
-          console.log('[REIMBURSEMENT CHECK]', {
-            intentId: intentId || intent.intentId,
-            balanceBefore: preBal,
-            balanceAfter: currentBalNum,
-            delta: netChange,
-            expectedAmount: intent.amount,
-            mintTxHash: intent._mintTxHash || settlementTxHash,
-            treasuryAddress: TREASURY_VAULT_ADDRESS,
-            hasProofOfReimbursement,
-            hasCircumstantialProof,
-            treasuryReimbursed
-          });
-        } else if (intent.attestation && intent.settlementTxHash) {
-          // Fallback: attestation exists and on-chain settlement confirmed
-          treasuryReimbursed = true;
-        }
-
-        reimbursementProof.onChainVerified = treasuryReimbursed;
-      }
-    } catch(e) {
-      _err('[Settlement:PHASE1] On-chain reimbursement check FAILED:', e.shortMessage || e.message || e);
-      // If balanceOf fails, treasuryReimbursed stays false — intent will remain in Settling/Awaiting
-      VaultStore.mutate(s => { const i = s.intents.find(x => x.id === intentId || x.intentId === intentId); if (i) i.lastError = 'Balance check error: ' + (e.shortMessage || e.message || String(e)).slice(0, 120); });
-    }
-
-    // ── PHASE 2: Automatic settlement — no user signature required ──
-    // The CCTP receiveMessage (mint) transaction itself serves as settlement proof.
-    // Treasury accounting is verified on-chain via balanceOf in PHASE 1.
-    // The connected user wallet must NEVER pay gas for Treasury accounting operations.
-
-    // ── PHASE 3: Determine final status based on proof ───────────────
-    const hasAttestation = !!(attestationData || intent.attestation);
-    const hasSettlementTx = !!settlementTxHash;
-
-    if (treasuryReimbursed && hasAttestation && hasSettlementTx) {
-      // Full proof: Treasury reimbursed + attestation + on-chain settlement
-      _repaid.add(intentId);
-      VaultStore.settleFunds(intent.asset, intent.amount);
-      VaultStore.addFee('settlement', intent.settleFee);
-
-      _mutate(intentId, i => {
-        i.status           = 'Settled';
-        i.attestation      = attestationData || i.attestation;
-        i.settledAt        = Date.now();
-        i.settlementTxHash = settlementTxHash;
-        i.mintTxHash       = (attestationData && attestationData.mintTxHash) || i.mintTxHash;
-        i.updatedAt        = Date.now();
-        i._reimbursementProof = reimbursementProof;
-        i._treasuryReimbursed = true;
-        i.memo = i.memo ?? ElligenteMemo.generate('REPAY', intentId, intent.asset, intent.amount);
-      });
-      if (typeof ElligenteMemo !== 'undefined') {
-        ElligenteMemo.recordMemo({
-          intentId, action: 'REPAY', memo: ElligenteMemo.generate('REPAY', intentId, intent.asset, intent.amount),
-          mintTxHash: (attestationData && attestationData.mintTxHash) || settlementTxHash,
-          amount: intent.amount, asset: intent.asset, timestamp: Date.now(),
-        });
-      }
-      return { status: 'Fully Settled', proof: 'on-chain', ...reimbursementProof };
-    }
-
-    if (treasuryReimbursed || (hasAttestation && hasSettlementTx)) {
-      // Partial proof: mark settling with available evidence
-      _repaid.add(intentId);
-      VaultStore.settleFunds(intent.asset, intent.amount);
-      if (hasSettlementTx) {
-        VaultStore.addFee('settlement', intent.settleFee);
-      }
-
-      _mutate(intentId, i => {
-        i.status           = treasuryReimbursed ? 'Settled' : 'Settling';
-        i.attestation      = attestationData || i.attestation;
-        i.settledAt        = treasuryReimbursed ? Date.now() : (i.settledAt || null);
-        i.settlementTxHash = settlementTxHash;
-        i.mintTxHash       = (attestationData && attestationData.mintTxHash) || i.mintTxHash;
-        i.updatedAt        = Date.now();
-        i._reimbursementProof = reimbursementProof;
-        i._treasuryReimbursed = treasuryReimbursed;
-        if (treasuryReimbursed) {
-          i.memo = i.memo ?? ElligenteMemo.generate('REPAY', intentId, intent.asset, intent.amount);
-        }
-      });
-      if (treasuryReimbursed && typeof ElligenteMemo !== 'undefined') {
-        ElligenteMemo.recordMemo({
-          intentId, action: 'REPAY', memo: ElligenteMemo.generate('REPAY', intentId, intent.asset, intent.amount),
-          mintTxHash: (attestationData && attestationData.mintTxHash) || settlementTxHash,
-          amount: intent.amount, asset: intent.asset, timestamp: Date.now(),
-        });
-      }
-      return { status: treasuryReimbursed ? 'Treasury Reimbursed' : 'Attestation Received', proof: 'partial', ...reimbursementProof };
-    }
-
-    // Insufficient proof — do NOT mark as Settled
-    _mutate(intentId, i => {
-      i.updatedAt = Date.now();
-      i._reimbursementProof = reimbursementProof;
+        if(typeof ElligenteMemo!=='undefined')ElligenteMemo.recordMemo({intentId,action:'REPAY',memo:intent.memo,
+          mintTxHash:txHash,blockNumber:payment.block,amount:intent.amount,asset:intent.asset,timestamp:Date.now()});
+        return {...payment,status:'Fully Settled',proof:'on-chain',onChainVerified:true};
+      }catch(error){return pending(error.message);}
     });
-    return { status: 'Awaiting Reimbursement', proof: 'pending', ...reimbursementProof };
   }
 
   function _storePreBalance(intentId, balance) {
@@ -46640,10 +46414,11 @@ const RepaymentContract = (() => {
   function markFailed(intentId, reason) {
     const intent = _find(intentId);
     if (!intent) return;
-    if (intent.status === 'Fulfilled') {
-      VaultStore.unlockFunds(intent.asset, intent.amount, false);
-    } else if (intent.status === 'Settling') {
-      VaultStore.settleFunds(intent.asset, intent.amount);
+    const hold=VaultStore.get().holds[intentId];
+    if(hold?.state==='settled'||hold?.state==='paid')return;
+    if(hold?.state==='reserved'){
+      if(reason==='Operator rejected or intent failed on-chain')VaultChain.engine.transition(intentId,'released');
+      else { _mutate(intentId,i=>{i.lastError=reason;i.settlementError='Awaiting on-chain reconciliation';});return; }
     }
     _mutate(intentId, i => {
       i.status     = 'Failed';
@@ -46809,7 +46584,7 @@ const FulfillerEngine = (() => {
   // 4. Settle: release locked liquidity, credit Treasury
   // NO simulated tx hashes. NO mock attestations. NO local-only completion.
 
-  const _activePollerTimers = {};
+  const _activePollerTimers = Object.create(null);
 
   async function execute(srcChain, dstChain, asset, amount, userAddress, onProgress) {
     if (!walletAddress || !signer) throw new Error('WALLET_NOT_CONNECTED');
@@ -46818,11 +46593,18 @@ const FulfillerEngine = (() => {
 
     const fromChain = CHAINS.find(c => c.id === srcChain) || null;
     const toChain   = CHAINS.find(c => c.id === dstChain) || null;
-    const fromConfig = CCTP_CONFIG[fromChain.chainId];
+    const fromConfig = treasuryCctp(fromChain.chainId);
     const toConfig   = CCTP_CONFIG[toChain.chainId];
     if (!fromConfig || !toConfig) throw new Error('UNSUPPORTED_CHAIN');
 
-    const amtBig = toUsdc(amount.toFixed(6));
+    if(asset!=='usdc'||toChain.chainId!==5042||fromChain.chainId===5042||!ethers.isAddress(userAddress)||userAddress===ethers.ZeroAddress)
+      throw Error('Invalid inbound CCTP route or recipient');
+    const sender=walletAddress;
+    const amtBig=TreasuryIntegrity.parse(amount,6);
+    const sourceCheck=async()=>{
+      if(walletAddress?.toLowerCase()!==sender.toLowerCase() || (await srcSigner.getAddress()).toLowerCase()!==sender.toLowerCase())throw Error('Source wallet changed');
+      await verifyCurrentChain(fromChain.chainId,'CCTP source');
+    };
 
     // ── Step 0: Switch to source chain ──────────────────────────
     if (onProgress) onProgress(0, 'Switching to ' + fromChain.name + '...');
@@ -46842,20 +46624,23 @@ const FulfillerEngine = (() => {
     // same results/behaviour, just concurrent instead of sequential (faster popup).
     const [srcSigner, currentAllowance] = await Promise.all([
       srcProvider.getSigner(),
-      usdcRead.allowance(walletAddress, fromConfig.tokenMessenger).catch(() => 0n),
+      usdcRead.allowance(walletAddress, fromConfig.tokenMessenger),
     ]);
     const usdcWrite = new ethers.Contract(fromConfig.usdc, usdcAbi, srcSigner);
     if (currentAllowance < amtBig) {
       let approveGas;
       try { approveGas = await usdcWrite.approve.estimateGas(fromConfig.tokenMessenger, amtBig); approveGas = approveGas * 130n / 100n; }
       catch(_) { approveGas = 100000n; _log('[Turbo] estimateGas failed for approve, using fallback 100000'); }
-      const approveTx = await usdcWrite.approve(fromConfig.tokenMessenger, amtBig, { gasLimit: approveGas });
-      await approveTx.wait();
+      await sourceCheck();
+      await VaultChain.engine.requireFresh(asset,amtBig);
+      await sourceCheck();
+      const approveTx=await usdcWrite.approve(fromConfig.tokenMessenger,amtBig,{gasLimit:approveGas});
+      if((await approveTx.wait())?.status!==1)throw Error('Approval not confirmed');
     }
 
     // ── Step 1: depositForBurn() on source chain (REAL tx) ─────
     if (onProgress) onProgress(1, 'Burning USDC via CCTP on ' + fromChain.shortName + '...');
-    const tmAbi = ['function depositForBurn(uint256,uint32,bytes32,address,bytes32,uint256,uint32) external returns (uint64)'];
+    const tmAbi=TreasuryIntegrity.burnABI;
     const tmContract = new ethers.Contract(fromConfig.tokenMessenger, tmAbi, srcSigner);
     // CCTP mint to TreasuryVault — reimburses liquidity after instant payout
     const destAddr32   = ethers.zeroPadValue(TREASURY_VAULT_ADDRESS, 32);
@@ -46863,29 +46648,20 @@ const FulfillerEngine = (() => {
     const finalityThreshold = 2000; // Standard Transfer (Arc requires >=2000)
     const maxFee = ethers.parseUnits('0.5', 6);
 
-    // Capture Treasury balance BEFORE CCTP reimbursement for later verification
-    let _tsBalBefore = null;
-    try {
-      const assetAddr = TREASURY_ASSETS[asset];
-      const erc20Abi = ['function balanceOf(address) view returns (uint256)'];
-      const token = new ethers.Contract(assetAddr, erc20Abi, ARC_READ_PROVIDER);
-      const bal = await safeBalanceOf(token, TREASURY_VAULT_ADDRESS);
-      _tsBalBefore = parseFloat(ethers.formatUnits(bal, asset === 'cirbtc' ? 8 : 6));
-      console.log('[PRE-BALANCE CAPTURE]', { asset, balanceBefore: _tsBalBefore, vaultAddress: TREASURY_VAULT_ADDRESS });
-    } catch(e) {
-      _err('[PRE-BALANCE CAPTURE FAILED]', e.shortMessage || e.message || e);
-      // Balance capture failed — reimbursement verification will use attestation-only fallback
-    }
-
-    await verifyCurrentChain(fromChain.chainId, 'Turbo depositForBurn');
-
-    let burnGas;
-    try { burnGas = await tmContract.depositForBurn.estimateGas(amtBig, toConfig.domain, destAddr32, fromConfig.usdc, zeroCaller32, maxFee, finalityThreshold); burnGas = burnGas * 150n / 100n; }
-    catch(_) { burnGas = 400000n; _log('[Turbo] estimateGas failed for depositForBurn, using fallback 400000'); }
-    const burnTx = await tmContract.depositForBurn(
-      amtBig, toConfig.domain, destAddr32, fromConfig.usdc,
-      zeroCaller32, maxFee, finalityThreshold, { gasLimit: burnGas }
-    );
+    // Domain-separate new burns, including self-transfers, from historical
+    // untagged burns that might already have a payout under a legacy ID.
+    const burn=tmContract.depositForBurnWithHook;
+    const args=[amtBig,toConfig.domain,destAddr32,fromConfig.usdc,zeroCaller32,maxFee,finalityThreshold];
+    args.push(TreasuryIntegrity.recipientHook(ethers,userAddress));
+    const burnGas=(await burn.estimateGas(...args))*150n/100n;
+    await sourceCheck();
+    await VaultChain.engine.requireFresh(asset,amtBig);
+    await sourceCheck();
+    const burnTx=await burn(...args,{gasLimit:burnGas});
+    VaultStore.mutate(s=>{
+      s.burnJournal ||= {};
+      s.burnJournal[burnTx.hash]={asset,amount,userAddress,srcChain,dstChain,sender,txHash:burnTx.hash,sourceDomain:fromConfig.domain};
+    });
     const burnReceipt = await burnTx.wait();
     if (!burnReceipt || burnReceipt.status !== 1) throw new Error('depositForBurn failed on-chain');
 
@@ -46939,11 +46715,13 @@ const FulfillerEngine = (() => {
       _log('[CCTP] Message hash stored on intent:', cctpMessageHash);
     }
 
-    // Store pre-reimbursement Treasury balance on intent for later verification
-    if (_tsBalBefore !== null) {
-      RepaymentContract._storePreBalance(intentId, _tsBalBefore);
-    }
-
+    const created=VaultStore.get().intents.find(i=>i.id===intentId);
+    VaultStore.mutate(s=>{
+      // The burn is confirmed. A previous read is not a spend permit.
+      s.holds[intentId]={asset,atomic:String(amtBig),state:'reserved'};
+      created.sender=sender;
+      delete s.burnJournal[burnTx.hash];
+    });
     // ── Step 2: Switch to ARC for TreasuryVault fulfillAndPay ──
     if (onProgress) onProgress(2, 'Switching to ARC for fulfillment...');
     try {
@@ -47015,20 +46793,24 @@ const FulfillerEngine = (() => {
       _callTurboRelayer(intentId, intentAfter);
     }
     vaultRefreshUI();
-    return { intentId, txHash: burnTx.hash };
+    return {intentId,txHash:burnTx.hash,arcTxHash:intentAfter?.arcTxHash,
+      fulfilled:!!intentAfter?.arcTxHash && ['Fulfilled','Settling','Settled'].includes(intentAfter.status)};
   }
 
   async function _callTurboRelayer(intentId, intent) {
-    if (!intent) return;
+    if (!intent||intent._relayerTxHash) return;
     _log('[RELAYER] Calling backend relayer for intent:', intentId);
     try {
       // Fulfillment is delegated to the backend operator relayer with no user
       // signature — automatic, any wallet, popup-free (matches the original
       // working flow). The operator EOA is the trust anchor.
+      await prepareTreasuryPayout(intent);
+      await VaultChain.engine.requireFresh(intent.asset,intent.grossAtomic,intentId);
       const resp = await fetch('/api/relayer', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          sourceChainId:intent.sourceChainId,burnTxHash:intent.txHash,
           intentBytes32: intent.intentBytes32,
           asset: intent.asset,
           grossAmount: intent.grossAmount,
@@ -47059,6 +46841,7 @@ const FulfillerEngine = (() => {
 
   // ── Operator fulfillment poller — waits for operator to fulfill on-chain ──
   function _startOperatorFulfillmentPoller(intentId) {
+    if (_activePollerTimers['op-'+intentId])return _activePollerTimers['op-'+intentId];
     if (window.__SETTLEMENT_RECOVERY_READONLY) return;
     const maxPolls = 300; // ~30 minutes
     let pollCount = 0;
@@ -47071,7 +46854,7 @@ const FulfillerEngine = (() => {
     });
     _log('[OPERATOR] Polling started for intent:', intentId, '— checking on-chain every 6s');
 
-    const timer = setInterval(async () => {
+    const timer = setInterval(() => VaultChain.engine.once('operator:'+intentId,async () => {
       pollCount++;
       const now = Date.now();
       const intent = RepaymentContract.getAll().find(i => i.id === intentId || i.intentId === intentId);
@@ -47089,18 +46872,10 @@ const FulfillerEngine = (() => {
       try {
         const vaultContract = new ethers.Contract(TREASURY_VAULT_ADDRESS, TREASURY_VAULT_ABI, ARC_READ_PROVIDER);
         const state = await vaultContract.intentState(intent.intentBytes32);
-        // IntentState: 0=None, 1=Created, 2=Fulfilled, 3=Settled, 4=Failed
-        if (Number(state) === 2) { // Fulfilled
-          clearInterval(timer);
-          delete _activePollerTimers['op-' + intentId];
-          _log('[OPERATOR] Fulfillment detected on-chain for intent:', intentId);
-          VaultStore.lockFunds(intent.asset, intent.grossAmount);
-          VaultStore.addTurboFee(intent.asset, intent.feeAmount);
-          VaultStore.addVolume('turbo', intent.grossAmount);
-          VaultStore.mutate(s => {
-            const i = s.intents.find(x => x.id === intentId || x.intentId === intentId);
-            if (i) { i.status = 'Fulfilled'; i.arcFulfillmentTimestamp = Date.now(); i.updatedAt = Date.now(); i.lastPollAt = now; }
-          });
+        if (Number(state)===2 || Number(state)===3) {
+          await recoverTreasuryPayout(intent);
+          clearInterval(timer);delete _activePollerTimers['op-'+intentId];
+          VaultStore.mutate(()=>{intent.status='Fulfilled';intent.updatedAt=Date.now();});
           RepaymentContract.initiateSettlement(intentId, intent.cctpMsgHash || intent.txHash, intent.sourceDomain);
           _startSettlementPoller(intentId, null, intent.txHash || intent.cctpMsgHash);
           vaultRefreshUI();
@@ -47119,7 +46894,7 @@ const FulfillerEngine = (() => {
       }
 
       // ── Attempt auto-fulfill if connected wallet is an operator on ARC ──
-      if (!intent._opFulfillAttempted && signer && activeChainId === 5042) {
+      if (!intent._opFulfillAttempted && !intent._relayerTxHash && signer && activeChainId === 5042) {
         const isOp = await checkOnChainOperator(walletAddress);
         if (isOp) {
           intent._opFulfillAttempted = true;
@@ -47132,17 +46907,17 @@ const FulfillerEngine = (() => {
             const vaultAbi = TREASURY_VAULT_ABI;
             const assetAddr = TREASURY_ASSETS[intent.asset];
             const decimals = intent.asset === 'cirbtc' ? 8 : 6;
-            const rawGross = ethers.parseUnits(intent.grossAmount.toFixed(decimals), decimals);
-            const rawFee   = ethers.parseUnits(intent.feeAmount.toFixed(decimals), decimals);
+            await prepareTreasuryPayout(intent);
+            const rawGross=BigInt(intent.grossAtomic),rawFee=BigInt(intent.feeAtomic);
+            await recheckTreasuryPayout(intent);
             const vaultWrite = new ethers.Contract(TREASURY_VAULT_ADDRESS, vaultAbi, signer);
             const tx = await vaultWrite.fulfillAndPayWithFee(assetAddr, rawGross, rawFee, intent.intentBytes32, intent.userAddress);
             _log('[OPERATOR] Fulfill TX sent:', tx.hash);
+            VaultStore.mutate(()=>{intent._relayerTxHash=tx.hash;});
             const receipt = await tx.wait();
             if (receipt && receipt.status === 1) {
               _log('[OPERATOR] Fulfill confirmed — TX:', tx.hash);
-              VaultStore.lockFunds(intent.asset, intent.grossAmount);
-              VaultStore.addTurboFee(intent.asset, intent.feeAmount);
-              VaultStore.addVolume('turbo', intent.grossAmount);
+              await recordTreasuryPayout(intent,receipt,tx);
               VaultStore.mutate(s => {
                 const i = s.intents.find(x => x.id === intentId || x.intentId === intentId);
                 if (i) { i.status = 'Fulfilled'; i.arcTxHash = tx.hash; i.arcFulfillmentTimestamp = Date.now(); i.updatedAt = Date.now(); i.settlementError = null; }
@@ -47173,13 +46948,14 @@ const FulfillerEngine = (() => {
       } else {
         vaultRefreshUI();
       }
-    }, INTERVAL);
+    }).catch(e=>_warn('Treasury recovery',e.message)), INTERVAL);
 
-    if (!_activePollerTimers) _activePollerTimers = {};
+
     _activePollerTimers['op-' + intentId] = timer;
   }
 
   function _startSettlementPoller(intentId, fromConfig, burnTxHash) {
+    if (_activePollerTimers[intentId])return _activePollerTimers[intentId];
     if (window.__SETTLEMENT_RECOVERY_READONLY) return;
     const maxPolls = 180; // ~15 minutes (18 min total)
     let pollCount = 0;
@@ -47191,7 +46967,7 @@ const FulfillerEngine = (() => {
       if (i) { i.lastPollAt = Date.now(); i.pollCount = 0; i.lastError = null; }
     });
 
-    const timer = setInterval(async () => {
+    const timer = setInterval(() => VaultChain.engine.once('settle:'+intentId,async () => {
       pollCount++;
       const now = Date.now();
       const intent = RepaymentContract.getAll().find(i => i.id === intentId || i.intentId === intentId);
@@ -47241,61 +47017,11 @@ const FulfillerEngine = (() => {
           _log('[TSE] enqueue mint — intent=' + intentId);
           _log('[Settlement:PhaseA] enqueued intent=' + intentId + ' to TreasurySettlementExecutor');
         }
-        // Check on-chain Treasury balance increase (relayer may have processed)
-        try {
-          const assetAddr = TREASURY_ASSETS[intent.asset || 'usdc'];
-          if (assetAddr && ARC_READ_PROVIDER) {
-            const token = new ethers.Contract(assetAddr, ['function balanceOf(address) view returns (uint256)'], ARC_READ_PROVIDER);
-            const _rawBal = await safeBalanceOf(token, TREASURY_VAULT_ADDRESS);
-            const currentBal = parseFloat(ethers.formatUnits(_rawBal, intent.asset === 'cirbtc' ? 8 : 6));
-            const preBal = intent._preBalance;
-            if (preBal !== null && preBal !== undefined && (currentBal - preBal) >= 0) {
-              // Treasury balance restored — settlement confirmed on-chain
-              // CRITICAL: verifyAndSettle must complete BEFORE clearing timer
-              try {
-                await RepaymentContract.verifyAndSettle(intentId, {
-                  attestation: intent._attestationSig, amount: intent.amount,
-                  message: intent._attestationMsg, mintTxHash: intent._mintTxHash || null
-                });
-                // Only clear timer AFTER successful settlement
-                clearInterval(timer);
-                delete _activePollerTimers[intentId];
-                vaultRefreshUI();
-                VaultChain.fetchVaultBalances().then(vaultRefreshUI);
-                return;
-              } catch(settleErr) {
-                const errMsg = (settleErr.shortMessage || settleErr.message || '').toLowerCase();
-                if (errMsg.includes('duplicate') || errMsg.includes('already') || settleErr.status === 'already-processed' || settleErr.duplicate) {
-                  // ── Duplicate means already settled on-chain — mark success ──
-                  _log('[SETTLEMENT] Duplicate settlement detected — marking as processed:', intentId);
-                  VaultStore.mutate(s => {
-                    const i = s.intents.find(x => x.id === intentId || x.intentId === intentId);
-                    if (i) {
-                      i.status = 'Settled';
-                      i.settlementTxHash = i.settlementTxHash || 'already-processed';
-                      i.settledAt = Date.now();
-                      i.updatedAt = Date.now();
-                      i._treasuryReimbursed = true;
-                      i.settlementError = null;
-                      i.lastError = null;
-                      i.memo = i.memo ?? (typeof ElligenteMemo !== 'undefined' ? ElligenteMemo.generate('REPAY', intentId, i.asset, i.amount) : null);
-                    }
-                  });
-                  clearInterval(timer);
-                  delete _activePollerTimers[intentId];
-                  vaultRefreshUI();
-                  _log('[SETTLEMENT] Treasury reimbursed (duplicate → already settled on-chain)');
-                  return;
-                }
-                _err('[Settlement:PhaseA] verifyAndSettle failed (will retry):', settleErr.shortMessage || settleErr.message || settleErr);
-                VaultStore.mutate(s => { const i = s.intents.find(x => x.id === intentId || x.intentId === intentId); if (i) i.lastError = 'Settle retry: ' + (settleErr.shortMessage || settleErr.message || String(settleErr)).slice(0, 120); });
-                // Timer NOT cleared — poller will retry next tick
-              }
-            }
-          }
-        } catch(e) {
-          _err('[Settlement:PhaseA] Treasury balance check FAILED:', e.shortMessage || e.message || e);
-          VaultStore.mutate(s => { const i = s.intents.find(x => x.id === intentId || x.intentId === intentId); if (i) i.lastError = 'Treasury balance check error: ' + (e.shortMessage || e.message || String(e)).slice(0, 120); });
+        // Match the payout and mint receipts before finalizing.
+        const settled=await RepaymentContract.verifyAndSettle(intentId,{message:intent._attestationMsg,mintTxHash:intent._mintTxHash});
+        if(settled.status==='Fully Settled'){
+          clearInterval(timer);delete _activePollerTimers[intentId];
+          await VaultChain.fetchVaultBalances();vaultRefreshUI();return;
         }
         // If we have attestation cached but neither minted nor confirmed, keep polling
         // DO NOT markFailed — CCTP relayer may take longer than expected
@@ -47366,16 +47092,7 @@ const FulfillerEngine = (() => {
                   msgHash: msg.messageHash, message: msg.message
                 });
               } catch(e) {
-                const em = (e.shortMessage || e.message || '');
-                if (em.toLowerCase().includes('duplicate') || e.duplicate) {
-                  _log('[SETTLEMENT] PhaseB — duplicate settlement (already processed on-chain)');
-                  VaultStore.mutate(s => {
-                    const i = s.intents.find(x => x.id === intentId || x.intentId === intentId);
-                    if (i) { i.status = 'Settled'; i.settlementTxHash = i.settlementTxHash || 'already-processed'; i.settledAt = Date.now(); i.updatedAt = Date.now(); i._treasuryReimbursed = true; i.lastError = null; i.memo = i.memo ?? (typeof ElligenteMemo !== 'undefined' ? ElligenteMemo.generate('REPAY', intentId, i.asset, i.amount) : null); }
-                  });
-                } else {
-                  VaultStore.mutate(s => { const i = s.intents.find(x => x.id === intentId || x.intentId === intentId); if (i) i.lastError = 'Settle tx: ' + (e.shortMessage || e.message); });
-                }
+                VaultStore.mutate(()=>{intent.lastError=e.message;});
               }
               // Check if fully settled; if so, stop poller
               const updated = RepaymentContract.getAll().find(i => i.id === intentId || i.intentId === intentId);
@@ -47417,16 +47134,42 @@ const FulfillerEngine = (() => {
         return;
       }
       vaultRefreshUI();
-    }, INTERVAL);
+    }).catch(e=>_warn('Treasury recovery',e.message)), INTERVAL);
 
     _activePollerTimers[intentId] = timer;
     return timer;
   }
 
   // ── Recovery: finalize or resume polling for all intents stuck in Settling ──
+  async function resumeBurns(){
+    for(const burn of Object.values(VaultStore.get().burnJournal||{})){
+      try{
+        const {source,cfg}=treasurySource(burn);
+        const provider=getCachedProvider(cfg.rpc);
+        const receipt=await provider.getTransactionReceipt(burn.txHash);
+        if(!receipt)continue;
+        if(receipt.status!==1){VaultStore.mutate(()=>{burn.error='Source transaction reverted';});continue;}
+        const atomic=String(TreasuryIntegrity.parse(burn.amount,6));
+        const identity=TreasuryIntegrity.burnId(ethers,source,burn.txHash);
+        const tx=await provider.getTransaction(burn.txHash);
+        TreasuryIntegrity.verifyBurn(ethers,{tx,receipt,source,domain:cfg.domain,token:cfg.usdc,messenger:cfg.tokenMessenger,
+          transmitter:cfg.messageTransmitter,vault:TREASURY_VAULT_ADDRESS,amount:atomic,recipient:burn.userAddress,
+          intent:identity,txHash:burn.txHash});
+        const intent=VaultStore.get().intents.find(i=>i.txHash===burn.txHash);
+        const id=intent?.id??RepaymentContract.createIntent(burn);
+        VaultStore.mutate(s=>{
+          s.holds[id] ||= {asset:burn.asset,atomic,state:'reserved'};
+          delete s.burnJournal[burn.txHash];
+        });
+        if(!intent||intent.status==='Created')_startOperatorFulfillmentPoller(id);
+      }catch(e){_warn('Burn reconciliation pending',e.message);}
+    }
+  }
+
   function recoverSettlingIntents() {
-    const settling = RepaymentContract.getAll().filter(i => ['Settling','Awaiting Reimbursement'].includes(i.status));
-    if (settling.length === 0) return;
+    VaultChain.engine.once('burn-journal',resumeBurns).catch(e=>_warn('Burn journal',e.message));
+    const settling = RepaymentContract.getAll().filter(i => ['Fulfilled','Settling','Awaiting Reimbursement'].includes(i.status)&&i.txHash);
+    for(const i of settling)if(i.status==='Fulfilled')RepaymentContract.initiateSettlement(i.id,i.txHash,i.sourceDomain);
     _log('[Recovery] Found ' + settling.length + ' stuck Settling/Awaiting intent(s)...');
 
     const DOMAIN_LOOKUP = { 'ethereum':0, 'base':6, 'arbitrum':3, 'optimism':2, 'polygon':7 };
@@ -47445,7 +47188,7 @@ const FulfillerEngine = (() => {
           _warn('[Recovery] Finalize failed for ' + intent.id + ':', e.message);
         }
         vaultRefreshUI();
-        return;
+        if(intent.status==='Settled')return;
       }
 
       if (intent.sourceDomain === undefined || intent.sourceDomain === null) {
@@ -47481,7 +47224,15 @@ const FulfillerEngine = (() => {
     const created = RepaymentContract.getAll().filter(i => ['Created','Awaiting Operator'].includes(i.status) && i.txHash && i.sourceDomain !== undefined && i.sourceDomain !== null);
     created.forEach(intent => {
       if (_activePollerTimers && _activePollerTimers['op-' + intent.id]) return;
-      if (intent.arcTxHash) return; // already fulfilled
+      if(intent.arcTxHash){
+        VaultChain.engine.once('recover-paid:'+intent.id,async()=>{
+          await recoverTreasuryPayout(intent);
+          VaultStore.mutate(()=>{intent.status='Fulfilled';});
+          RepaymentContract.initiateSettlement(intent.id,intent.txHash,intent.sourceDomain);
+          _startSettlementPoller(intent.id,null,intent.txHash);
+        }).catch(e=>_warn('Payment reconciliation',e.message));
+        return;
+      }
       _log('[Recovery] Resuming operator poller for:', intent.id);
       _startOperatorFulfillmentPoller(intent.id);
     });
@@ -47513,7 +47264,7 @@ const FulfillerEngine = (() => {
     if (queued > 0) _log('[SubmitAttestations] Enqueued ' + queued + ' intent(s) for Treasury relayer');
   }
 
-  return { execute, recoverSettlingIntents, _startSettlementPoller, _startOperatorFulfillmentPoller, submitPendingAttestations };
+  return { execute, resumeBurns, recoverSettlingIntents, _startSettlementPoller, _startOperatorFulfillmentPoller, submitPendingAttestations };
 })();
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -47526,20 +47277,22 @@ const FulfillerEngine = (() => {
 // ═══════════════════════════════════════════════════════════════════════════
 const TreasurySettlementExecutor = (() => {
   const _queue = [];
-  const QUEUE_KEY = 'elli_tse_queue';
+  const QUEUE_KEY = 'elli_tse_queue:'+TreasuryIntegrity.scope(TreasuryConfig);
+  let queueError=null;
   const COOLDOWN_MS = 30000;   // 30s between receiveMessage attempts per intent
   const _lastTxAttempt = {};    // intentId → timestamp of last receiveMessage attempt
 
   function _loadQueue() {
     try {
-      const raw = localStorage.getItem(QUEUE_KEY);
+      const raw = localStorage.getItem(QUEUE_KEY)??localStorage.getItem('elli_tse_queue');
       if (raw) { const arr = JSON.parse(raw); arr.forEach(t => { if (!_queue.find(q => q.intentId === t.intentId)) _queue.push(t); }); }
       if (_queue.length > 0) _log('[TSE] Loaded ' + _queue.length + ' pending settlement(s) from storage');
-    } catch(e) { /* ignore */ }
+    } catch(e) { queueError=e;_warn('Settlement queue requires reconciliation',e.message); }
   }
 
   function _saveQueue() {
-    try { localStorage.setItem(QUEUE_KEY, JSON.stringify(_queue.slice(0, 50))); } catch(e) { _warn('[TSE] save error:', e?.message||e); }
+    if(queueError)throw queueError;
+    try { localStorage.setItem(QUEUE_KEY, JSON.stringify(_queue)); } catch(e) { _warn('[TSE] save error:', e?.message||e); }
   }
 
   function enqueue(intentId, messageBytes, attestationSig, resetRetries) {
@@ -47570,12 +47323,12 @@ const TreasurySettlementExecutor = (() => {
       if (!arcCfg) return false;
       const mtAbi = ['function usedNonces(bytes32) view returns (uint256)'];
       const mt = new ethers.Contract(arcCfg.messageTransmitter, mtAbi, ARC_READ_PROVIDER);
-      const msgHash = ethers.keccak256(messageBytes);
+      const msgHash = ethers.dataSlice(messageBytes,12,44);
       const nonce = await mt.usedNonces(msgHash);
       const minted = Number(nonce) > 0;
       if (minted) _log('[TSE] CHECK_NONCE already used — nonce=' + nonce);
       return minted;
-    } catch(e) { _log('[TSE] CHECK_NONCE failed:', e.message||e); return false; }
+    } catch(e) { _warn('[TSE] CHECK_NONCE failed:', e.message||e); return null; }
   }
 
   async function _processQueue() {
@@ -47608,35 +47361,17 @@ const TreasurySettlementExecutor = (() => {
         }
 
         // ── STEP 1: Read-only nonce check (NO wallet interaction) ──
+        try{await verifiedAttestation(intent,task.messageBytes);}
+        catch(error){task.lastError=error.message;_saveQueue();continue;}
         const alreadyMinted = await _checkNonce(task.messageBytes);
-        if (alreadyMinted) {
-          _log('[SETTLEMENT] Nonce already consumed — intent=' + task.intentId);
-          VaultStore.mutate(s => {
-            const i = s.intents.find(x => x.id === task.intentId || x.intentId === task.intentId);
-            if (i) { i._attestationSubmitted = true; i._mintTxHash = 'already-processed'; i.settlementTxHash = 'already-processed'; i.settlementError = null; i.lastAttempt = Date.now(); }
-          });
-          try {
-            await RepaymentContract.verifyAndSettle(task.intentId, { attestation: task.attestationSig, mintTxHash: 'already-processed' });
-            _log('[SETTLEMENT] Marked Treasury reimbursed (nonce already consumed)');
-          } catch(e) { _log('[TSE] settle attempt for ' + task.intentId + ':', e.message||e); }
-          const idx = _queue.indexOf(task); if (idx !== -1) _queue.splice(idx, 1); _saveQueue(); vaultRefreshUI(); continue;
-        }
-
-        // ── STEP 1.5: Validate sourceDomain & destinationDomain from messageBytes (read-only) ──
-        if (task.messageBytes && task.messageBytes.length >= 20) {
-          try {
-            const header20 = ethers.dataSlice(task.messageBytes, 0, 20);
-            const [version, parsedSourceDomain, parsedDestDomain] = ethers.AbiCoder.defaultAbiCoder().decode(
-              ['uint32', 'uint32', 'uint32'],
-              ethers.dataSlice(header20, 0, 12)
-            );
-            const _valIntent = RepaymentContract.getAll().find(i => i.id === task.intentId || i.intentId === task.intentId);
-            const expectedDomain = _valIntent?.sourceDomain;
-            _log('[CCTP] Message validation — version=' + version + ' sourceDomain=' + parsedSourceDomain + ' expected=' + expectedDomain + ' destDomain=' + parsedDestDomain);
-            if (Number(parsedSourceDomain) === 0) _log('[CCTP] sourceDomain=0 accepted');
-            if (Number(parsedDestDomain) !== 26) _log('[CCTP] WARNING: destDomain not ARC — parsed=' + parsedDestDomain);
-            if (expectedDomain !== undefined && expectedDomain !== null && Number(parsedSourceDomain) !== Number(expectedDomain)) _log('[CCTP] WARNING: sourceDomain mismatch — parsed=' + parsedSourceDomain + ' expected=' + expectedDomain);
-          } catch(_ve) { _log('[CCTP] Message validation skipped:', _ve.message||_ve); }
+        if(alreadyMinted==null){task.lastError='Nonce unavailable';_saveQueue();continue;}
+        if(alreadyMinted){
+          const verified=await RepaymentContract.verifyAndSettle(task.intentId,{message:task.messageBytes});
+          if(verified.status==='Fully Settled'){
+            const idx=_queue.indexOf(task);
+            if(idx!==-1)_queue.splice(idx,1);
+          }else task.lastError='Awaiting matching mint receipt';
+          _saveQueue();vaultRefreshUI();continue;
         }
 
         // Update intent error/attempt info for UI
@@ -47686,7 +47421,7 @@ const TreasurySettlementExecutor = (() => {
               attestationSignature: task.attestationSig,
               intentId: task.intentId,
               asset: intent?.asset ?? 'usdc',
-              amount: intent?.amount ?? 0,
+              amount: intent?.grossAmount ?? intent?.amount,
               userAddress: intent?.userAddress,
               applicationId: intent?.application || 'ELLIGENT',
               clientId: intent?.client || 'default',
@@ -47696,27 +47431,8 @@ const TreasurySettlementExecutor = (() => {
 
           const data = await resp.json();
 
-          if (data.success) {
-            if (data.status === 'already_processed') {
-              _log('[SETTLEMENT] receiveMessage duplicate detected — already minted on-chain (intent=' + task.intentId + ')');
-            } else {
-              _log('[SETTLEMENT] Treasury mint confirmed — tx:', data.txHash);
-              _log('[SETTLEMENT] Treasury reimbursement completed — mint tx:', data.txHash);
-            }
-            let verifiedTxHash = data.txHash || 'already-processed';
-            if (verifiedTxHash && verifiedTxHash !== 'already-processed' && ARC_READ_PROVIDER) {
-              let receiptConfirmed = false;
-              for (let _rc = 0; _rc < 4 && !receiptConfirmed; _rc++) {
-                if (_rc > 0) await new Promise(r => setTimeout(r, 3000));
-                try {
-                  const onChainReceipt = await ARC_READ_PROVIDER.getTransactionReceipt(verifiedTxHash);
-                  if (onChainReceipt && onChainReceipt.status === 1) { receiptConfirmed = true; _log('[SETTLEMENT] On-chain verification passed (attempt ' + (_rc+1) + ') — block:', onChainReceipt.blockNumber); }
-                } catch(ve) { _warn('[SETTLEMENT] Receipt check attempt ' + (_rc+1) + ' error:', ve.message || ve); }
-              }
-              if (!receiptConfirmed) {
-                _warn('[SETTLEMENT] TX not found on ARC_READ_PROVIDER after 4 attempts — storing hash anyway (relayer confirmed):', verifiedTxHash.slice(0, 14) + '…');
-              }
-            }
+          if (data.success && data.verified && ethers.isHexString(data.txHash,32)) {
+            const verifiedTxHash=data.txHash;
             VaultStore.mutate(s => {
               const i = s.intents.find(x => x.id === task.intentId || x.intentId === task.intentId);
               if (i) { i._attestationSubmitted = true; i._mintTxHash = verifiedTxHash; i.settlementTxHash = verifiedTxHash; i.settlementError = null; i.lastAttempt = Date.now(); i.mintBlockNumber = data.blockNumber ?? i.mintBlockNumber; i.memo = data.memo ?? i.memo; i.memoOnChain = data.memoOnChain ?? false; }
@@ -47731,6 +47447,9 @@ const TreasurySettlementExecutor = (() => {
                 client: data.client ?? intent?.client ?? 'default',
               });
             }
+            const confirmation=await RepaymentContract.verifyAndSettle(task.intentId,{message:task.messageBytes,mintTxHash:verifiedTxHash});
+            if(confirmation.status!=='Fully Settled')throw Error('Reimbursement pending verification');
+            if(!confirmation.duplicate) {
             try {
               if (typeof ApplicationLedger !== 'undefined') {
                 const _amt = intent?.amount ?? 0;
@@ -47740,10 +47459,7 @@ const TreasurySettlementExecutor = (() => {
                 ApplicationLedger.record({ application: _app, client: _cli, intentId: task.intentId, stage: ApplicationLedger.STAGES.VAULT_CREDIT, amount: _amt, asset: intent?.asset, status: 'Success', txHash: verifiedTxHash, bridge: 'CCTP' });
               }
             } catch (_) {}
-            try {
-              await RepaymentContract.verifyAndSettle(task.intentId, { attestation: task.attestationSig, mintTxHash: verifiedTxHash });
-              _log('[SETTLEMENT] Marking Treasury reimbursed — intent=' + task.intentId);
-            } catch(e) { _log('[SETTLEMENT] settle attempt:', e.message || e); }
+            }
             const idx = _queue.indexOf(task); if (idx !== -1) _queue.splice(idx, 1); _saveQueue(); vaultRefreshUI();
           } else {
             task.lastError = 'Relayer error: ' + (data.error || 'unknown');
@@ -47777,32 +47493,21 @@ const TreasurySettlementExecutor = (() => {
 const RebalancingEngine = (() => {
   function trigger(asset, reason) {
     VaultSecurity.checkRole('REBALANCER');
-    const cfg    = VaultStore.get().rebalConfig;
+    const cfg=VaultStore.get().rebalConfig;
+    const existing=VaultStore.get().rebalHistory.find(r=>r.asset===asset&&r.reason===reason&&r.status==='Awaiting confirmation'&&String(r.targetAmount)===String(cfg.target));
+    if(existing)return existing;
     const entry  = {
       id:         'RBL-' + Date.now().toString(36).toUpperCase(),
       asset, reason: reason || 'Manual',
       targetAmount: cfg.target,
-      status: 'Initiated',
+      status: 'Awaiting confirmation',
       createdAt: Date.now(), completedAt: null
     };
-    VaultStore.mutate(s => {
-      s.rebalHistory.unshift(entry);
-      if (s.rebalHistory.length > 100) s.rebalHistory.pop();
-    });
-    showToast('Rebalancing initiated: ' + asset.toUpperCase() + ' (' + reason + ')', 'success');
+    VaultStore.mutate(s=>{s.rebalHistory.unshift(entry);});
+    showToast('Rebalancing request recorded locally. Awaiting operator confirmation.', 'info');
     vaultRefreshUI();
-
-    // Simulate CCTP rebalance completing in ~12s
-    setTimeout(async () => {
-      VaultStore.mutate(s => {
-        const rb = s.rebalHistory.find(r => r.id === entry.id);
-        if (rb) { rb.status = 'Completed'; rb.completedAt = Date.now(); }
-      });
-      // Re-fetch to capture updated balance
-      await VaultChain.fetchVaultBalances();
-      vaultRefreshUI();
-    }, 12000);
-
+    // This control records a request. No cross-chain transaction is sent
+    // here, so neither elapsed time nor an unrelated deposit can settle it.
     return entry;
   }
 
@@ -47833,11 +47538,11 @@ const TurboExecutor = (() => {
     const avail = VaultAccounting.getTotalAvailable('usdc');
     const badge = document.getElementById('turbo-avail-badge');
     if (badge) {
-      if (avail > 1) {
+      if (avail > 0) {
         badge.innerHTML = '<i class="ti ti-bolt"></i> Treasury Pool Available (' + _fmt(avail) + ' USDC)';
         badge.className = 'turbo-avail-badge available';
       } else {
-        badge.innerHTML = '<i class="ti ti-alert-triangle"></i> Insufficient Treasury Liquidity';
+        badge.innerHTML = '<i class="ti ti-alert-triangle"></i> ' + (avail==null?vaultStatus(VaultAccounting.getAssetMetrics('usdc')):'Insufficient Treasury Liquidity');
         badge.className = 'turbo-avail-badge unavailable';
       }
     }
@@ -47845,13 +47550,15 @@ const TurboExecutor = (() => {
   }
 
   async function execute(srcChain, dstChain, asset, amount, userAddress, onStep) {
-    // Treasury Pool liquidity check
-    const avail = VaultAccounting.getTotalAvailable(asset);
-    if (avail < amount) {
-      throw new Error('Insufficient Treasury liquidity: ' + _fmt(avail) + ' available, need ' + amount);
-    }
-
-    return await FulfillerEngine.execute(srcChain, dstChain, asset, amount, userAddress, onStep);
+    const needed=TreasuryIntegrity.parse(amount,TreasuryIntegrity.decimals[asset]);
+    const owner=walletAddress;
+    if(execute.pending)throw Error('Turbo operation already in progress');
+    execute.pending=true;
+    try{
+      await VaultChain.engine.requireFresh(asset,needed);
+      if(owner!==walletAddress)throw Error('Source account changed');
+      return await FulfillerEngine.execute(srcChain,dstChain,asset,amount,userAddress,onStep);
+    }finally{execute.pending=false;}
   }
 
   return { execute, checkLiquidity };
@@ -47862,7 +47569,7 @@ function _fmt(n, dec) {
   if (n === null || n === undefined || isNaN(n)) return '—';
   if (n >= 1e6) return (n/1e6).toFixed(2) + 'M';
   if (n >= 1e3) return (n/1e3).toFixed(1) + 'K';
-  return n.toFixed(dec !== undefined ? dec : 2);
+  return Number(n).toFixed(dec !== undefined ? dec : 2);
 }
 function _setEl(id, val) { const e = document.getElementById(id); if (e) e.textContent = val; }
 function _setW(id, pct)  { const e = document.getElementById(id); if (e) e.style.width = Math.max(0, Math.min(100, pct || 0)).toFixed(1) + '%'; }
@@ -47879,60 +47586,101 @@ function showTrsSection(name) {
   else vaultRefreshUI();
 }
 
-function logFeeEvent(data) {
-  try {
-    var hist = JSON.parse(localStorage.getItem('arcpay_fee_history') || '[]');
-    hist.unshift({
-      module: data.module || 'Unknown',
-      amount: data.amount || 0,
-      feeAmount: data.feeAmount || 0,
-      asset: data.asset || 'USDC',
-      txHash: data.txHash || '',
-      feeTxHash: data.feeTxHash || '',
-      chain: 'Arc Mainnet',
-      ts: new Date().toISOString()
-    });
-    if (hist.length > 500) hist = hist.slice(0, 500);
-    localStorage.setItem('arcpay_fee_history', JSON.stringify(hist));
-  } catch(e) { _warn('[FeeLog] save error:', e.message); }
+async function logFeeEvent(data) {
+  const asset=String(data.asset||'').toLowerCase();
+  const txHash=data.feeTxHash||data.txHash;
+  if(!ethers.isHexString(txHash,32))return console.warn('No fee receipt identity');
+  const eventKey=[TreasuryIntegrity.scope(TreasuryConfig),asset,txHash.toLowerCase(),data.index??''].join(':');
+  const event={...data,scope:TreasuryIntegrity.scope(TreasuryConfig),eventKey,chainId:5042,
+    token:TREASURY_ASSETS[asset],vault:TREASURY_VAULT_ADDRESS,category:data.module,
+    operation:data.txHash||txHash,ts:new Date().toISOString(),status:'pending'};
+  function put(){
+    const hist=JSON.parse(localStorage.getItem('arcpay_fee_history')||'[]');
+    const existing=hist.find(e=>e.eventKey===eventKey);
+    if(existing){if(existing.status==='pending')Object.assign(existing,event);}
+    else hist.unshift(event);
+    localStorage.setItem('arcpay_fee_history',JSON.stringify(hist));
+  }
+  try{
+    put();
+    const receipt=await ARC_READ_PROVIDER.getTransactionReceipt(txHash);
+    if(!receipt)return;
+    if(Number((await ARC_READ_PROVIDER.getNetwork()).chainId)!==5042 || receipt.hash.toLowerCase()!==txHash.toLowerCase())throw Error('Wrong fee receipt');
+    if(receipt.status===0)event.status='reversed';
+    else {
+      const hits=receipt.logs.filter(l=>l.address.toLowerCase()===event.token?.toLowerCase()&&
+        l.topics[0]===ethers.id('Transfer(address,address,uint256)')&&!l.removed&&
+        l.topics[2]===ethers.zeroPadValue(TREASURY_VAULT_ADDRESS,32).toLowerCase());
+      if(receipt.status!==1||hits.length!==1||!Number.isSafeInteger(hits[0].index))throw Error('Fee transfer requires reconciliation');
+      event.index=hits[0].index;event.atomic=BigInt(hits[0].data).toString();
+      event.feeAmount=TreasuryIntegrity.format(event.atomic,TreasuryIntegrity.decimals[asset]);
+      event.status='confirmed';
+    }
+    put();renderFeeRevenue();
+  }catch(e){console.warn('Fee reconciliation pending',e.message);}
 }
 
 function renderFeeRevenue() {
   try {
     var hist = JSON.parse(localStorage.getItem('arcpay_fee_history') || '[]');
-    var byModule = { 'Payment Links':0, 'Invoices':0, 'Send Assets':0, 'MultiSend':0, 'CrossChain':0 };
-    hist.forEach(function(ev) {
-      var m = ev.module || '';
-      if (m in byModule) byModule[m] += (parseFloat(ev.feeAmount) || 0);
-      else byModule[m] = (byModule[m] || 0) + (parseFloat(ev.feeAmount) || 0);
-    });
-    var total = Object.values(byModule).reduce(function(a,b){return a+b;},0);
-    var set = function(id,v){ var el=document.getElementById(id); if(el) el.textContent=v; };
-    set('fr-paylinks', byModule['Payment Links'].toFixed(2));
-    set('fr-invoices', byModule['Invoices'].toFixed(2));
-    set('fr-send', byModule['Send Assets'].toFixed(2));
-    set('fr-multisend', byModule['MultiSend'].toFixed(2));
-    set('fr-total', total.toFixed(2));
+    const s=VaultStore.get();
+    const seen=new Set();
+    const visible=[];
+    if(!Array.isArray(hist))throw Error('Incompatible fee history');
+    const byModule=Object.create(null);
+    const total={usdc:0n,eurc:0n,cirbtc:0n};
+    let legacy=false;
+    for(const event of hist){
+      if(event?.scope && event.scope!==s.scope)continue;
+      if(!event || typeof event!=='object'){legacy=true;continue;}
+      const tx=event.feeTxHash||event.txHash;
+      const indexed=ethers.isHexString(tx,32)&&Number.isSafeInteger(event.index)&&event.index>=0;
+      const key=indexed?tx.toLowerCase()+':'+event.index:event.eventKey;
+      if(key&&seen.has(key))continue;
+      if(key)seen.add(key);
+      visible.push(event);
+      if(event.status==='reversed'||event.status==='pending')continue;
+      const a=String(event.asset||'').toLowerCase();
+      if(!indexed||event.scope!==s.scope||!TreasuryIntegrity.assets.includes(a)||event.status!=='confirmed'||
+        event.token?.toLowerCase()!==TREASURY_ASSETS[a].toLowerCase()||event.vault?.toLowerCase()!==TREASURY_VAULT_ADDRESS.toLowerCase()||
+        event.chainId!==5042){legacy=true;continue;}
+      const n=TreasuryIntegrity.uint(event.atomic);
+      byModule[event.module] ||= {usdc:0n,eurc:0n,cirbtc:0n};
+      byModule[event.module][a]+=n;total[a]+=n;
+    }
+    function label(values){
+      const value=VaultChain.engine.value(values||{usdc:0n,eurc:0n,cirbtc:0n});
+      if(legacy){value.complete=false;if(value.value==='0.00')value.value=null;}
+      return vaultUSD(value);
+    }
+    for(const [id,category] of [['paylinks','Payment Links'],['invoices','Invoices'],['send','Send Assets'],['multisend','MultiSend']])
+      _setEl('fr-'+id,label(byModule[category]));
+    _setEl('fr-total',label(total));
     var tbody = document.getElementById('fr-history-body');
     if (!tbody) return;
-    if (!hist.length) {
+    if (!visible.length) {
       tbody.innerHTML = '<tr><td colspan="5" style="padding:20px;text-align:center;color:var(--muted)">No fee events recorded yet</td></tr>';
       return;
     }
-    tbody.innerHTML = hist.slice(0, 100).map(function(ev) {
+    tbody.innerHTML = visible.slice(0, 100).map(function(ev) {
       var d = new Date(ev.ts);
       var date = d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-      var txShort = ev.feeTxHash ? (ev.feeTxHash.slice(0,8)+'...'+ev.feeTxHash.slice(-4)) : (ev.txHash ? (ev.txHash.slice(0,8)+'...'+ev.txHash.slice(-4)) : '—');
-      var txLink = ev.feeTxHash || ev.txHash || '';
+      var txLink=ethers.isHexString(ev.feeTxHash||ev.txHash,32)?ev.feeTxHash||ev.txHash:'';
+      const txShort=txLink.slice(0,8)+'...'+txLink.slice(-4);
       return '<tr style="border-top:1px solid var(--border)">' +
         '<td style="padding:6px 10px;color:var(--muted2)">' + date + '</td>' +
-        '<td style="padding:6px 10px;color:var(--text)">' + (ev.module||'—') + '</td>' +
-        '<td style="padding:6px 10px;text-align:right;color:var(--text)">' + (parseFloat(ev.amount)||0).toFixed(2) + ' ' + (ev.asset||'USDC') + '</td>' +
-        '<td style="padding:6px 10px;text-align:right;color:var(--green);font-weight:600">' + (parseFloat(ev.feeAmount)||0).toFixed(4) + ' ' + (ev.asset||'USDC') + '</td>' +
+        '<td style="padding:6px 10px;color:var(--text)">' + escHtml(String(ev.module||'—'))+' · '+escHtml(String(ev.status||'legacy')) + '</td>' +
+        '<td style="padding:6px 10px;text-align:right;color:var(--text)">' + escHtml(String(ev.amount??'—')) + ' ' + escHtml(String(ev.asset||'—')) + '</td>' +
+        '<td style="padding:6px 10px;text-align:right;color:var(--green);font-weight:600">' + escHtml(String(ev.feeAmount??'—')) + ' ' + escHtml(String(ev.asset||'—')) + '</td>' +
         '<td style="padding:6px 10px">' + (txLink ? '<a href="https://explorer.arc.io/tx/'+txLink+'" target="_blank" style="color:var(--blue);text-decoration:none;font-size:8px">'+txShort+'</a>' : '—') + '</td>' +
         '</tr>';
     }).join('');
-  } catch(e) { _warn('[FeeRevenue] render error:', e.message); }
+  } catch(e) {
+    for(const key of ['paylinks','invoices','send','multisend','total'])_setEl('fr-'+key,'—');
+    const tbody=document.getElementById('fr-history-body');
+    if(tbody)tbody.innerHTML='<tr><td colspan="5">Reconciliation required</td></tr>';
+    _warn('[FeeRevenue] render error:',e.message);
+  }
 }
 
 function setBridgeMode(mode) {
@@ -48876,8 +48624,9 @@ async function executeTurboBridge() {
   if (!walletAddress) { showToast('Connect wallet first', 'error'); return; }
   if (!signer) { showToast('Wallet signer not available', 'error'); return; }
 
-  const amount = parseFloat(document.getElementById('bridge-amount')?.value || '0');
-  if (!amount || amount <= 0) { showToast('Enter a valid amount', 'error'); return; }
+  const amount=document.getElementById('bridge-amount')?.value.trim();
+  try{if(!TreasuryIntegrity.parse(amount,6))throw Error('zero');}
+  catch(e){showToast('Enter a valid USDC amount','error');return;}
 
   const fromChain = CHAINS[bridgeFromIdx];
   const toChain   = CHAINS[bridgeToIdx];
@@ -48922,6 +48671,10 @@ async function executeTurboBridge() {
       (step, msg) => activateStep(step, msg)
     );
     if (result) {
+      if(!result.fulfilled){
+        showToast('Burn confirmed · Awaiting operator','info');
+        vaultRefreshUI();return;
+      }
       showToast('Turbo Bridge initiated — Tx: ' + shortAddr(result.txHash), 'success');
       stepEls.forEach(el => { if (el) { el.classList.remove('active'); el.classList.add('done'); }});
       vaultRefreshUI();
@@ -48944,9 +48697,13 @@ function toggleRebalancing(enabled) {
 }
 
 function saveRebalConfig() {
-  const min    = parseFloat(document.getElementById('rebal-min')?.value    || 10000);
-  const target = parseFloat(document.getElementById('rebal-target')?.value || 50000);
-  const emerg  = parseFloat(document.getElementById('rebal-emerg')?.value  || 5000);
+  const read=id=>TreasuryIntegrity.parse(document.getElementById('rebal-'+id).value.trim(),6);
+  let min,target,emerg;
+  try{
+    [min,target,emerg]=['min','target','emerg'].map(read);
+    if(emerg>min || min>target)throw Error('Expected emergency ≤ minimum ≤ target');
+    [min,target,emerg]=[min,target,emerg].map(v=>TreasuryIntegrity.format(v,6));
+  }catch(e){showToast(e.message,'error');return;}
   const tog    = document.getElementById('rebal-toggle');
   RebalancingEngine.saveConfig(min, target, emerg, tog?.checked || false);
 }
@@ -48956,20 +48713,8 @@ function triggerRebalance(chain, asset) {
 }
 
 async function vaultRefreshAll() {
-  showToast('Refreshing Treasury Vault data from chain...', 'success');
+  showToast('Refreshing Treasury Vault data from chain...', 'info');
   await VaultChain.fetchVaultBalances();
-
-  // Force on-chain Treasury reads when contract is configured
-  if (TREASURY_VAULT_ADDRESS && TREASURY_VAULT_ADDRESS !== '0x0000000000000000000000000000000000000000') {
-    try {
-      // Pre-fetch for the three assets
-      await Promise.all([
-        readTreasuryPoolData('usdc'),
-        readTreasuryPoolData('eurc'),
-        readTreasuryPoolData('cirbtc')
-      ]);
-    } catch (e) { _warn('catch', e?.message||e); }
-  }
 
   vaultRefreshUI();
 }
@@ -48995,6 +48740,7 @@ function _updateSecurityGrid() {
 
 // ── Master UI refresh ──────────────────────────────────────────────────
 async function vaultRefreshUI() {
+  if(document.getElementById('trs-fee-revenue')?.classList.contains('active'))renderFeeRevenue();
   try { _renderVaultConfig(); } catch(e) { _warn('vaultConfig', e); }
   try { _renderTicker();      } catch(e) { _warn('ticker', e); }
   try { _renderOverview();    } catch(e) { _warn('overview', e); }
@@ -49033,153 +48779,78 @@ function _renderVaultConfig() {
   if (wUnauthEl) wUnauthEl.remove();
 }
 
-function _renderTicker() {
-  const usdc   = VaultAccounting.getAssetMetrics('usdc');
-  const eurc   = VaultAccounting.getAssetMetrics('eurc');
-  const cirbtc = VaultAccounting.getAssetMetrics('cirbtc');
-  const stats  = VaultAccounting.getIntentStats();
-
-  const onChainUSDC = usdc.hasChainData ? usdc.total : null;
-  const onChainEURC = eurc.hasChainData ? eurc.total : null;
-  const onChainBTC  = cirbtc.hasChainData ? cirbtc.total : null;
-
-  const availUSDC = onChainUSDC !== null ? usdc.available : null;
-  const availEURC = onChainEURC !== null ? eurc.available : null;
-  const availBTC  = onChainBTC  !== null ? cirbtc.available : null;
-
-  const totalAvailUSD = (availUSDC !== null ? availUSDC : 0) * 1
-                      + (availEURC !== null ? availEURC : 0) * EURC_USD_RATE
-                      + (availBTC  !== null ? availBTC  : 0) * BTC_USD_PRICE;
-
-  // ── TREASURY BALANCE LOG ──────────────────────────
-  console.log('[TREASURY BALANCE]',
-    '\n  On-chain USDC: ', onChainUSDC !== null ? onChainUSDC.toFixed(6) : 'N/A',
-    '\n  Available USDC:', availUSDC !== null ? availUSDC.toFixed(6) : 'N/A',
-    '\n  Locked USDC:   ', usdc.locked.toFixed(6),
-    '\n  Pending USDC:  ', usdc.pendingSettlement.toFixed(6),
-    '\n  On-chain EURC: ', onChainEURC !== null ? onChainEURC.toFixed(6) : 'N/A',
-    '\n  On-chain cirBTC:', onChainBTC !== null ? onChainBTC.toFixed(6) : 'N/A',
-    '\n  Total Available (USD):', totalAvailUSD.toFixed(2)
-  );
-
-  _setEl('tk-usdc',       onChainUSDC !== null ? onChainUSDC.toFixed(6)     : '—');
-  _setEl('tk-eurc',       onChainEURC !== null ? onChainEURC.toFixed(6)     : '—');
-  _setEl('tk-cirbtc',     onChainBTC  !== null ? onChainBTC.toFixed(6)      : '—');
-  _setEl('tk-avail',      totalAvailUSD > 0 ? '$' + _fmt(totalAvailUSD)     : '—');
-  _setEl('tk-intents',    stats.total);
-  _setEl('tk-settlement', VaultAccounting.getSettlementRate() + '%');
+function vaultUSD(v){
+  return v.value==null?'—':(v.complete?'':'Partial ')+(v.proxies.length?'≈':'')+'$'+(v.value.length>16?_fmt(Number(v.value)):v.value);
 }
-
-function _renderOverview() {
-  const usdc   = VaultAccounting.getAssetMetrics('usdc');
-  const eurc   = VaultAccounting.getAssetMetrics('eurc');
-  const cirbtc = VaultAccounting.getAssetMetrics('cirbtc');
-  const tvl    = VaultAccounting.getTVL();
-  const fees   = VaultAccounting.getTotalFees();
-  const stats  = VaultAccounting.getIntentStats();
-
-  const availUSDC = usdc.hasChainData ? usdc.available : 0;
-  const availEURC = eurc.hasChainData ? eurc.available : 0;
-  const availBTC  = cirbtc.hasChainData ? cirbtc.available : 0;
-  const totalAvailUSD = availUSDC * 1 + availEURC * EURC_USD_RATE + availBTC * BTC_USD_PRICE;
-
-  _setEl('ov-tvl',         tvl > 0 ? '$' + _fmt(tvl) : '—');
-  _setEl('ov-tvl-sub',    'Raw on-chain balanceOf · 3 assets');
-  _setEl('ov-fees',       '$' + fees.toFixed(4));
-  _setEl('ov-fees-sub',   'Standard + Turbo + Settlement');
-  _setEl('ov-intents',    stats.pending);
-  _setEl('ov-intents-sub', stats.created + ' created · ' + stats.settling + ' settling');
-  _setEl('ov-settlement', VaultAccounting.getSettlementRate() + '%');
-
-  // Available liquidity (separate from on-chain raw balance)
-  const availEl = document.getElementById('ov-avail');
-  if (availEl) {
-    availEl.textContent = totalAvailUSD > 0 ? '$' + _fmt(totalAvailUSD) : '—';
+function vaultAmount(m,field){
+  if(!m.spendable && field==='available')return '—';
+  const raw=field==='available'?m.availableAtomic:m.atomic;
+  if(raw==null)return '—';
+  const value=TreasuryIntegrity.format(raw,m.decimals);
+  return value.length>17?Number(value).toExponential(5):value;
+}
+function vaultStatus(m){
+  if(m.reconciliation)return 'Reconciliation required';
+  return ({FRESH:'Confirmed',STALE:'Stale',UNKNOWN:'Unknown',ERROR:'Unavailable',LOADING:'Updating',RECOVERING:'Reconnecting'})[m.status];
+}
+function vaultDetail(id,m){
+  const el=document.getElementById(id);
+  if(!el)return;
+  const time=m.success?' · '+new Date(m.success).toLocaleTimeString():'';
+  const exact=m.atomic==null?'':TreasuryIntegrity.format(m.atomic,m.decimals);
+  el.title=[vaultStatus(m)+time,exact,m.error||m.reconciliation].filter(Boolean).join(' · ');
+  el.setAttribute('aria-label',el.title);
+  if(!m.hasChainData && m.atomic!=null)el.textContent=vaultAmount(m,'total')+' · '+vaultStatus(m);
+}
+function _renderTicker(){
+  for(const a of TreasuryIntegrity.assets){
+    const m=VaultAccounting.getAssetMetrics(a);
+    _setEl('tk-'+a,vaultAmount(m,'total'));
+    vaultDetail('tk-'+a,m);
   }
-  const availSubEl = document.getElementById('ov-avail-sub');
-  if (availSubEl) {
-    availSubEl.textContent = 'On-chain minus locked & pending';
+  _setEl('tk-avail',vaultUSD(VaultAccounting.valuation('available')));
+  _setEl('tk-intents',VaultAccounting.getIntentStats().total);
+  _setEl('tk-settlement',VaultAccounting.getSettlementRate()==null?'—':VaultAccounting.getSettlementRate()+'%');
+}
+function _renderOverview(){
+  const stats=VaultAccounting.getIntentStats();
+  const v=VaultAccounting.valuation('total'),fees=VaultAccounting.valuation('fees');
+  const rows=TreasuryIntegrity.assets.map(a=>VaultAccounting.getAssetMetrics(a));
+  _setEl('ov-tvl',vaultUSD(v));
+  _setEl('ov-tvl-sub',v.missing.length?'USD unavailable · '+v.missing.join(', '):v.proxies.length?'cirBTC · BTC/USD proxy':'Raw on-chain balanceOf · 3 assets');
+  _setEl('ov-fees',vaultUSD(fees));
+  _setEl('ov-fees-sub',fees.legacy?'Legacy fees · reconcile':'Standard + Turbo + Settlement');
+  _setEl('ov-intents',stats.pending);
+  _setEl('ov-intents-sub',stats.created+' created · '+stats.settling+' settling');
+  _setEl('ov-settlement-sub',stats.settled+' settled · '+stats.failed+' failed');
+  _setEl('ov-settlement',VaultAccounting.getSettlementRate()==null?'—':VaultAccounting.getSettlementRate()+'%');
+  _setEl('ov-avail',vaultUSD(VaultAccounting.valuation('available')));
+  const bad=rows.find(m=>!m.spendable);
+  _setEl('ov-avail-sub',bad?vaultStatus(bad)+' · '+bad.asset.toUpperCase():'Confirmed · '+new Date(Math.min(...rows.map(m=>m.success))).toLocaleTimeString());
+}
+function _renderAssetMetric(a,section){
+  const m=VaultAccounting.getAssetMetrics(a);
+  const id=section+'-'+(section==='liq'&&a==='cirbtc'?'btc':a)+'-',bar=(section==='liq'?'lsb-':'vbar-')+(a==='cirbtc'?'btc':a)+'-';
+  const total=m.total;
+  for(const field of ['total','avail','locked','pend']){
+    const el=document.getElementById(id+field);
+    if(el)el.style.overflowWrap='anywhere';
   }
+  _setEl(id+'total',vaultAmount(m,'total'));
+  vaultDetail(id+'total',m);
+  _setEl(id+'avail',vaultAmount(m,'available'));
+  const free=document.getElementById(id+'avail');
+  if(free)free.title=m.spendable?TreasuryIntegrity.format(m.availableAtomic,m.decimals):vaultStatus(m);
+  _setEl(id+'locked',m.hasChainData?TreasuryIntegrity.format(m.lockedAtomic,m.decimals):'—');
+  _setEl(id+'pend',m.hasChainData?TreasuryIntegrity.format(m.pendingAtomic,m.decimals):'—');
+  const util=VaultAccounting.getUtilization(a);
+  _setEl(id+'util',util==null?vaultStatus(m):util.toFixed(1)+'% utilized');
+  _setW(bar+'avail',m.spendable&&total?100*m.available/total:0);
+  _setW(bar+'locked',m.spendable&&total?100*m.locked/total:0);
+  _setW(bar+'pend',m.spendable&&total?Math.max(0,100*(total-m.available-m.locked)/total):0);
 }
-
-async function _renderAssetMetric(asset, fmtDec, prefix, suffix) {
-  // chainBalances (fed by fetchVaultBalances → balanceOf) is the single source of truth for total
-  const m = VaultAccounting.getAssetMetrics(asset);
-  // readTreasuryPoolData provides contract-level breakdown (locked, available, fees)
-  // but its "total" may differ from raw balanceOf — only use it for supplementary fields
-  let poolData = null;
-  try {
-    poolData = await readTreasuryPoolData(asset);
-  } catch (e) { _warn('silent-catch', e?.message||e); }
-
-  // total = raw balanceOf (never getAssetData.total) — this is the real on-chain balance
-  const onChain = m.total || 0;
-  // available/locked/pendingSettlement prefer poolData if available, else fall back to accounting
-  const available = (poolData && poolData.hasChainData) ? poolData.available : m.available;
-  const locked    = (poolData && poolData.hasChainData) ? poolData.locked    : m.locked;
-  const pendingSettlement = (poolData && poolData.hasChainData) ? (poolData.pendingSettlement || 0) : (m.pendingSettlement || 0);
-  const pendingRepayment  = m.pendingRepayment || 0;
-  const pendingCombined = pendingSettlement + pendingRepayment;
-
-  console.log('[TREASURY BALANCE] ' + asset.toUpperCase(),
-    '| On-chain:', onChain.toFixed(fmtDec),
-    '| Available:', available.toFixed(fmtDec),
-    '| Locked:', locked.toFixed(fmtDec),
-    '| Pending:', pendingCombined.toFixed(fmtDec)
-  );
-
-  const pctA  = onChain > 0 ? (available / onChain * 100) : 100;
-  const pctL  = onChain > 0 ? (locked / onChain * 100) : 0;
-  const pctP  = onChain > 0 ? (pendingCombined / onChain * 100) : 0;
-
-  const noData = !m.hasChainData && !(poolData && poolData.hasChainData);
-  const fmt = v => noData ? '—' : (prefix || '') + v.toFixed(fmtDec) + (suffix || '');
-
-  const barKey = asset === 'cirbtc' ? 'btc' : asset;
-  _setEl('vac-' + asset + '-total',  noData ? '—' : fmt(onChain));
-  _setEl('vac-' + asset + '-avail',  noData ? '—' : (available || 0).toFixed(fmtDec));
-  _setEl('vac-' + asset + '-locked', noData ? '—' : (locked || 0).toFixed(fmtDec));
-  _setEl('vac-' + asset + '-pend',   noData ? '—' : pendingCombined.toFixed(fmtDec));
-  _setW('vbar-' + barKey + '-avail',  noData ? 100 : pctA);
-  _setW('vbar-' + barKey + '-locked', noData ? 0   : pctL);
-  _setW('vbar-' + barKey + '-pend',   noData ? 0   : pctP);
-}
-
-async function _renderAssetCards() {
-  await _renderAssetMetric('usdc',   2, '$',  '');
-  await _renderAssetMetric('eurc',   2, '€',  '');
-  await _renderAssetMetric('cirbtc', 6, '',   ' BTC');
-}
-
-function _renderLiquidityMetric(asset, fmtDec) {
-  // Treasury Pools: USDC Pool, EURC Pool, cirBTC Pool
-  const m    = VaultAccounting.getAssetMetrics(asset);
-  const total = m.total;
-  const pendingCombined = (m.pendingSettlement || 0) + (m.pendingRepayment || 0);
-
-  const pctA  = total > 0 ? (m.available / total * 100) : 100;
-  const pctL  = total > 0 ? (m.locked / total * 100) : 0;
-  const pctP  = total > 0 ? (pendingCombined / total * 100) : 0;
-
-  const util  = VaultAccounting.getUtilization(asset);
-  const noData = !m.hasChainData;
-
-  const barKey = asset === 'cirbtc' ? 'btc' : asset;
-  _setEl('liq-' + asset + '-avail',  noData ? '—' : m.available.toFixed(fmtDec));
-  _setEl('liq-' + asset + '-locked', noData ? '—' : m.locked.toFixed(fmtDec));
-  _setEl('liq-' + asset + '-pend',   noData ? '—' : pendingCombined.toFixed(fmtDec));
-  _setEl('liq-' + asset + '-total',  noData ? '—' : total.toFixed(fmtDec));
-  _setEl('liq-' + asset + '-util',   noData ? '—' : util.toFixed(1) + '% utilized');
-  _setW('lsb-' + barKey + '-avail',  noData ? 100 : pctA);
-  _setW('lsb-' + barKey + '-locked', noData ? 0   : pctL);
-  _setW('lsb-' + barKey + '-pend',   noData ? 0   : pctP);
-}
-
-function _renderLiquidity() {
-  _renderLiquidityMetric('usdc',   2);
-  _renderLiquidityMetric('eurc',   2);
-  _renderLiquidityMetric('cirbtc', 6);
-}
+async function _renderAssetCards(){TreasuryIntegrity.assets.forEach(a=>_renderAssetMetric(a,'vac'));}
+function _renderLiquidity(){TreasuryIntegrity.assets.forEach(a=>_renderAssetMetric(a,'liq'));}
 
 function _renderIntentTable() {
   // Fulfiller stats
@@ -49204,8 +48875,8 @@ function _renderIntentTable() {
     const age = Math.round((Date.now() - i.createdAt) / 1000);
     const aS  = age < 60 ? age + 's' : age < 3600 ? Math.round(age/60) + 'm' : Math.round(age/3600) + 'h';
     const col = COLOR[i.status] || 'var(--muted2)';
-    const displayAmt = (i.grossAmount || i.amount || 0).toFixed(2);
-    const feeAmt = (i.feeAmount || 0) > 0 ? `<span style="font-size:7.5px;color:var(--yellow)"> -${i.feeAmount.toFixed(2)} fee</span>` : '';
+    const displayAmt = _fmt(i.grossAmount??i.amount,2);
+    const feeAmt = (i.feeAmount || 0) > 0 ? `<span style="font-size:7.5px;color:var(--yellow)"> -${Number(i.feeAmount).toFixed(2)} fee</span>` : '';
     const arcLink = i.arcTxHash
       ? `<a href="https://explorer.arc.io/tx/${i.arcTxHash}" target="_blank" style="color:var(--teal);font-size:8px;display:block" title="ARC payout tx">${shortAddr(i.arcTxHash)}</a>`
       : '';
@@ -49239,8 +48910,8 @@ function _renderIntentTable() {
 function _renderFastBridge() {
   // Treasury Pool liquidity (USDC Pool Available) — NOT connected wallet
   const pool = VaultAccounting.getAssetMetrics('usdc');
-  const avail = pool.available || 0;
-  const liqStr = avail > 0 ? '$' + _fmt(avail) : '—';
+  const avail = pool.available;
+  const liqStr = pool.spendable ? vaultAmount(pool,'available')+' USDC' : vaultStatus(pool);
 
   // Route cards now display real Treasury Vault liquidity
   _setEl('route-base-liq', liqStr);
@@ -49273,8 +48944,8 @@ function _renderFastBridge() {
     const arcBadge = i.arcTxHash
       ? `<a href="https://explorer.arc.io/tx/${i.arcTxHash}" target="_blank" style="color:var(--teal);font-size:8px;text-decoration:none" title="ARC payout tx">ARC ✓</a>`
       : '';
-    const displayAmt = (i.grossAmount || i.amount || 0).toFixed(2);
-    const feeStr = (i.feeAmount || 0) > 0 ? ` <span style="font-size:7.5px;color:var(--yellow)">(-${i.feeAmount.toFixed(2)})</span>` : '';
+    const displayAmt = _fmt(i.grossAmount??i.amount,2);
+    const feeStr = (i.feeAmount || 0) > 0 ? ` <span style="font-size:7.5px;color:var(--yellow)">(-${Number(i.feeAmount).toFixed(2)})</span>` : '';
     const errInfo = (i.settlementError || i.lastError)
       ? `<span style="font-size:7.5px;color:var(--red);max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${i.settlementError || i.lastError}">${(i.settlementError || i.lastError).slice(0,40)}</span>`
       : '';
@@ -49300,15 +48971,16 @@ function _renderRebalancing() {
   const btcPool  = VaultAccounting.getAssetMetrics('cirbtc');
 
   // Show Treasury USDC Pool available as the ARC side liquidity
-  _setEl('rcr-arc-balance',  usdcPool.hasChainData ? '$' + _fmt(usdcPool.available) : '—');
+  _setEl('rcr-arc-balance',  usdcPool.spendable ? _fmt(usdcPool.available)+' USDC' : '—');
   _setEl('rcr-base-balance', '—'); // Source chain (Base/Eth/Arb) liquidity is external to this Treasury
 
-  _setEl('rcr-arc-min',    '$' + _fmt(cfg.min));
-  _setEl('rcr-arc-target', '$' + _fmt(cfg.target));
-  _setEl('rcr-arc-emerg',  '$' + _fmt(cfg.emergency));
-  _setEl('rcr-base-min',    '$' + _fmt(cfg.min * 0.5));
-  _setEl('rcr-base-target', '$' + _fmt(cfg.target * 0.4));
-  _setEl('rcr-base-emerg',  '$' + _fmt(cfg.emergency * 0.4));
+  const threshold=(n,pct=100n)=>TreasuryIntegrity.format(TreasuryIntegrity.fee(TreasuryIntegrity.parse(n,6),pct*100n),6)+' USDC';
+  _setEl('rcr-arc-min',threshold(cfg.min));
+  _setEl('rcr-arc-target',threshold(cfg.target));
+  _setEl('rcr-arc-emerg',threshold(cfg.emergency));
+  _setEl('rcr-base-min',threshold(cfg.min,50n));
+  _setEl('rcr-base-target',threshold(cfg.target,40n));
+  _setEl('rcr-base-emerg',threshold(cfg.emergency,40n));
 
   // Toggle state
   const tog = document.getElementById('rebal-toggle');
@@ -49343,51 +49015,48 @@ function _renderRebalancing() {
 }
 
 function _renderAnalytics() {
-  const tvl    = VaultAccounting.getTVL();
-  // Analytics sourced exclusively from Treasury Pool data + intent history
-  const fees   = VaultStore.get().fees;
-  const vol    = VaultStore.get().bridgeVolume;
-  const stats  = VaultAccounting.getIntentStats();
-  const totalFees = VaultAccounting.getTotalFees();
-
-  const totalVol = (vol.standard||0) + (vol.turbo||0);
-  const turboPct = totalVol > 0 ? Math.round((vol.turbo||0) / totalVol * 100) : 0;
-  const stdPct   = 100 - turboPct;
-
+  const val=VaultAccounting.valuation;
+  const vol=VaultStore.get().bridgeVolume;
+  const stats=VaultAccounting.getIntentStats();
+  const turbo=val('volume','turbo'),standard=val('volume','standard');
+  const total=Number(turbo.value)+Number(standard.value);
+  const turboPct=total?Math.round(Number(turbo.value)*100/total):0;
+  const stdPct=total?100-turboPct:0;
   const usdc = VaultAccounting.getAssetMetrics('usdc');
   const util = VaultAccounting.getUtilization('usdc');
 
   const avgMs  = VaultAccounting.getAvgSettlementTime();
   const avgStr = !avgMs ? '—' : avgMs < 60000 ? Math.round(avgMs/1000) + 's' : Math.round(avgMs/60000) + 'm';
+  _setEl('an-tvl',vaultUSD(val('total')));
+  _setEl('an-tvl-sub',document.getElementById('ov-tvl-sub')?.textContent||'—');
+  for(const key of ['an-fees','rev-total'])_setEl(key,vaultUSD(val('fees')));
+  _setEl('an-turbo-vol',vaultUSD(turbo));
+  _setEl('an-std-vol',vaultUSD(standard));
+  _setEl('an-turbo-count',vol.turboCount+' bridges');
+  _setEl('an-std-count',vol.stdCount+' bridges');
+  _setEl('an-pending',stats.pending);
+  _setEl('an-completed',stats.settled);
+  _setEl('an-util',util==null?'—':util.toFixed(1)+'%');
+  _setEl('an-avg-settle',avgStr);
+  _setEl('an-turbo-pct',turbo.complete&&standard.complete?turboPct+'%':'—');
+  _setEl('an-std-pct',turbo.complete&&standard.complete?stdPct+'%':'—');
+  for(const [id,c] of [['std','standard'],['turbo','turbo'],['settle','settlement']])_setEl('rev-'+id,vaultUSD(val('fees',c)));
+  const tf=TreasuryIntegrity.totals(VaultStore.get(),'turbo');
+  for(const a of TreasuryIntegrity.assets)_setEl('rev-tf-'+a,TreasuryIntegrity.format(tf[a],TreasuryIntegrity.decimals[a])+' '+(a==='cirbtc'?'cirBTC':a.toUpperCase()));
 
-  _setEl('an-tvl',         tvl > 0 ? '$' + _fmt(tvl) : '—');
-  _setEl('an-fees',        '$' + totalFees.toFixed(4));
-  _setEl('an-turbo-vol',   '$' + _fmt(vol.turbo||0));
-  _setEl('an-turbo-count', (vol.turboCount||0) + ' bridges');
-  _setEl('an-std-vol',     '$' + _fmt(vol.standard||0));
-  _setEl('an-std-count',   (vol.stdCount||0) + ' bridges');
-  _setEl('an-pending',     stats.pending);
-  _setEl('an-completed',   stats.settled);
-  _setEl('an-util',        util.toFixed(1) + '%');
-  _setEl('an-avg-settle',  avgStr);
-  _setEl('an-turbo-pct',   turboPct + '%');
-  _setEl('an-std-pct',     stdPct + '%');
-  _setEl('rev-std',        '$' + (fees.standard||0).toFixed(4));
-  _setEl('rev-turbo',      '$' + (fees.turbo||0).toFixed(4));
-  _setEl('rev-settle',     '$' + (fees.settlement||0).toFixed(4));
-  _setEl('rev-total',      '$' + totalFees.toFixed(4));
-
-  // Turbo fee by asset
-  const tf = VaultStore.get().turboFeeCollected || {};
-  _setEl('rev-tf-usdc',    '$' + (tf.usdc||0).toFixed(4));
-  _setEl('rev-tf-eurc',    '$' + (tf.eurc||0).toFixed(4));
-  _setEl('rev-tf-cirbtc',  '$' + (tf.cirbtc||0).toFixed(6));
 }
 
 // ── Vault Init ─────────────────────────────────────────────────────────
 async function vaultInit() {
+  if(vaultInit.started)return;
+  vaultInit.started=true;
+  window.addEventListener('vault:sessionChanged',()=>{VaultChain.engine.invalidate();vaultRefreshUI();});
+  window.addEventListener('storage',event=>{
+    if(event.key!==VAULT_STORE_KEY)return;
+    VaultStore.load();VaultChain.engine.invalidate();VaultStore.hydrateReplaySet();vaultRefreshUI();
+  });
   VaultSecurity.load();
-  VaultStore.load();
+  VaultStore.get(); // never reset observations made during bootstrap
   VaultStore.hydrateReplaySet();
 
   vaultRefreshUI();
@@ -49397,11 +49066,8 @@ async function vaultInit() {
   try { TreasurySettlementExecutor.forceProcess(); } catch(e) { _warn('catch', e?.message||e); }
 
   await VaultChain.fetchVaultBalances();
-  if (TREASURY_VAULT_ADDRESS && TREASURY_VAULT_ADDRESS !== '0x0000000000000000000000000000000000000000') {
-    try { await Promise.all([readTreasuryPoolData('usdc'), readTreasuryPoolData('eurc'), readTreasuryPoolData('cirbtc')]); } catch(e) { _warn('silent-catch', e?.message||e); }
-  }
-  vaultRefreshUI();
-
+  await vaultRefreshUI();
+  vaultInit.ready=true;
   _chainSyncTreasury();
 
   document.getElementById('nav-treasury')?.addEventListener('click', async () => {
@@ -49419,10 +49085,15 @@ async function vaultInit() {
   _setInterval(async () => {
     if (document.getElementById('page-treasury')?.classList.contains('active')) {
       RebalancingEngine.autoCheck();
-      const age = Date.now() - (VaultStore.get().lastChainFetch || 0);
-      if (age > 30000) {
-        await VaultChain.fetchVaultBalances();
-      }
+      const due=TreasuryIntegrity.assets.filter(a=>{
+        const r=VaultChain.engine.info(a);
+        return Date.now()-(r.attempt||0)>=(r.error?15000:30000);
+      });
+      const requests=[...due.map(a=>VaultChain.engine.refresh(a)),VaultChain.engine.updatePrices()];
+      if(due.length)vaultRefreshUI();
+      const outcome=await Promise.allSettled(requests);
+      for(const r of outcome)if(r.status==='rejected')_warn('Treasury refresh',r.reason?.message);
+
       vaultRefreshUI();
       if (document.getElementById('trs-mint')?.classList.contains('active')) {
         try { mcRefreshQueue(); } catch(e) { _warn('catch', e?.message||e); }
@@ -49432,7 +49103,10 @@ async function vaultInit() {
 
   _setInterval(() => { try { _renderTicker(); } catch(e){ _warn('catch', e?.message||e); } }, 3000);
 
-  _setInterval(() => { _chainSyncTreasury(); }, 120000);
+  _setInterval(() => {
+    _chainSyncTreasury();
+    VaultChain.engine.once('burn-journal',FulfillerEngine.resumeBurns).catch(e=>_warn('Burn recovery',e.message));
+  }, 120000);
 }
 
 async function _chainSyncTreasury() {
@@ -49508,7 +49182,20 @@ const SettlementModule = (() => {
 
   // ── Cache for verification results (survives refresh within session) ──────
   let _verificationCache = {};
-  let _treasuryBalanceCache = { before: {}, after: {}, lastFetch: 0 };
+  function proven(i){
+    const receipt=VaultStore.get().holds[i.id]?.settled;
+    return !!receipt && receipt.txHash===i._reimbursementProof?.txHash &&
+      receipt.index===i._reimbursementProof?.index && i.status==='Settled' && i._reimbursementProof.onChainVerified;
+  }
+  function settlementValue(rows,paid=false){
+    const amounts={usdc:0n,eurc:0n,cirbtc:0n};
+    for(const i of rows){
+      const a=i.asset;
+      if(!TreasuryIntegrity.assets.includes(a))return '—';
+      amounts[a]+=paid?TreasuryIntegrity.uint(i._reimbursementProof.atomic):TreasuryIntegrity.parse(i.grossAmount??i.amount,TreasuryIntegrity.decimals[a]);
+    }
+    return rows.length?vaultUSD(VaultChain.engine.value(amounts)):'—';
+  }
 
   // ── Status mapping: old → new display ────────────────────────────────────
   const STATUS_MAP = {
@@ -49531,13 +49218,11 @@ const SettlementModule = (() => {
   ];
 
   function _displayStatus(intent) {
-    if (intent.verificationStatus === 'Verified On-Chain') return 'Treasury Reimbursed';
+    if(proven(intent))return 'Treasury Reimbursed';
+    if(intent.status==='Settled')return 'Awaiting Verification';
     if (intent.status === 'Failed') return 'Failed';
     const mapped = STATUS_MAP[intent.status] || intent.status;
     // If attestation exists and settled, map to Treasury Reimbursed
-    if (intent.status === 'Settled' && intent.attestation && intent.settlementTxHash) {
-      return 'Treasury Reimbursed';
-    }
     return mapped || 'Pending Burn';
   }
 
@@ -49547,13 +49232,7 @@ const SettlementModule = (() => {
       return { label:'Verification Failed', cls:'failed', icon:'ti-circle-x' };
     }
 
-    if (intent._dataSource === 'chain' || (intent.memoOnChain && intent._treasuryReimbursed)) {
-      return { label:'On-chain Verified', cls:'verified', icon:'ti-shield-check' };
-    }
-
-    if (intent._treasuryReimbursed || intent._reimbursementProof?.onChainVerified) {
-      return { label:'Verified On-Chain', cls:'verified', icon:'ti-shield-check' };
-    }
+    if(proven(intent))return {label:'Verified On-Chain',cls:'verified',icon:'ti-shield-check'};
 
     if (intent.attestation || intent.settlementTxHash) {
       return { label:'Awaiting Verification', cls:'awaiting', icon:'ti-clock-exclamation' };
@@ -49570,7 +49249,7 @@ const SettlementModule = (() => {
     getAuditEntries() {
       const intents = _loadIntents();
       return intents.filter(i => {
-        return !!(i._treasuryReimbursed || (i._reimbursementProof && i._reimbursementProof.onChainVerified));
+        return proven(i);
       }).map(i => ({
         intentId:        i.intentId || i.id || '—',
         application:     (i.application || 'ELLIGENT'),
@@ -49579,7 +49258,7 @@ const SettlementModule = (() => {
         attestationHash: (typeof i.attestation === 'string' ? i.attestation : (i.attestation?.attestation||i.cctpMsgHash||i._reimbursementProof?.attestationData||'—')),
         settlementTx:    i.settlementTxHash || i.settlementTx || '—',
         mintTxHash:      i.arcTxHash || i.arcTx || '—',
-        reimbursedAmount: typeof i.amount === 'number' ? i.amount : 0,
+        reimbursedAmount: TreasuryIntegrity.format(i._reimbursementProof.atomic,TreasuryIntegrity.decimals[i.asset])+' '+i.asset.toUpperCase(),
         memo:            i.memo ?? null,
         memoOnChain:     i.memoOnChain ?? false,
         verificationTimestamp: i.settledAt || i.verificationTimestamp || i.updatedAt || Date.now(),
@@ -49691,54 +49370,9 @@ const SettlementModule = (() => {
       return false;
     },
 
-    // Verify TreasuryVault balance restoration
-    async verifyTreasuryBalance(intent, asset) {
-      const intentId = intent.intentId || intent.id;
-      if (_verificationCache[intentId]?.treasuryVerified) return true;
-
-      if (typeof ARC_READ_PROVIDER === 'undefined' || typeof TREASURY_VAULT_ADDRESS === 'undefined') return false;
-      if (!TREASURY_VAULT_ADDRESS || TREASURY_VAULT_ADDRESS === '0x0000000000000000000000000000000000000000') return false;
-
-      try {
-        const assetAddr = typeof TREASURY_ASSETS !== 'undefined' ? TREASURY_ASSETS[asset] : null;
-        if (!assetAddr) return false;
-
-        const erc20Abi = ['function balanceOf(address) view returns (uint256)'];
-        const token = new ethers.Contract(assetAddr, erc20Abi, ARC_READ_PROVIDER);
-        const balance = await safeBalanceOf(token, TREASURY_VAULT_ADDRESS);
-        const decimals = asset === 'cirbtc' ? 8 : 6;
-        const balanceNum = parseFloat(ethers.formatUnits(balance, decimals));
-
-        _treasuryBalanceCache.after[asset] = balanceNum;
-        _treasuryBalanceCache.lastFetch = Date.now();
-
-        // Real verification: compare pre vs post balance if pre-balance was captured
-        const preBal = intent._preBalance;
-        if (preBal !== null && preBal !== undefined) {
-          const netChange = balanceNum - preBal;
-          // Treasury paid out ~amount via fulfillAndPayWithFee, CCTP should reimburse similar amount
-          // Net change >= 0 means Treasury was reimbursed
-          if (netChange >= 0) {
-            _verificationCache[intentId] = _verificationCache[intentId] || {};
-            _verificationCache[intentId].treasuryVerified = true;
-            _verificationCache[intentId].treasuryBalanceAfter = balanceNum;
-            _verificationCache[intentId].netChange = netChange;
-            return true;
-          }
-        }
-
-        // Fallback: check if already settled on-chain via _treasuryReimbursed flag
-        if (intent._treasuryReimbursed) {
-          _verificationCache[intentId] = _verificationCache[intentId] || {};
-          _verificationCache[intentId].treasuryVerified = true;
-          _verificationCache[intentId].treasuryBalanceAfter = balanceNum;
-          return true;
-        }
-
-        return false;
-      } catch(e) {
-        return false;
-      }
+    // Only a matching receiveMessage and Transfer prove reimbursement.
+    async verifyTreasuryBalance(intent,asset) {
+      return asset===intent.asset && proven(intent);
     },
 
     // Full verification pipeline (read-only — does NOT override verifyAndSettle authority)
@@ -49757,8 +49391,8 @@ const SettlementModule = (() => {
           const hasSettleTx  = !!(intent.settlementTxHash || intent.settlementTx);
 
           // Respect the authority: _treasuryReimbursed is only set by verifyAndSettle (on-chain proof)
-          const alreadyReimbursed = !!(intent._treasuryReimbursed);
-          const proofOk = alreadyReimbursed || (attestOk && hasBurnTx && hasArcTx && (tsyOk || hasSettleTx));
+          const alreadyReimbursed=proven(intent);
+          const proofOk=alreadyReimbursed && hasBurnTx && hasArcTx && hasSettleTx;
 
           results.push({
             intentId,
@@ -49818,14 +49452,7 @@ const SettlementModule = (() => {
   }
 
   function _saveIntents(intents) {
-    try {
-      const raw = localStorage.getItem(VAULT_KEY);
-      if (raw) {
-        const store = JSON.parse(raw);
-        store.intents = intents;
-        localStorage.setItem(VAULT_KEY, JSON.stringify(store));
-      }
-    } catch(e) { /* graceful */ }
+  VaultStore.mutate(s=>{s.intents=intents;});
   }
 
   // ── Age display ──────────────────────────────────────────────────────────
@@ -49998,8 +49625,7 @@ const SettlementModule = (() => {
     const failed   = intents.filter(i => i.status === 'Failed');
 
     // Pending value
-    const pendingVal = pending.reduce((sum,i) => sum + (typeof i.amount === 'number' ? i.amount : 0), 0);
-    _el('stl-kpi-pending-value', pendingVal > 0 ? '$' + pendingVal.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) : '—');
+    _el('stl-kpi-pending-value',settlementValue(pending));
     _el('stl-kpi-pending-count', pending.length + ' intent' + (pending.length!==1?'s':'') + ' pending');
 
     // Verified reimbursements (ONLY sum verified on-chain)
@@ -50007,8 +49633,7 @@ const SettlementModule = (() => {
       const vb = _verificationBadge(i);
       return vb.label === 'Verified On-Chain';
     });
-    const verifiedVal = verified.reduce((sum,i) => sum + (typeof i.amount === 'number' ? i.amount : 0), 0);
-    _el('stl-kpi-verified-reimb', verifiedVal > 0 ? '$' + verifiedVal.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) : '—');
+    _el('stl-kpi-verified-reimb',settlementValue(verified,true));
 
     // Avg settlement time
     const withTimes = settled.filter(i => i.createdAt && (i.settledAt||i.updatedAt));
@@ -50026,38 +49651,15 @@ const SettlementModule = (() => {
   // ── Render Treasury Exposure ─────────────────────────────────────────────
   async function _renderExposure(intents) {
     try {
-      let available = null, locked = null, feesEarned = null;
-      if (typeof readTreasuryPoolData === 'function') {
-        try {
-          const usdcData = await readTreasuryPoolData('usdc');
-          if (usdcData && usdcData.hasChainData) {
-            available  = usdcData.available;
-            locked     = usdcData.locked;
-            feesEarned = usdcData.feesEarned;
-          }
-        } catch(e) { /* fallback */ }
-      }
-
-      if (available === null) {
-        const lockedLocal = intents.filter(i => {
-          const ds = _displayStatus(i);
-          return ['Awaiting Attestation','Attestation Received'].includes(ds);
-        }).reduce((s,i) => s + (typeof i.amount === 'number' ? i.amount : 0), 0);
-        locked = lockedLocal;
-      }
-
-      const pendingRe = intents.filter(i => _displayStatus(i) === 'Attestation Received')
-        .reduce((s,i) => s + (typeof i.amount === 'number' ? i.amount : 0), 0);
-
-      const fmt = v => v !== null ? '$' + v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) : '—';
-
-      _el('stl-exp-available',     fmt(available));
-      _el('stl-exp-locked',        fmt(locked));
-      _el('stl-exp-pending-reimb', fmt(pendingRe));
-      _el('stl-exp-total',         (available !== null && locked !== null) ? fmt(available + locked) : '—');
-      _el('stl-exp-util',          (available !== null && locked !== null && (available + locked) > 0)
-        ? ((locked / (available + locked)) * 100).toFixed(1) + '%' : '—');
-      _el('stl-exp-fees',          feesEarned !== null ? fmt(feesEarned) : '—');
+      const m=VaultAccounting.getAssetMetrics('usdc');
+      const label=raw=>m.spendable && raw!=null ? TreasuryIntegrity.format(raw,6)+' USDC':'—';
+      _el('stl-exp-available',label(m.availableAtomic));
+      _el('stl-exp-locked',label(m.lockedAtomic));
+      _el('stl-exp-pending-reimb',settlementValue(intents.filter(i=>_displayStatus(i)==='Attestation Received')));
+      _el('stl-exp-total',label(m.atomic));
+      const util=VaultAccounting.getUtilization('usdc');
+      _el('stl-exp-util',util==null?'—':util.toFixed(1)+'%');
+      _el('stl-exp-fees',label(m.breakdown?.fees));
     } catch(e) {
       _warn('[Settlements] exposure render error:', e.message);
     }
@@ -50082,22 +49684,10 @@ const SettlementModule = (() => {
 
   // ── Render Metrics (CORRECTED: uses verified reimbursements) ─────────────
   function _renderMetrics(intents) {
-    // Total Reimbursements = SUM(all intents where _treasuryReimbursed = true — on-chain verified)
-    const verified = intents.filter(i => !!(i._treasuryReimbursed || (i._reimbursementProof && i._reimbursementProof.onChainVerified)));
-    const totalRe = verified.reduce((s,i) => s + (typeof i.amount === 'number' ? i.amount : 0), 0);
-
-    const deployed = intents.filter(i => {
-      const ds = _displayStatus(i);
-      return ['Awaiting Attestation','Attestation Received'].includes(ds);
-    }).reduce((s,i) => s + (typeof i.amount === 'number' ? i.amount : 0), 0);
-
-    const fees = verified.reduce((s,i) => s + (typeof i.fee === 'number' ? i.fee : (typeof i.liquidityFee === 'number' ? i.liquidityFee : 0)), 0);
-
-    const fmt = v => '$' + v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
-    _el('stl-met-reimb',    totalRe > 0  ? fmt(totalRe)  : '—');
-    _el('stl-met-deployed', deployed > 0 ? fmt(deployed) : '—');
-    _el('stl-met-fees',     fees > 0     ? fmt(fees)     : '—');
-    _el('stl-met-profit',   fees > 0     ? fmt(fees)     : '—');
+    _el('stl-met-reimb',settlementValue(intents.filter(proven),true));
+    _el('stl-met-deployed',settlementValue(intents.filter(i=>['Awaiting Attestation','Attestation Received'].includes(_displayStatus(i)))));
+    _el('stl-met-fees',vaultUSD(VaultAccounting.valuation('fees')));
+    _el('stl-met-profit','—'); // Gas and CCTP costs are not local fee revenue.
   }
 
   // ── Render Audit Trail ───────────────────────────────────────────────────
@@ -50122,9 +49712,7 @@ const SettlementModule = (() => {
         ? e.attestationHash.slice(0,6) + '\u2026' + e.attestationHash.slice(-4) : (String(e.attestationHash||'—').slice(0,14));
       const shortMint   = (e.mintTxHash||'—').length > 12 ? (e.mintTxHash||'—').slice(0,6) + '\u2026' + (e.mintTxHash||'—').slice(-4) : (e.mintTxHash||'—');
       const shortSettle = (e.settlementTx||'—').length > 12 ? (e.settlementTx||'—').slice(0,6) + '\u2026' + (e.settlementTx||'—').slice(-4) : (e.settlementTx||'—');
-      const reimbAmt    = typeof e.reimbursedAmount === 'number'
-        ? '$' + e.reimbursedAmount.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:6})
-        : '—';
+      const reimbAmt = escHtml(e.reimbursedAmount);
       const memoDisplay = e.memo ? '<span style="font-family:monospace;font-size:7.5px;color:' + (e.memoOnChain ? '#22c55e' : '#f59e0b') + ';" title="' + e.memo + '">' + (e.memoOnChain ? '\u2705 ' : '\u26A0 ') + (e.memo.length > 28 ? e.memo.slice(0,28) + '\u2026' : e.memo) + '</span>' : '<span style="color:var(--muted2)">\u2014</span>';
       const verTime     = e.verificationTimestamp ? new Date(e.verificationTimestamp).toLocaleString() : '—';
       const verStatus   = '<span class="verbadge verified"><i class="ti ti-shield-check"></i> Verified</span>';
@@ -50561,7 +50149,7 @@ function mcRefreshQueue() {
     const id = i.id || i.intentId || '?';
     const route = (i.srcChain || '?') + ' → ' + (i.dstChain || 'ARC');
     const asset = (i.asset || 'usdc').toUpperCase();
-    const amt = (i.grossAmount || i.amount || 0).toFixed(2);
+    const amt = _fmt(i.grossAmount??i.amount,2);
     const attHash = (i._attestationSig || '').slice(0, 12) + '…';
     const nonce = i._attestationSubmitted ? '✓' : 'Pending';
     const nonceColor = i._attestationSubmitted ? 'var(--green)' : 'var(--yellow)';
@@ -50610,18 +50198,12 @@ async function mcExecuteMint(intentId) {
     const arcCfg = CCTP_CONFIG[ARC_MAINNET_ID];
     const mtAbi = ['function usedNonces(bytes32) view returns (uint256)'];
     const mtRead = new ethers.Contract(arcCfg.messageTransmitter, mtAbi, ARC_READ_PROVIDER);
-    const msgHash = ethers.keccak256(intent._attestationMsg);
+    await verifiedAttestation(intent,intent._attestationMsg);
+    const msgHash = ethers.dataSlice(intent._attestationMsg,12,44);
     const nonce = await mtRead.usedNonces(msgHash);
     if (Number(nonce) > 0) {
-      _mcLog('[SETTLEMENT] Nonce already consumed — marking as settled on-chain');
-      VaultStore.mutate(s => {
-        const i = s.intents.find(x => x.id === intentId || x.intentId === intentId);
-        if (i) { i._attestationSubmitted = true; i._mintTxHash = 'already-processed'; i.settlementTxHash = 'already-processed'; i.settlementError = null; }
-      });
-      try {
-        await RepaymentContract.verifyAndSettle(intentId, { attestation: intent._attestationSig, mintTxHash: 'already-processed' });
-        _mcLog('[SETTLEMENT] Marking Treasury reimbursed (nonce already consumed)');
-      } catch(e) { _mcLog('Settle: ' + (e.message||e).slice(0, 100)); }
+      const check=await RepaymentContract.verifyAndSettle(intentId,{message:intent._attestationMsg});
+      _mcLog(check.status);
       mcRefreshQueue(); vaultRefreshUI(); return;
     }
 
@@ -50629,6 +50211,8 @@ async function mcExecuteMint(intentId) {
     _mcLog('Transaction submitted — signing with operator wallet…');
     const destMtAbi = ['function receiveMessage(bytes message, bytes attestation) returns (bool)'];
     const memoStr = (typeof ElligenteMemo !== 'undefined') ? ElligenteMemo.generate('REPAY', intentId, intent.asset ?? 'usdc', intent.amount ?? 0) : null;
+    const account=walletAddress;
+    await verifyTreasurySigner(account);
     let mintTx;
     let memoOnChain = false;
     if (memoStr && activeChainId === 5042) {
@@ -50642,6 +50226,8 @@ async function mcExecuteMint(intentId) {
         memoOnChain = true;
         _mcLog('Memo-wrapped TX SENT: ' + mintTx.hash);
       } catch(memoErr) {
+        if(memoErr.action!=='estimateGas'||memoErr.code!=='CALL_EXCEPTION')throw memoErr;
+        await verifyTreasurySigner(account);
         _mcLog('Memo wrap failed, falling back to direct call: ' + (memoErr.shortMessage ?? memoErr.message ?? '').slice(0, 80));
         const destMtContract = new ethers.Contract(arcCfg.messageTransmitter, destMtAbi, signer);
         mintTx = await destMtContract.receiveMessage(intent._attestationMsg, intent._attestationSig);
@@ -50667,11 +50253,10 @@ async function mcExecuteMint(intentId) {
           amount: intent.amount, asset: intent.asset, timestamp: Date.now(),
         });
       }
-      try {
-        await RepaymentContract.verifyAndSettle(intentId, { attestation: intent._attestationSig, mintTxHash: mintTx.hash });
-        _mcLog('Settlement verified — intent ' + intentId + ' marked Settled');
-      } catch(e) { _mcLog('Settle attempt: ' + (e.message||e).slice(0, 100)); }
-      showToast('Mint completed: ' + shortAddr(mintTx.hash), 'success');
+      const check=await RepaymentContract.verifyAndSettle(intentId,{message:intent._attestationMsg,mintTxHash:mintTx.hash});
+      _mcLog(check.status);
+      if(check.status==='Fully Settled') showToast('Mint completed: '+shortAddr(mintTx.hash),'success');
+      else showToast('Awaiting receipt verification','info');
     } else {
       _mcLog('MINT REVERTED — TX: ' + mintTx.hash + ' status=0');
       showToast('Mint reverted on-chain', 'error');
@@ -50679,12 +50264,8 @@ async function mcExecuteMint(intentId) {
   } catch(e) {
     const em = (e.shortMessage || e.message || String(e)).toLowerCase();
     if (em.includes('duplicate') || em.includes('nonce') || em.includes('already')) {
-      _mcLog('[SETTLEMENT] receiveMessage duplicate detected — already processed on-chain');
-      VaultStore.mutate(s => {
-        const i = s.intents.find(x => x.id === intentId || x.intentId === intentId);
-        if (i) { i._attestationSubmitted = true; i._mintTxHash = 'already-processed'; i.settlementTxHash = 'already-processed'; i.settlementError = null; i.status = 'Settled'; i.updatedAt = Date.now(); i._treasuryReimbursed = true; i.memo = i.memo ?? (typeof ElligenteMemo !== 'undefined' ? ElligenteMemo.generate('REPAY', intentId, i.asset, i.amount) : null); }
-      });
-      try { await RepaymentContract.verifyAndSettle(intentId, { attestation: intent._attestationSig, mintTxHash: 'already-processed' }); } catch(_) {}
+      const check=await RepaymentContract.verifyAndSettle(intentId,{message:intent._attestationMsg});
+      _mcLog(check.status);
     } else {
       _mcLog('MINT FAILED: ' + (e.shortMessage || e.message || 'Unknown').slice(0, 200));
       showToast('Mint failed: ' + (e.shortMessage || e.message), 'error');

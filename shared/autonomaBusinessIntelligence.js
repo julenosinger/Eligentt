@@ -32,7 +32,7 @@
         revenue: 0
       };
       if (typeof UB !== 'undefined' && UB.state) snap.portfolio = UB.state.totalUSD || 0;
-      if (typeof VaultAccounting !== 'undefined') snap.vaultUSD = VaultAccounting.getTotalAvailable ? VaultAccounting.getTotalAvailable('usdc') : 0;
+      if(typeof VaultAccounting!=='undefined'){const v=VaultAccounting.valuation?.('available');snap.vaultUSD=v?.complete?Number(v.value):null;}
       if (typeof ScheduleEngine !== 'undefined') snap.schedules = (ScheduleEngine.getAll ? ScheduleEngine.getAll() : []).length;
       if (typeof AgentAuthorization !== 'undefined') snap.auths = (AgentAuthorization.getAll ? AgentAuthorization.getAll() : []).length;
       history.push(snap);
@@ -89,7 +89,7 @@
     } catch (_) {}
 
     // Vault underutilization
-    if (current.vaultUSD < 10 && current.portfolio > 500) {
+    if (current.vaultUSD != null && current.vaultUSD < 10 && current.portfolio > 500) {
       insights.push({ type: 'vault_underutilized', text: 'Your Vault is underutilized. Consider allocating funds to earn yield.', confidence: 72 });
     }
 

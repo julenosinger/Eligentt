@@ -1,3 +1,6 @@
+import { ethers } from 'ethers';
+import { RELAYER_CONFIG } from '../../shared-config.mjs';
+import '../../../../shared/treasuryIntegrity.js';
 /**
  * POST /api/core/v1/execute — Execute Intent (Treasury Core API, Phase 2)
  * ═══════════════════════════════════════════════════════════════════════
@@ -15,7 +18,7 @@ import { recordLedgerEntry, LEDGER_STAGES, LEDGER_STATUS } from '../../ledger.mj
 import { ledgerKv } from '../../core/store.mjs';
 import { STAGES } from '../../core/logger.mjs';
 import { onRequest as relayerOnRequest } from '../../relayer.js';
-import { scheduleSettlement } from '../../core/settlement.mjs';
+import { scheduleSettlement, resolveSourceDomain } from '../../core/settlement.mjs';
 
 const BURN_TX_RE = /^0x[0-9a-fA-F]{64}$/;
 
@@ -78,14 +81,20 @@ export function onRequestPost(context) {
     if (rec) { addTimeline(rec, 'execute_requested'); rec.status = INTENT_STATUS.EXECUTING; await persistIntent(ctx.env, rec); }
 
     // ── Delegate to the EXISTING operator relayer (Treasury Engine) ──
+    const burn=rec?.txHashes?.burn||body.burnTxHash;
+    const origin=rec?.sourceChain??body.sourceChain;
+    const domain=resolveSourceDomain({sourceChain:origin,sourceDomain:rec?.sourceDomain??body.sourceDomain});
+    const sourceChainId=Number(Object.keys(RELAYER_CONFIG.CCTP_DOMAINS).find(k=>RELAYER_CONFIG.CCTP_DOMAINS[k].domain===domain)??origin);
+    if(burn&&(!BURN_TX_RE.test(burn)||!RELAYER_CONFIG.CCTP_DOMAINS[sourceChainId]||
+      (body.burnTxHash && burn.toLowerCase()!==body.burnTxHash.toLowerCase())))
+      throw new CoreError('INVALID_BURN_TX','Inconsistent burn origin',422);
+    const onChainId=burn?globalThis.TreasuryIntegrity.burnId(ethers,sourceChainId,burn):p.bytes32;
     const relayerReq = new Request('https://internal/api/relayer', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        intentBytes32: p.bytes32,
-        asset: p.asset,
-        grossAmount: Number(p.grossAmount),
-        feeAmount: Number(p.feeAmount || 0),
+        intentBytes32:onChainId,sourceChainId,burnTxHash:burn,
+        asset:p.asset,grossAmount:p.grossAmount,feeAmount:p.feeAmount,
         userAddress: p.userAddress,
         applicationId: ctx.application,
         clientId: ctx.client,
@@ -104,7 +113,7 @@ export function onRequestPost(context) {
 
     ctx.log.log(STAGES.TREASURY, { intentId: body.intentId, delegated: 'relayer', success: !!relayerData.success, skipped: !!relayerData.skipped });
 
-    if (relayerData.success) {
+    if (relayerData.success && relayerData.verified && BURN_TX_RE.test(relayerData.txHash)) {
       const txHash = relayerData.txHash || null;
 
       // Capture the source-chain CCTP burn tx + domain so the SHARED settlement
@@ -115,6 +124,7 @@ export function onRequestPost(context) {
       const burnTxHash = (body.burnTxHash && BURN_TX_RE.test(body.burnTxHash)) ? body.burnTxHash : null;
 
       if (rec) {
+        rec.fulfillmentBytes32=onChainId;
         rec.txHashes = { ...(rec.txHashes || {}), fulfill: txHash };
         if (burnTxHash) rec.txHashes.burn = burnTxHash;
         if (body.sourceChain != null && rec.sourceChain == null) rec.sourceChain = String(body.sourceChain);
