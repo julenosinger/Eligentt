@@ -13031,7 +13031,7 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
               </div>
             </div>
             <div style="font-size:10px;font-weight:700;color:var(--text);margin-bottom:8px">Fee History</div>
-            <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;overflow:hidden">
+            <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;overflow-x:auto">
               <table style="width:100%;border-collapse:collapse;font-size:9px">
                 <thead>
                   <tr style="background:rgba(79,142,247,.06)">
@@ -47625,16 +47625,25 @@ function renderFeeRevenue() {
     var hist = JSON.parse(localStorage.getItem('arcpay_fee_history') || '[]');
     const s=VaultStore.get();
     const seen=new Set();
-    const byModule={};
+    const visible=[];
+    if(!Array.isArray(hist))throw Error('Incompatible fee history');
+    const byModule=Object.create(null);
     const total={usdc:0n,eurc:0n,cirbtc:0n};
     let legacy=false;
     for(const event of hist){
-      const key=event.eventKey;
-      if(!key||event.scope!==s.scope){legacy=true;continue;}
-      if(seen.has(key))continue;
-      seen.add(key);
-      const a=event.asset.toLowerCase();
-      if(!TreasuryIntegrity.assets.includes(a)||event.status!=='confirmed'){legacy=true;continue;}
+      if(event?.scope && event.scope!==s.scope)continue;
+      if(!event || typeof event!=='object'){legacy=true;continue;}
+      const tx=event.feeTxHash||event.txHash;
+      const indexed=ethers.isHexString(tx,32)&&Number.isSafeInteger(event.index)&&event.index>=0;
+      const key=indexed?tx.toLowerCase()+':'+event.index:event.eventKey;
+      if(key&&seen.has(key))continue;
+      if(key)seen.add(key);
+      visible.push(event);
+      if(event.status==='reversed'||event.status==='pending')continue;
+      const a=String(event.asset||'').toLowerCase();
+      if(!indexed||event.scope!==s.scope||!TreasuryIntegrity.assets.includes(a)||event.status!=='confirmed'||
+        event.token?.toLowerCase()!==TREASURY_ASSETS[a].toLowerCase()||event.vault?.toLowerCase()!==TREASURY_VAULT_ADDRESS.toLowerCase()||
+        event.chainId!==5042){legacy=true;continue;}
       const n=TreasuryIntegrity.uint(event.atomic);
       byModule[event.module] ||= {usdc:0n,eurc:0n,cirbtc:0n};
       byModule[event.module][a]+=n;total[a]+=n;
@@ -47649,24 +47658,29 @@ function renderFeeRevenue() {
     _setEl('fr-total',label(total));
     var tbody = document.getElementById('fr-history-body');
     if (!tbody) return;
-    if (!hist.length) {
+    if (!visible.length) {
       tbody.innerHTML = '<tr><td colspan="5" style="padding:20px;text-align:center;color:var(--muted)">No fee events recorded yet</td></tr>';
       return;
     }
-    tbody.innerHTML = hist.slice(0, 100).map(function(ev) {
+    tbody.innerHTML = visible.slice(0, 100).map(function(ev) {
       var d = new Date(ev.ts);
       var date = d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-      var txShort = ev.feeTxHash ? (ev.feeTxHash.slice(0,8)+'...'+ev.feeTxHash.slice(-4)) : (ev.txHash ? (ev.txHash.slice(0,8)+'...'+ev.txHash.slice(-4)) : '—');
       var txLink=ethers.isHexString(ev.feeTxHash||ev.txHash,32)?ev.feeTxHash||ev.txHash:'';
+      const txShort=txLink.slice(0,8)+'...'+txLink.slice(-4);
       return '<tr style="border-top:1px solid var(--border)">' +
         '<td style="padding:6px 10px;color:var(--muted2)">' + date + '</td>' +
-        '<td style="padding:6px 10px;color:var(--text)">' + esc(String(ev.module||'—'))+' · '+esc(String(ev.status||'legacy')) + '</td>' +
-        '<td style="padding:6px 10px;text-align:right;color:var(--text)">' + (parseFloat(ev.amount)||0).toFixed(2) + ' ' + esc(String(ev.asset||'—')) + '</td>' +
-        '<td style="padding:6px 10px;text-align:right;color:var(--green);font-weight:600">' + esc(String(ev.feeAmount??'—')) + ' ' + esc(String(ev.asset||'—')) + '</td>' +
+        '<td style="padding:6px 10px;color:var(--text)">' + escHtml(String(ev.module||'—'))+' · '+escHtml(String(ev.status||'legacy')) + '</td>' +
+        '<td style="padding:6px 10px;text-align:right;color:var(--text)">' + escHtml(String(ev.amount??'—')) + ' ' + escHtml(String(ev.asset||'—')) + '</td>' +
+        '<td style="padding:6px 10px;text-align:right;color:var(--green);font-weight:600">' + escHtml(String(ev.feeAmount??'—')) + ' ' + escHtml(String(ev.asset||'—')) + '</td>' +
         '<td style="padding:6px 10px">' + (txLink ? '<a href="https://explorer.arc.io/tx/'+txLink+'" target="_blank" style="color:var(--blue);text-decoration:none;font-size:8px">'+txShort+'</a>' : '—') + '</td>' +
         '</tr>';
     }).join('');
-  } catch(e) { _warn('[FeeRevenue] render error:', e.message); }
+  } catch(e) {
+    for(const key of ['paylinks','invoices','send','multisend','total'])_setEl('fr-'+key,'—');
+    const tbody=document.getElementById('fr-history-body');
+    if(tbody)tbody.innerHTML='<tr><td colspan="5">Reconciliation required</td></tr>';
+    _warn('[FeeRevenue] render error:',e.message);
+  }
 }
 
 function setBridgeMode(mode) {
@@ -49698,7 +49712,7 @@ const SettlementModule = (() => {
         ? e.attestationHash.slice(0,6) + '\u2026' + e.attestationHash.slice(-4) : (String(e.attestationHash||'—').slice(0,14));
       const shortMint   = (e.mintTxHash||'—').length > 12 ? (e.mintTxHash||'—').slice(0,6) + '\u2026' + (e.mintTxHash||'—').slice(-4) : (e.mintTxHash||'—');
       const shortSettle = (e.settlementTx||'—').length > 12 ? (e.settlementTx||'—').slice(0,6) + '\u2026' + (e.settlementTx||'—').slice(-4) : (e.settlementTx||'—');
-      const reimbAmt = esc(e.reimbursedAmount);
+      const reimbAmt = escHtml(e.reimbursedAmount);
       const memoDisplay = e.memo ? '<span style="font-family:monospace;font-size:7.5px;color:' + (e.memoOnChain ? '#22c55e' : '#f59e0b') + ';" title="' + e.memo + '">' + (e.memoOnChain ? '\u2705 ' : '\u26A0 ') + (e.memo.length > 28 ? e.memo.slice(0,28) + '\u2026' : e.memo) + '</span>' : '<span style="color:var(--muted2)">\u2014</span>';
       const verTime     = e.verificationTimestamp ? new Date(e.verificationTimestamp).toLocaleString() : '—';
       const verStatus   = '<span class="verbadge verified"><i class="ti ti-shield-check"></i> Verified</span>';

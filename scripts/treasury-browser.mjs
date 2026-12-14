@@ -131,6 +131,42 @@ for (const width of [360,390,768,1280,1440]) {
     });
     assert.deepEqual(request,{idempotent:true,status:'Awaiting confirmation',count:1});
   }
+  if(upgraded){
+    const checked=await page.evaluate(async()=>{
+      showPage('treasury');
+      const s=VaultStore.get();
+      const data=['1000000','2000000','100000'].map((atomic,i)=>({
+        asset:TreasuryIntegrity.assets[i],category:['standard','turbo','settlement'][i],operation:'demo-'+i,
+        txHash:'0x'+String(i+1).repeat(64),index:2,atomic,status:'confirmed',timestamp:Date.now()}));
+      for(const e of data){VaultStore.recordFee(e);VaultStore.recordFee(e);}
+      const fees=data.map((e,i)=>({...e,scope:s.scope,eventKey:e.txHash+':2',module:['Payment Links','Invoices','Send Assets'][i],
+        ts:new Date().toISOString(),chainId:5042,token:TREASURY_ASSETS[e.asset],vault:TREASURY_VAULT_ADDRESS,asset:e.asset.toUpperCase(),feeAmount:TreasuryIntegrity.format(e.atomic,TreasuryIntegrity.decimals[e.asset]),amount:'10'}));
+      localStorage.setItem('arcpay_fee_history',JSON.stringify([...fees,fees[0]]));
+      await vaultRefreshUI();
+      return {fees:VaultAccounting.valuation('fees'),tvl:VaultAccounting.valuation('total'),count:Object.keys(s.feeEvents).length};
+    });
+    assert.equal(checked.fees.value,'103.20');
+    assert.equal(checked.tvl.value,'211.00');
+    assert.equal(checked.count,3);
+    for(const theme of ['dark','light']){
+      await page.evaluate(t=>{if((document.documentElement.dataset.theme||'dark')!==t)toggleTheme();},theme);
+      for(const [tab,selector] of [['overview','#ov-fees'],['analytics','#an-fees'],['fee-revenue','#fr-total']]){
+        await page.evaluate(async tab=>{showTrsSection(tab);await vaultRefreshUI()},tab);
+        const amount=await page.locator(selector).textContent();
+        assert.equal(amount,'≈$103.20');
+        const box=await page.locator(selector).boundingBox();
+        assert(box&&box.x+box.width<=width);
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+        metrics.push({theme,tab,amount,checked});
+        if(tab==='fee-revenue'){
+          assert.equal(await page.locator('#fr-history-body tr').count(),3);
+          assert.equal(await page.locator('#fr-history-body a').count(),3);
+          assert.match(await page.locator('#fr-history-body').innerText(),/0[.]001 CIRBTC/);
+        }
+        if(out)await page.screenshot({path:path.join(out,width+'-'+theme+'-fees-'+tab+'.png'),animations:'disabled',caret:'hide'});
+      }
+    }
+  }
   console.log(JSON.stringify({width,upgraded,calls,errors,issues,missing,metrics}));
   assert.deepEqual([errors,issues,missing],[[],[],[]]);
   await page.close();
