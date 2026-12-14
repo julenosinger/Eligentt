@@ -20538,7 +20538,19 @@ async function connectBitget() {
 async function connectWalletConnect() {
   const statusEl = document.getElementById('wc-status');
   const row      = document.getElementById('wm-wc');
-  if (!WC_PROJECT_ID) {
+  let projectId = WC_PROJECT_ID;
+  if (!projectId && window.location.hostname?.endsWith('.elligentttest.pages.dev')) {
+    try {
+      const response = await fetch('/api/preview/status', {cache:'no-store',signal:AbortSignal.timeout(6000)});
+      const config = await response.json();
+      if (!response.ok || config.environment !== 'preview') throw Error('Preview configuration unavailable');
+      if (/^[a-f0-9]{32}$/i.test(config.walletConnectProjectId)) projectId = config.walletConnectProjectId;
+    } catch {
+      toast('Cannot load WalletConnect configuration — please retry', 'error');
+      return;
+    }
+  }
+  if (!projectId) {
     toast('WalletConnect project ID is not configured', 'error');
     return;
   }
@@ -20580,7 +20592,7 @@ async function connectWalletConnect() {
   if(statusEl) statusEl.textContent = 'Initializing…';
   try {
     wcProvider = await WCProvider.init({
-      projectId:      WC_PROJECT_ID,
+      projectId:      projectId,
       chains:         [5042],
       optionalChains: [1, 8453, 42161, 10, 137],
       showQrModal:    true,
@@ -20590,7 +20602,7 @@ async function connectWalletConnect() {
         8453:  'https://mainnet.base.org',
         42161: 'https://arb1.arbitrum.io/rpc',
         10:    'https://mainnet.optimism.io',
-        137:   'https://polygon-rpc.com',
+        137:   'https://polygon-bor-rpc.publicnode.com',
       },
       metadata: {
         name:        'Elligente',
@@ -31677,7 +31689,9 @@ const PAY_BASE_URL = window.location.origin || 'https://elligente.pages.dev';
 // Defaults to the current origin so existing deployments keep working; can be
 // pointed at the dedicated checkout host (e.g. https://pay.elligentt.xyz) by
 // setting window.ELLIGENTT_PAY_ORIGIN before this script runs.
-const PAY_PUBLIC_ORIGIN = (typeof window !== 'undefined' && window.ELLIGENTT_PAY_ORIGIN)
+const PAY_PUBLIC_ORIGIN = window.location.hostname?.endsWith('.elligentttest.pages.dev')
+  ? window.location.origin
+  : (typeof window !== 'undefined' && window.ELLIGENTT_PAY_ORIGIN)
   ? String(window.ELLIGENTT_PAY_ORIGIN).replace(/\/+$/, '')
   : PAY_BASE_URL;
 
@@ -31876,11 +31890,23 @@ function plOpenCurrentPayPage() {
   });
 }
 
+// A burn or an attestation is not proof of the destination payment.
+function billingMintConfirmed(receipt, hash, tokenAddress, recipient, raw) {
+  if (!receipt || receipt.status !== 1 || !hash || receipt.hash !== hash || raw <= 0n) return false;
+  return receipt.logs.some(log => log.address.toLowerCase() === tokenAddress.toLowerCase() &&
+    log.topics.length === 3 && log.topics[0] === ethers.id('Transfer(address,address,uint256)') &&
+    log.topics[2] === ethers.zeroPadValue(recipient, 32).toLowerCase() && BigInt(log.data) === raw);
+}
+
 // ── Pay Payment Link via CCTP v2 ─────────────────────────
 async function payLinkViaCCTPv2(linkId, sourceChain) {
   if (!walletAddress) { toast('Connect wallet to pay', 'error'); return; }
   var link = payLinks.find(function(l) { return l.id === linkId; });
   if (!link) return;
+  if (link.status === 'Processing' || link.status === 'Paid' || link.cctpv2BurnTx || link.txHash)
+    return toast('Check the existing payment before retrying', 'warning');
+  if (!isAddr(link.addr || link.recipient) || String(link.currency || link.token || 'USDC').toUpperCase() !== 'USDC')
+    return toast('CCTP requires a valid USDC recipient', 'error');
   var cctpCfg = (typeof ElligenteCCTP !== 'undefined' && ElligenteCCTP.CCTP_CONFIG) ? ElligenteCCTP.CCTP_CONFIG : {};
   var sourceChainId = null, srcCfg = null;
   var chainIdMap = { 'Ethereum': 1, 'Base': 8453, 'Arbitrum': 42161, 'Optimism': 10, 'Polygon': 137 };
@@ -31888,7 +31914,7 @@ async function payLinkViaCCTPv2(linkId, sourceChain) {
   if (!sourceChainId) { toast('Unknown source chain: ' + sourceChain, 'error'); return; }
   srcCfg = cctpCfg[String(sourceChainId)];
   if (!srcCfg || !srcCfg.tokenMessenger) { toast('CCTP v2 not configured for ' + sourceChain, 'error'); return; }
-  var payAmt = parseFloat((link.amount || 0).toFixed(6));
+  var payAmt = String(link.amount || '0');
   if (payAmt <= 0) { toast('Invalid link amount', 'error'); return; }
   if (!signer) { toast('Wallet signer not available', 'error'); return; }
   try {
@@ -31897,13 +31923,14 @@ async function payLinkViaCCTPv2(linkId, sourceChain) {
     if (Number(currentChainId) !== Number(sourceChainId)) {
       toast('Please switch to ' + sourceChain + ' network', 'warning'); return;
     }
+    if (link.status === 'Processing' || link.status === 'Paid' || link.cctpv2BurnTx) return;
     var usdcAddr = srcCfg.usdc;
     var tokenMessengerAddr = srcCfg.tokenMessenger;
     var arcDomain = (typeof ElligenteCCTP !== 'undefined') ? ElligenteCCTP.ARC_DOMAIN : 26;
     var usdc = new ethers.Contract(usdcAddr, USDC_ABI, signer);
     var tokenMessengerAbi = ['function depositForBurn(uint256 amount, uint32 destinationDomain, bytes32 mintRecipient, address burnToken)'];
     var tokenMessenger = new ethers.Contract(tokenMessengerAddr, tokenMessengerAbi, signer);
-    var bridgeAmount = ethers.parseUnits(payAmt.toFixed(6), 6);
+    var bridgeAmount = ethers.parseUnits(payAmt, 6);
     var mintRecipientBytes = ethers.zeroPadValue(link.addr || link.recipient || walletAddress, 32);
     link.status = 'Processing'; link.cctpv2Status = 'INITIATED';
     Store.save('links', payLinks); renderPayLinks(); updatePlStats();
@@ -31926,7 +31953,7 @@ async function payLinkViaCCTPv2(linkId, sourceChain) {
     }
     if (!attestResult) {
       link.cctpv2Status = 'ATTESTATION_TIMEOUT'; Store.save('links', payLinks); renderPayLinks(); updatePlStats();
-      toast('CCTP v2 bridge submitted. USDC will arrive on Arc in 10-15 min.', 'warning'); return;
+      toast('CCTP v2 bridge submitted. Settlement pending. Do not resubmit.', 'warning'); return;
     }
     link.cctpv2Status = 'ATTESTED';
     toast('Minting USDC on Arc...', 'info');
@@ -31939,16 +31966,20 @@ async function payLinkViaCCTPv2(linkId, sourceChain) {
       var mtContract = new ethers.Contract(arcCfg.messageTransmitter, mtAbi, arcSigner);
       var mintTx = await mtContract.receiveMessage(attestResult.messageBytes, attestResult.attestationSig);
       link.cctpv2MintTx = mintTx.hash;
-      await mintTx.wait();
-    }
-    link.cctpv2Status = 'COMPLETED'; link.status = 'Paid'; link.paidTx = link.cctpv2MintTx || link.cctpv2BurnTx || '';
+      Store.save('links', payLinks);
+      var mintReceipt = await mintTx.wait();
+      if (!billingMintConfirmed(mintReceipt, mintTx.hash, arcCfg.usdc, link.addr || link.recipient, bridgeAmount))
+        throw new Error('Destination payment needs reconciliation');
+    } else throw new Error('Destination evidence unavailable');
+    link.cctpv2Status = 'COMPLETED'; link.status = 'Paid'; link.paidTx = link.cctpv2MintTx;
     link.paidOn = new Date().toISOString(); link.payments = (link.payments || 0) + 1;
     Store.save('links', payLinks); renderPayLinks(); updatePlStats();
     toast('Payment link paid via CCTP v2 from ' + sourceChain + '!', 'success');
     refreshBalance();
   } catch (e) {
     var link2 = payLinks.find(function(l) { return l.id === linkId; });
-    if (link2) { link2.cctpv2Status = 'FAILED'; if (link2.status === 'Processing') link2.status = 'Active'; }
+    if (link2 && link2.cctpv2BurnTx) link2.status = 'Processing';
+    else if (link2) { link2.cctpv2Status = 'FAILED'; if (link2.status === 'Processing') link2.status = 'Active'; }
     Store.save('links', payLinks); renderPayLinks(); updatePlStats();
     if (e.code === 4001) toast('Rejected', 'error');
     else toast('CCTP v2 error: ' + (e.shortMessage || e.message || '').substring(0, 120), 'error');
@@ -31972,7 +32003,7 @@ function createPayLink() {
   const feeAmount  = currentPlType === 'open' ? 0 : parseFloat((amount * feeBps / 10000).toFixed(6));
   const totalAmount = currentPlType === 'open' ? 0 : parseFloat((amount + feeAmount).toFixed(6));
 
-  const id        = 'pl-' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+  const id        = 'pl-' + crypto.randomUUID();
   const payUrl    = buildPayLinkUrl(id);
   const expiresAt = plExpiresAt(expiry);
 
@@ -31995,22 +32026,30 @@ function createPayLink() {
     cctpv2Status: null
   };
 
+  link.persistence = 'pending';
   payLinks.unshift(link);
   Store.save('links', payLinks);
   currentPayLink = link;
   renderPayLinks();
   updatePlStats();
 
+  const linkOwner = walletAddress;
+  const requestAmount = document.getElementById('pl-amount')?.value || '0';
   fetch('/api/payment-links', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': id },
     credentials: 'same-origin',
-    body: JSON.stringify({ label, amount, type: currentPlType || 'fixed', desc, recipient: addr, token: link.currency || 'USDC', chain: link.chain || 'Arc Mainnet', expiry })
-  }).then(r => r.json()).then(res => {
+    body: JSON.stringify({ label, amount: requestAmount, type: currentPlType || 'fixed', desc, recipient: addr, token: link.currency || 'USDC', chain: link.chain || 'Arc Mainnet', expiry })
+  }).then(async r => {
+    const res = await r.json();
+    if (!r.ok || !res.ok || !res.link?.id) throw Error('Payment link unavailable');
+    if (walletAddress !== linkOwner) return;
     if (res.ok && res.link) {
       const idx = payLinks.findIndex(x => x.id === link.id);
       if (idx >= 0) {
+        payLinks[idx].persistence = 'confirmed';
         payLinks[idx].id = res.link.id;
+        toast('Payment link created — ' + label,'success');
         payLinks[idx].feeAmount = res.link.feeAmount;
         payLinks[idx].totalAmount = res.link.totalAmount;
         payLinks[idx].feeReceiver = res.link.feeReceiver;
@@ -32027,7 +32066,12 @@ function createPayLink() {
       }
       _log('[PayLinks] Persisted to backend:', res.link.id);
     }
-  }).catch(e => _warn('[PayLinks] Backend persist failed (link still works locally):', e.message));
+  }).catch(() => {
+    if (walletAddress !== linkOwner || !payLinks.includes(link)) return;
+    link.persistence = 'local';
+    Store.save('links', payLinks);
+    toast('Saved locally. Public checkout unavailable. Do not share this link.', 'warning');
+  });
 
   const preview = document.getElementById('pl-preview');
   const urlDisp = document.getElementById('pl-url-display');
@@ -32042,7 +32086,7 @@ function createPayLink() {
   set('pl-prev-chain',     link.chain || 'Arc Mainnet');
 
   plSelectCard(id);
-  toast('Payment link created — ' + label,'success');
+
 }
 
 // ── Legacy drawQR ─────────────────────────────────────────
@@ -32840,7 +32884,7 @@ function createInvoice() {
   // Unique, collision-free public token so an invoice can be opened from any
   // device via the standalone checkout page (invoice numbers like "INV-001"
   // are user-chosen and would collide in shared storage).
-  const publicToken = 'inv_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  const publicToken = 'inv_' + crypto.randomUUID();
   const recipientAmount = parseFloat((sub + taxAmt).toFixed(6));
 
   const inv = {
@@ -32852,8 +32896,9 @@ function createInvoice() {
     total, due, currency: cur,
     lineItems,
     chainName,
-    token:     'USDC',
-    chain:     'Arc Mainnet',
+    token:     cur,
+    chain:     chainName,
+    persistence: 'pending',
     recipient: toAddr,
     views:     0,
     scans:     0,
@@ -32862,7 +32907,7 @@ function createInvoice() {
     status: 'Outstanding',
     txHash: '',
     created: new Date().toISOString(),
-    timeline: [{ event: 'Invoice Created', ts: new Date().toISOString(), detail: 'Invoice was created and sent to client' }],
+    timeline: [{ event: 'Invoice Created', ts: new Date().toISOString(), detail: 'Invoice created locally' }],
     acceptedPayments: invfiGetAcceptedPayments(),
     acceptedNetworks: invfiGetAcceptedNetworks(),
     crosschainEnabled: (invfiGetAcceptedPayments()).indexOf('Crosschain') >= 0,
@@ -32884,15 +32929,15 @@ function createInvoice() {
 
   // Persist to backend KV so the public /pay/<token> checkout can load this
   // invoice on any device (fire-and-forget — in-app flow works regardless).
-  try {
-    fetch('/api/invoice', {
+  const invoiceOwner = walletAddress;
+  fetch('/api/invoice', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       credentials: 'same-origin',
       body: JSON.stringify({
         id: publicToken,
         number: num,
         label: num,
-        amount: recipientAmount,
+        amount: recipientAmount, subtotal: sub, taxPct,
         feeAmount: protocolFee,
         recipient: toAddr,
         recipientName: toName,
@@ -32901,8 +32946,19 @@ function createInvoice() {
         chain: chainName,
         expiresAt: due || null
       })
-    }).catch(() => {});
-  } catch (_) { /* offline / no backend — link still resolves via in-app fallback */ }
+    }).then(async r => {
+      const result = await r.json();
+      if (!r.ok || !result.ok || result.link?.id !== publicToken) throw Error('Invoice unavailable');
+      if (walletAddress !== invoiceOwner || !invoiceList.includes(inv)) return;
+      inv.persistence = 'confirmed';
+      Store.save('invoices', invoiceList);
+      toast('Invoice ' + num + ' created', 'success');
+    }).catch(() => {
+      if (walletAddress !== invoiceOwner || !invoiceList.includes(inv)) return;
+      inv.persistence = 'local';
+      Store.save('invoices', invoiceList);
+      toast('Invoice saved locally. Public checkout unavailable. Do not share this link.', 'warning');
+    });
 
   // Auto-increment invoice number
   const match = num.match(/(\D+)(\d+)$/);
@@ -32912,7 +32968,7 @@ function createInvoice() {
   Store.save('invoices', invoiceList);
   updateInvStats();
   invSwitchTab('list');
-  toast('Invoice ' + num + ' created', 'success');
+
 }
 
 // ── Capital Hub Charge (Phase 1.0.1D.4) ────────────────────────────────────
@@ -32972,7 +33028,7 @@ window.CapitalHubCharge = {
       });
       var res = await r.json();
       if (r.status === 401) return { ok: false, error: 'auth_required' };
-      if (!res.ok || !res.link) return { ok: false, error: (res && res.error) || 'creation_failed' };
+      if (!r.ok || !res.ok || !res.link?.id) return { ok: false, error: (res && res.error) || 'creation_failed' };
       var link = res.link;
       link.url = (typeof buildPayLinkUrl === 'function') ? buildPayLinkUrl(link.id) : ('/pay/' + link.id);
       try { if (typeof payLinks !== 'undefined' && typeof Store !== 'undefined') { payLinks.unshift(link); Store.save('links', payLinks); } } catch (_) {}
@@ -32992,7 +33048,7 @@ window.CapitalHubCharge = {
     if (!/^0x[0-9a-fA-F]{40}$/.test(addr || '')) return { ok: false, error: 'invalid_address' };
     var feeBps = this.feeBps('invoice');
     var feeAmount = parseFloat((amount * feeBps / 10000).toFixed(6));
-    var publicToken = 'inv_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+    var publicToken = 'inv_' + crypto.randomUUID();
     try {
       var r = await fetch('/api/invoice', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
@@ -33000,8 +33056,8 @@ window.CapitalHubCharge = {
       });
       var res = await r.json();
       if (r.status === 401) return { ok: false, error: 'auth_required' };
-      if (!res.ok && !res.link) return { ok: false, error: (res && res.error) || 'creation_failed' };
-      var inv = res.link || { id: publicToken };
+      if (!r.ok || !res.ok || res.link?.id !== publicToken) return { ok: false, error: (res && res.error) || 'creation_failed' };
+      var inv = res.link;
       var url = (typeof buildPublicPayUrl === 'function') ? buildPublicPayUrl(inv.id || publicToken) : ('/pay/' + (inv.id || publicToken));
       try { if (typeof invoiceList !== 'undefined' && typeof Store !== 'undefined') { invoiceList.unshift(inv); Store.save('invoices', invoiceList); } } catch (_) {}
       return { ok: true, type: 'invoice', charge: inv, id: inv.id || publicToken, url: url };
@@ -33014,6 +33070,10 @@ async function payInvoice(id) {
   if (!walletAddress) { toast('Connect wallet to pay', 'error'); return; }
   const inv = invoiceList.find(i => i.id === id);
   if (!inv) return;
+  if (inv.status === 'Paid' || inv.status === 'Processing' || inv.txHash) {
+    toast('Check existing invoice payment before retrying', 'warning');
+    return;
+  }
   if (signer) {
     try {
       const usdc = new ethers.Contract(activeUSDC(), USDC_ABI, signer);
@@ -33039,17 +33099,22 @@ async function payInvoice(id) {
       } else {
         tx = await usdc.transfer(inv.toAddr, toUsdc(recipientAmt.toFixed(6)));
       }
+      inv.txHash = tx.hash;
+      Store.save('invoices', invoiceList);
       inv.timeline.push({ event: 'Transaction Submitted', ts: new Date().toISOString(), detail: 'Recipient tx: ' + tx.hash });
       await tx.wait();
       inv.txHash = tx.hash;
       inv.timeline.push({ event: 'USDC Received', ts: new Date().toISOString(), detail: 'Recipient payment confirmed' });
 
+      let feeConfirmed = feeAmt === 0;
       if (feeAmt > 0 && feeTarget && isAddr(feeTarget)) {
         try {
           const feeTx = await usdc.transfer(feeTarget, toUsdc(feeAmt.toFixed(6)));
           inv.feeTxHash = feeTx.hash;
           inv.timeline.push({ event: 'Fee Transferred', ts: new Date().toISOString(), detail: 'Fee tx: ' + feeTx.hash });
-          feeTx.wait().then(() => {
+          Store.save('invoices', invoiceList);
+          await feeTx.wait().then(() => {
+            feeConfirmed = true;
             inv.timeline.push({ event: 'Fee Confirmed', ts: new Date().toISOString(), detail: feeAmt + ' USDC sent to TreasuryVault' });
             Store.save('invoices', invoiceList);
             if (typeof logFeeEvent === 'function') logFeeEvent({ module:'Invoices', amount:recipientAmt, feeAmount:feeAmt, asset:'USDC', txHash:tx.hash, feeTxHash:feeTx.hash });
@@ -33073,7 +33138,8 @@ async function payInvoice(id) {
             body: JSON.stringify({ txHash: tx.hash, feeTxHash: inv.feeTxHash || null, paidBy: walletAddress })
           });
           const verJson = await verRes.json().catch(() => ({}));
-          if (verRes.ok && verJson.ok) {
+          if (verRes.ok && verJson.ok && verJson.link?.status === 'Paid' &&
+              verJson.link.id === inv.publicToken && verJson.link.paidTx?.toLowerCase() === tx.hash.toLowerCase()) {
             inv.status = 'Paid';
             inv.paidOn = new Date().toISOString();
           } else {
@@ -33082,7 +33148,7 @@ async function payInvoice(id) {
             toast('Payment sent — awaiting on-chain confirmation: ' + (verJson.error || ''), 'warning');
           }
         } else {
-          // No publicToken — trust tx.wait() confirmation (same-chain)
+          if (!feeConfirmed) throw new Error('Fee confirmation pending');
           inv.status = 'Paid';
           inv.paidOn = new Date().toISOString();
         }
@@ -33098,7 +33164,7 @@ async function payInvoice(id) {
       refreshBalance();
     } catch (e) {
       const inv2 = invoiceList.find(i => i.id === id);
-      if (inv2 && inv2.status === 'Processing') inv2.status = 'Outstanding';
+      if (inv2 && !inv2.txHash && inv2.status === 'Processing') inv2.status = 'Outstanding';
       Store.save('invoices', invoiceList);
       renderInvoices(); updateInvStats();
       if (e.code === 4001) toast('Rejected', 'error');
@@ -33157,7 +33223,7 @@ async function payInvoicePartial(invId) {
       refreshBalance();
     } catch (e) {
       var inv2 = invoiceList.find(function(i) { return i.id === invId; });
-      if (inv2 && inv2.status === 'Processing') inv2.status = inv2.paidAmount > 0 ? 'PartialPaid' : 'Outstanding';
+      if (inv2 && !inv2.txHash && inv2.status === 'Processing') inv2.status = inv2.paidAmount > 0 ? 'PartialPaid' : 'Outstanding';
       Store.save('invoices', invoiceList); renderInvoices(); updateInvStats();
       if (e.code === 4001) toast('Rejected', 'error');
       else toast('Payment error: ' + (e.shortMessage || e.message || ''), 'error');
@@ -33170,6 +33236,10 @@ async function payInvoiceViaCCTPv2(invId, sourceChain) {
   if (!walletAddress) { toast('Connect wallet to pay', 'error'); return; }
   var inv = invoiceList.find(function(i) { return i.id === invId; });
   if (!inv) return;
+  if (inv.status === 'Processing' || inv.status === 'Paid' || inv.cctpv2BurnTx || inv.txHash)
+    return toast('Check the existing payment before retrying', 'warning');
+  if (!isAddr(inv.toAddr) || String(inv.currency || inv.token || 'USDC').toUpperCase() !== 'USDC')
+    return toast('CCTP requires a valid USDC recipient', 'error');
 
   var cctpCfg = (typeof ElligenteCCTP !== 'undefined' && ElligenteCCTP.CCTP_CONFIG) ? ElligenteCCTP.CCTP_CONFIG : {};
   var sourceChainId = null, srcCfg = null;
@@ -33193,6 +33263,7 @@ async function payInvoiceViaCCTPv2(invId, sourceChain) {
       return;
     }
 
+    if (inv.status === 'Processing' || inv.status === 'Paid' || inv.cctpv2BurnTx) return;
     var usdcAddr = srcCfg.usdc;
     var tokenMessengerAddr = srcCfg.tokenMessenger;
     var arcDomain = (typeof ElligenteCCTP !== 'undefined') ? ElligenteCCTP.ARC_DOMAIN : 26;
@@ -33247,9 +33318,9 @@ async function payInvoiceViaCCTPv2(invId, sourceChain) {
 
     if (!attestResult) {
       inv.cctpv2Status = 'ATTESTATION_TIMEOUT';
-      inv.timeline.push({ event: 'CCTP v2 Timeout', ts: new Date().toISOString(), detail: 'Attestation polling timed out. Funds will arrive automatically via Circle.' });
+      inv.timeline.push({ event: 'CCTP v2 Timeout', ts: new Date().toISOString(), detail: 'Attestation polling timed out. Destination confirmation pending.' });
       Store.save('invoices', invoiceList); renderInvoices(); updateInvStats();
-      toast('CCTP v2 bridge submitted. USDC will arrive on Arc in 10-15 min. Auto-settlement pending.', 'warning');
+      toast('CCTP v2 bridge submitted. Settlement pending. Do not resubmit.', 'warning');
       return;
     }
 
@@ -33268,23 +33339,31 @@ async function payInvoiceViaCCTPv2(invId, sourceChain) {
       var mtContract = new ethers.Contract(arcCfg.messageTransmitter, mtAbi, arcSigner);
       var mintTx = await mtContract.receiveMessage(attestResult.messageBytes, attestResult.attestationSig);
       inv.cctpv2MintTx = mintTx.hash;
+      Store.save('invoices', invoiceList);
       inv.timeline.push({ event: 'CCTP v2 Mint', ts: new Date().toISOString(), detail: 'Mint tx: ' + mintTx.hash });
       var mintReceipt = await mintTx.wait();
+      if (!billingMintConfirmed(mintReceipt, mintTx.hash, arcCfg.usdc, inv.toAddr, bridgeAmount))
+        throw new Error('Destination payment needs reconciliation');
       inv.timeline.push({ event: 'CCTP v2 Mint Confirmed', ts: new Date().toISOString(), detail: 'Block #' + mintReceipt.blockNumber });
-    }
+    } else throw new Error('Destination evidence unavailable');
 
     inv.cctpv2Status = 'COMPLETED';
     inv.status = 'Paid';
     inv.paidOn = new Date().toISOString();
     inv.paidFrom = walletAddress;
-    inv.txHash = inv.cctpv2MintTx || inv.cctpv2BurnTx || '';
+    inv.txHash = inv.cctpv2MintTx;
     inv.timeline.push({ event: 'Settlement Complete', ts: new Date().toISOString(), detail: 'Invoice marked as paid via CCTP v2 from ' + sourceChain });
     Store.save('invoices', invoiceList); renderInvoices(); updateInvStats();
     toast('Invoice ' + invId + ' paid via CCTP v2 from ' + sourceChain + '!', 'success');
     refreshBalance();
   } catch (e) {
     var inv2 = invoiceList.find(function(i) { return i.id === invId; });
-    if (inv2) {
+    if (inv2 && inv2.cctpv2BurnTx) {
+      inv2.status = 'Processing';
+      Store.save('invoices', invoiceList);
+      renderInvoices(); updateInvStats();
+    }
+    else if (inv2) {
       inv2.cctpv2Status = 'FAILED';
       if (inv2.status === 'Processing') inv2.status = 'Outstanding';
       inv2.timeline = inv2.timeline || [];
@@ -67217,7 +67296,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         8453: { rpc:'https://mainnet.base.org', usdc:'0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', explorer:'https://basescan.org', tokenMessenger:'0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d', domain:6 },
         42161: { rpc:'https://arb1.arbitrum.io/rpc', usdc:'0xaf88d065e77c8cC2239327C5EDb3A432268e5831', explorer:'https://arbiscan.io', tokenMessenger:'0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d', domain:3 },
         10: { rpc:'https://mainnet.optimism.io', usdc:'0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85', explorer:'https://optimistic.etherscan.io', tokenMessenger:'0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d', domain:2 },
-        137: { rpc:'https://polygon-rpc.com', usdc:'0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', explorer:'https://polygonscan.com', tokenMessenger:'0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d', domain:7 }
+        137: { rpc:'https://polygon-bor-rpc.publicnode.com', usdc:'0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', explorer:'https://polygonscan.com', tokenMessenger:'0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d', domain:7 }
       };
       cctpCfg = fallbackConfigs[String(chainId)] || fallbackConfigs['5042'];
     }
@@ -67569,7 +67648,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       8453: { rpc:'https://mainnet.base.org', usdc:'0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', explorer:'https://basescan.org', tokenMessenger:'0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d', domain:6 },
       42161: { rpc:'https://arb1.arbitrum.io/rpc', usdc:'0xaf88d065e77c8cC2239327C5EDb3A432268e5831', explorer:'https://arbiscan.io', tokenMessenger:'0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d', domain:3 },
       10: { rpc:'https://mainnet.optimism.io', usdc:'0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85', explorer:'https://optimistic.etherscan.io', tokenMessenger:'0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d', domain:2 },
-      137: { rpc:'https://polygon-rpc.com', usdc:'0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', explorer:'https://polygonscan.com', tokenMessenger:'0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d', domain:7 }
+      137: { rpc:'https://polygon-bor-rpc.publicnode.com', usdc:'0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', explorer:'https://polygonscan.com', tokenMessenger:'0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d', domain:7 }
     };
     if(!cctpCfg) cctpCfg = fallbackConfigs[String(chainId)] || { rpc:'https://cloudflare-eth.com', usdc:'0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', explorer:'https://etherscan.io', tokenMessenger:'0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d', domain:0 };
 
@@ -69999,7 +70078,18 @@ window.addEventListener('unhandledrejection', function(e) {
 // ═══ END SWAP UI 2.0 Analytics ═══════════════════════════════════════════
 
 </script>
-<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v4513226cdae34746b4dedf0b4dfa099e1781791509496" integrity="sha512-ZE9pZaUXND66v380QUtch/5sE9tPFh2zg45pR2PB0CVkCtOREv2AJKkSidISWkysEuQ0EH8faUU5du78bx87UQ==" data-cf-beacon='{"version":"2024.11.0","token":"f5e4dda1a03749d9a5da52a5007b2fc1","r":1,"server_timing":{"name":{"cfCacheStatus":true,"cfEdge":true,"cfExtPri":true,"cfL4":true,"cfOrigin":true,"cfSpeedBrain":true},"location_startswith":null}}' crossorigin="anonymous"></script>
+<template id="site-analytics"><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v4513226cdae34746b4dedf0b4dfa099e1781791509496" integrity="sha512-ZE9pZaUXND66v380QUtch/5sE9tPFh2zg45pR2PB0CVkCtOREv2AJKkSidISWkysEuQ0EH8faUU5du78bx87UQ==" data-cf-beacon='{"version":"2024.11.0","token":"f5e4dda1a03749d9a5da52a5007b2fc1","r":1,"server_timing":{"name":{"cfCacheStatus":true,"cfEdge":true,"cfExtPri":true,"cfL4":true,"cfOrigin":true,"cfSpeedBrain":true},"location_startswith":null}}' crossorigin="anonymous"></script></template>
+<script type="module">
+  // The copied site beacon cannot submit to /cdn-cgi/rum on deployment aliases.
+  // Keep it confined to the configured site, away from public checkout tokens.
+  if (['elligentt.com','www.elligentt.com','elligentttest.pages.dev'].includes(location.hostname)
+      && !location.pathname.startsWith('/pay/')) {
+    const source = document.getElementById('site-analytics').content.querySelector('script');
+    const beacon = document.createElement('script');
+    for (const {name,value} of source.attributes) beacon.setAttribute(name,value);
+    document.head.appendChild(beacon);
+  }
+</script>
 
 <script>
 (function(){

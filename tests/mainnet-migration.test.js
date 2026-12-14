@@ -149,7 +149,7 @@ describe('Agent-signer — Mainnet chain resolution', () => {
     expect(circle).toContain("8453: 'https://mainnet.base.org'");
     expect(circle).toContain("42161: 'https://arb1.arbitrum.io/rpc'");
     expect(circle).toContain("10: 'https://mainnet.optimism.io'");
-    expect(circle).toContain("137: 'https://polygon-rpc.com'");
+    expect(circle).toContain("137: 'https://polygon-bor-rpc.publicnode.com'");
   });
 
   it('agent-signer endpoints default to Arc Mainnet (5042)', () => {

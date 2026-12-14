@@ -10,9 +10,13 @@ export async function onRequestGet(context) {
   // If asset routing returns an HTML auto-redirect, follow it to the canonical path.
   if (res.status >= 300 && res.status < 400) {
     const loc = res.headers.get('Location');
-    if (loc) res = await context.env.ASSETS.fetch(new URL(loc, origin).toString());
+    const next = loc && new URL(loc, origin);
+    if (next && next.origin === origin) res = await context.env.ASSETS.fetch(next.toString());
   }
 
+  if (!res.ok || !res.headers.get('Content-Type')?.includes('text/html')) {
+    return new Response('Checkout unavailable', {status:502,headers:{'Cache-Control':'no-store'}});
+  }
   return new Response(res.body, {
     status: 200,
     headers: {

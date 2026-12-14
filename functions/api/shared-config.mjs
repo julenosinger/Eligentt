@@ -105,7 +105,7 @@ export const RELAYER_CONFIG = {
     },
     137: {
       name: 'Polygon',
-      rpc: 'https://polygon-rpc.com',
+      rpc: 'https://polygon-bor-rpc.publicnode.com',
       tokens: {
         USDC: { address: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359', decimals: 6 },
       },

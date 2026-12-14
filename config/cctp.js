@@ -35,7 +35,7 @@ const ElligenteCCTP = Object.freeze({
     8453:  { domain:6,  usdc:'0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', eurc:null, tokenMessenger:'0x1682Ae6375C4E4A97e4B583BC394c861A46D8962', messageTransmitter:'0xAD09780d193884d503182aD4588450C416D6F9D4', rpc:'https://mainnet.base.org', explorer:'https://basescan.org' },
     42161: { domain:3,  usdc:'0xaf88d065e77c8cC2239327C5EDb3A432268e5831', eurc:null, tokenMessenger:'0x19330d10D9Cc8751218eaf51E8885D058642E08A', messageTransmitter:'0xC30362313FBBA5cf9163F0bb16a0e01f01A896ca', rpc:'https://arb1.arbitrum.io/rpc', explorer:'https://arbiscan.io' },
     10:    { domain:2,  usdc:'0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85', eurc:null, tokenMessenger:'0x2B4069517957735bE00ceE0fadAE88a26365528f', messageTransmitter:'0x4D41f22c5a0e5c74090899E5a8Fb597a8842b3e8', rpc:'https://mainnet.optimism.io', explorer:'https://optimistic.etherscan.io' },
-    137:   { domain:7,  usdc:'0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', eurc:null, tokenMessenger:'0x9daF8c91AEFAE50b9c0E69629D3F6Ca40cA3B3FE', messageTransmitter:'0xF3be9355363857F3e001be68856A2f96b4C39Ba9', rpc:'https://polygon-rpc.com', explorer:'https://polygonscan.com' }
+    137:   { domain:7,  usdc:'0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', eurc:null, tokenMessenger:'0x9daF8c91AEFAE50b9c0E69629D3F6Ca40cA3B3FE', messageTransmitter:'0xF3be9355363857F3e001be68856A2f96b4C39Ba9', rpc:'https://polygon-bor-rpc.publicnode.com', explorer:'https://polygonscan.com' }
   }
 });
 

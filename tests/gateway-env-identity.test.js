@@ -301,8 +301,16 @@ describe('wrangler.jsonc — environment-specific DO isolation (GATE C)', () => 
       if (env === 'production') expect(missing).toEqual([]);
       else {
         // Until provisioning, prove explicit unavailability and zero production access.
-        expect(bindings).toEqual([]);
-        expect(missing).toEqual(['AUTH_KV', 'PAYMENT_LINKS', 'RATE_LIMIT_KV']);
+        if (!bindings.length) {
+          expect(missing).toEqual(['AUTH_KV', 'PAYMENT_LINKS', 'RATE_LIMIT_KV']);
+        } else {
+          expect(missing).toEqual([]);
+          expect(new Set(bindings.map(k => k.id)).size).toBe(3);
+          for (const binding of bindings) {
+            expect(binding.id).toMatch(/^[a-f0-9]{32}$/);
+            expect(cfg.env.production.kv_namespaces.map(k => k.id)).not.toContain(binding.id);
+          }
+        }
       }
       expect(cfg.env[env].vars.GATEWAY_RPC_URLS).toBeTruthy();
       expect(cfg.env[env].vars.CORE_ALLOWED_ORIGINS).toContain('https://elligentt.com');

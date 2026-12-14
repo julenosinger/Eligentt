@@ -34,7 +34,7 @@ async function hashOTP(code, salt) {
 // breaks (the hashed code remains in KV).
 async function deliverVerificationCode(env, email, code) {
   const apiKey = env && env.RESEND_API_KEY;
-  if (!apiKey) return;
+  if (!apiKey) return false;
   const from = (env && env.MAIL_FROM) || 'Elligentt <noreply@elligentt.xyz>';
   const subject = 'Your Elligentt verification code';
   const text = 'Your Elligentt verification code is ' + code +
@@ -54,11 +54,12 @@ async function deliverVerificationCode(env, email, code) {
       body: JSON.stringify({ from, to: [email], subject, text, html }),
     });
     // OBSERVABILITY: log only transport status — never the code, email, or key.
+    if (resp.ok) return true;
     if (!resp.ok) {
       console.log(JSON.stringify({ event: 'email_send_failed', status: resp.status, ts: Date.now() }));
     }
   } catch (_) {
-    // Delivery failure must not break registration; the hashed code stays in KV.
+    // Never return successful delivery for transport failures.
     console.log(JSON.stringify({ event: 'email_send_error', ts: Date.now() }));
   }
 }
@@ -126,7 +127,9 @@ async function _handleRegister(context) {
   const isNewUser = !existingUser;
 
   // SECURITY: hand the raw code to the email transport only; do not log or return it.
-  await deliverVerificationCode(env, normalizedEmail, code);
+  if (!await deliverVerificationCode(env, normalizedEmail, code)) {
+    return json({error:'Verification email unavailable. Please retry after 60 seconds.'},503);
+  }
 
   return json({
     ok: true,

@@ -230,10 +230,10 @@ async function _handleVerify(context) {
       const circleWallet = await createUserWallet(env, user.id);
       user.circleWalletId = circleWallet.walletId;
       user.circleWalletAddress = circleWallet.address;
-      console.log('[AUTH/verify] step:circle_create_ok walletId=' + circleWallet.walletId);
+      console.log('[AUTH/verify] step:circle_create_ok');
     } catch (circleErr) {
       // Non-fatal: log and continue. User can provision later via POST /api/agent/provision.
-      console.warn('[AUTH/verify] step:circle_create_skip err=' + (circleErr && circleErr.message));
+      console.warn('[AUTH/verify] step:circle_create_skip');
     }
   }
 

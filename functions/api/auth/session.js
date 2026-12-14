@@ -35,12 +35,20 @@ export async function onRequestGet(context) {
 
   const session = JSON.parse(sessionRaw);
 
+  const end = Number(session.createdAt) + 86400000;
+  if (!Number.isFinite(end) || end <= Date.now() || (session.expiresAt != null && !(Number(session.expiresAt) > Date.now()))) {
+    return json({ error: 'Session expired or invalid' }, 401);
+  }
   const userRaw = await KV.get(`user:${session.email}`);
   if (!userRaw) {
     return json({ error: 'User not found' }, 404);
   }
 
   const user = JSON.parse(userRaw);
+  if (!session.userId || session.userId !== user.id || !user.wallet ||
+      (session.walletAddress && session.walletAddress.toLowerCase() !== user.wallet.address?.toLowerCase())) {
+    return json({error:'Session identity changed'},401);
+  }
   const ownerId = env.OWNER_USER_ID || '';
 
   // Check custodial unlock state
@@ -53,8 +61,8 @@ export async function onRequestGet(context) {
     }
   } catch (_) {}
 
-  const headers = getAuthCors(request, env);
-  headers.set('Set-Cookie', `elligente_sid=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=86400`);
+  const headers = new Headers(getAuthCors(request, env));
+  headers.set('Set-Cookie', `elligente_sid=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${Math.max(0, Math.floor((Math.min(end, session.expiresAt ?? end) - Date.now()) / 1000))}`);
 
   return new Response(JSON.stringify({
     ok: true,
@@ -91,7 +99,7 @@ export async function onRequestDelete(context) {
     await KV.delete(`unlock:${token}`);
   }
 
-  const headers = getAuthCors(request, env);
+  const headers = new Headers(getAuthCors(request, env));
   headers.set('Set-Cookie', 'elligente_sid=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0');
 
   return new Response(JSON.stringify({ ok: true, message: 'Session destroyed' }), { status: 200, headers });

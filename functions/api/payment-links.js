@@ -1,4 +1,4 @@
-import { ethers } from 'ethers';
+import { units, decimal, digest } from '../lib/billing-amounts.mjs';
 import { RELAYER_CONFIG } from './shared-config.mjs';
 import { checkPaymentLimit } from './rate-limit.mjs';
 
@@ -9,7 +9,7 @@ function getCorsHeaders(request, env) {
   return {
     'Access-Control-Allow-Origin': corsOrigin,
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key',
     'Content-Type': 'application/json',
   };
 }
@@ -73,7 +73,7 @@ export async function onRequestPost(context) {
     const body = await context.request.json();
     const { label, amount, type, desc, recipient, token, chain, chainId: bodyChainId, expiry } = body;
 
-    if (!recipient || !/^0x[0-9a-fA-F]{40}$/.test(recipient)) {
+    if (!recipient || /^0x0{40}$/i.test(recipient) || !/^0x[0-9a-fA-F]{40}$/.test(recipient)) {
       return new Response(JSON.stringify({ error: 'Invalid recipient address' }), { status: 400, headers });
     }
     if (type !== 'open' && (!amount || amount <= 0)) {
@@ -96,27 +96,31 @@ export async function onRequestPost(context) {
       resolvedChainId = Number(bodyChainId);
       resolvedChain   = registry[resolvedChainId].name;
     }
-    if (chain && typeof chain === 'string' && chain !== 'Arc Mainnet' && !nameToId[chain]) {
+    if ((bodyChainId != null && Number(bodyChainId) !== resolvedChainId) ||
+        (chain && !Object.hasOwn(nameToId, chain) && chain !== 'Arc Mainnet')) {
       return new Response(JSON.stringify({ error: 'Unsupported destination chain' }), { status: 400, headers });
     }
 
     // Step 2 — resolve decimals AFTER chain resolution (no duplicate/temp chainId).
-    // Single lookup from CHAIN_REGISTRY; default 6 when token/chain absent.
-    const _plTokenSym   = (typeof token === 'string' && token.trim()) ? token.trim().toUpperCase() : 'USDC';
-    const _plChainEntry = registry[resolvedChainId];
-    const _plTokenEntry = _plChainEntry ? (_plChainEntry.tokens[_plTokenSym] || _plChainEntry.tokens['USDC']) : null;
-    const _plDecimals   = _plTokenEntry ? _plTokenEntry.decimals : 6;
-
-    // Step 3 — fee math using resolved decimals.
-    if (type !== 'open' && amount > 0) {
-      const amountRaw = ethers.parseUnits(String(parseFloat(amount).toFixed(_plDecimals)), _plDecimals);
-      const feeRaw    = (amountRaw * BigInt(feeBps)) / 10000n;
-      const totalRaw  = amountRaw + feeRaw;
-      feeAmount   = parseFloat(ethers.formatUnits(feeRaw, _plDecimals));
-      totalAmount = parseFloat(ethers.formatUnits(totalRaw, _plDecimals));
+    const _plTokenSym = (token || 'USDC').trim().toUpperCase();
+    const entry = registry[resolvedChainId]?.tokens[_plTokenSym];
+    if (!entry?.address) return Response.json({error:'Unsupported token'}, {status:400,headers});
+    const _plDecimals = entry.decimals;
+    let exactAmount = 0;
+    if (type !== 'open') {
+      const amountRaw = units(amount, _plDecimals);
+      if (!amountRaw) throw new RangeError('Zero payment');
+      const feeRaw = amountRaw * BigInt(feeBps) / 10000n;
+      exactAmount = decimal(amountRaw, _plDecimals);
+      feeAmount = decimal(feeRaw, _plDecimals);
+      totalAmount = decimal(amountRaw + feeRaw, _plDecimals);
     }
 
-    const id = 'pl_' + crypto.randomUUID();
+    const key = context.request.headers.get('Idempotency-Key');
+    if (key !== null && !/^[A-Za-z0-9_-]{8,128}$/.test(key))
+      return Response.json({error:'Invalid idempotency key'},{status:400,headers});
+    const id = 'pl_' + (key ? digest([auth.user?.userId,auth.user?.walletAddress,key]).slice(2) : crypto.randomUUID());
+    const requestDigest = digest([label,exactAmount,type,desc,recipient,_plTokenSym,resolvedChainId,expiry]);
 
     let expiresAt = null;
     if (expiry && expiry !== 'never') {
@@ -125,14 +129,14 @@ export async function onRequestPost(context) {
     }
 
     const link = {
-      id,
+      id, requestDigest,
       // OWNERSHIP fields — server-side only, never from client body.
       userId:      auth.user ? auth.user.userId    : null,
       ownerEmail:  auth.user ? auth.user.email     : null,
       ownerWallet: auth.user ? (auth.user.walletAddress || null) : null,
       createdBy:   auth.user ? auth.user.userId    : 'anonymous',
       label:       label || 'Payment',
-      amount:      parseFloat(amount) || 0,
+      amount:      exactAmount,
       feeAmount,
       totalAmount,
       feeBps,
@@ -158,6 +162,15 @@ export async function onRequestPost(context) {
     const KV = context.env.PAYMENT_LINKS;
     if (!KV) return new Response(JSON.stringify({ error: 'Storage unavailable' }), { status: 503, headers });
 
+    if (key) {
+      const previous = await KV.get(id);
+      if (previous) {
+        const stored = JSON.parse(previous);
+        if (stored.userId !== link.userId || stored.requestDigest !== requestDigest)
+          return Response.json({error:'Payment request conflict'},{status:409,headers});
+        return Response.json({ok:true,existed:true,link:_publicView(stored)},{headers});
+      }
+    }
     const ttl = expiresAt
       ? Math.max(Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000) + 86400, 86400)
       : undefined;
@@ -165,6 +178,7 @@ export async function onRequestPost(context) {
 
     return new Response(JSON.stringify({ ok: true, link: _publicView(link) }), { status: 201, headers });
   } catch (e) {
+    if (e instanceof RangeError || e.code === 'NUMERIC_FAULT') return Response.json({error:'Invalid amount or precision'},{status:400,headers});
     return new Response(JSON.stringify({ error: 'Server error' }), { status: 500, headers });
   }
 }
@@ -173,6 +187,6 @@ export async function onRequestPost(context) {
 // userId, ownerEmail, ownerWallet, createdBy are server-side only.
 function _publicView(link) {
   // eslint-disable-next-line no-unused-vars
-  const { ownerEmail, ownerWallet, userId, createdBy, ...pub } = link;
+  const { ownerEmail, ownerWallet, userId, createdBy, requestDigest, ...pub } = link;
   return pub;
 }
