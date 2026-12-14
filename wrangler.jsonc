@@ -44,9 +44,12 @@
   // No manual PATCH and no cross-environment binding is ever possible.
   "env": {
     "preview": {
-      // Preview is unbound until dedicated KV identifiers are verified.
-      // Missing bindings fail closed. Never inherit a production ID here.
-      "kv_namespaces": [],
+      // Dedicated Preview namespaces. No shared defaults or production IDs.
+      "kv_namespaces": [
+        { "binding": "AUTH_KV", "id": "ca3229c1268a4a88a4ca715417203af3" },
+        { "binding": "PAYMENT_LINKS", "id": "6f0d0f9d6b4749dba3ee690b26869032" },
+        { "binding": "RATE_LIMIT_KV", "id": "8b6f67579b104783808067fe7d4e9751" }
+      ],
       "durable_objects": {
         "bindings": [
           { "name": "GATEWAY_OP_LOCK", "class_name": "GatewayOpLock", "script_name": "elligentt-gateway-op-lock" }
@@ -59,7 +62,6 @@
         "OBSERVABILITY": "on",
         "AUDIT": "on",
         "GATEWAY_ENV": "preview",
-        "PREVIEW_UNBOUND_KV": "AUTH_KV,PAYMENT_LINKS,RATE_LIMIT_KV",
         "TREASURY_COORDINATOR_REQUIRED": "true",
         "CORE_ALLOWED_ORIGINS": "https://elligentt.com,https://execdaat.xyz,https://elligentt.xyz,https://elligente.pages.dev,https://elligentttest.pages.dev",
         "GATEWAY_RPC_URLS": "{\"5042\":\"https://rpc.mainnet.arc.io\",\"1\":\"https://eth.llamarpc.com\",\"10\":\"https://mainnet.optimism.io\",\"137\":\"https://polygon-bor-rpc.publicnode.com\",\"8453\":\"https://mainnet.base.org\",\"42161\":\"https://arb1.arbitrum.io/rpc\",\"43114\":\"https://api.avax.network/ext/bc/C/rpc\"}"

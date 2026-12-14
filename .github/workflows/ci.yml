@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, work/elligentt-phase-1.0-stabilization, work/elligentt-phase-1.1-treasury-integrity, work/elligentt-phase-1.1.1-operational-integrity, work/elligentt-phase-1.1.2-vault-mainnet-recovery, work/elligentt-phase-1.1.3a-cloudflare-preview]
+    branches: [main, work/elligentt-phase-1.0-stabilization, work/elligentt-phase-1.1-treasury-integrity, work/elligentt-phase-1.1.1-operational-integrity, work/elligentt-phase-1.1.2-vault-mainnet-recovery, work/elligentt-phase-1.1.3a-cloudflare-preview, work/elligentt-phase-1.1.3a.1-backend-activation]
   workflow_dispatch:
     inputs:
       preview:
