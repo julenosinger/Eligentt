@@ -40,6 +40,22 @@ const SYNC_MAP = [
 // ═══════════════════════════════════════
 // Bundles the ESM-only Circle Bridge Kit + viem adapter into a single IIFE
 // (classic script) exposing window.__BridgeKitVendor. Required for CCTP.
+// Keep WalletConnect lazy. The upstream UMD references process.env.NODE_ENV
+// outside any Node guard. Resolve just that expression, never shim window.process.
+// Source: npm @walletconnect/ethereum-provider@2.17.0, dist/index.umd.js, gzip -n -9.
+function bundleWalletConnect() {
+  const vendor = path.join(ROOT, 'vendor');
+  const raw = require('node:zlib').gunzipSync(fs.readFileSync(path.join(vendor, 'walletconnect-2.17.0.umd.js.gz')));
+  if (crypto.createHash('sha256').update(raw).digest('hex') !== '2d0736b747ab9c8277659204a426d2690eb9feec989c244d638102a43cbe16c6') {
+    throw new Error('Unexpected WalletConnect UMD input');
+  }
+  const license = fs.readFileSync(path.join(vendor, 'walletconnect-LICENSE'), 'utf8');
+  const code = raw.toString('utf8').replace('process.env.NODE_ENV', '"production"')
+    .replace('//# sourceMappingURL=index.umd.js.map', '');
+  const notice = '/*! @walletconnect/ethereum-provider 2.17.0. Modified to resolve NODE_ENV at build time.\n' + license + '*/\n';
+  fs.writeFileSync(path.join(VENDOR_DIR, 'walletconnect-2.17.0.js'), notice + code);
+}
+
 function bundleVendor() {
   const esbuild = require('esbuild');
   ensureDir(VENDOR_DIR);
@@ -498,6 +514,7 @@ async function main() {
   // ── Phase 1.5: Vendor bundle (Circle Bridge Kit) ──
   log('Bundling vendor SDK (Circle Bridge Kit)...', 'h1');
   if (!bundleVendor()) throw new Error('Missing required Bridge Kit bundle');
+  bundleWalletConnect();
 
   // ── Verify ──
   if (!fs.existsSync(SOURCE_HTML)) { log('source index.html not found', 'error'); process.exit(1); }

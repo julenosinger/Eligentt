@@ -71,8 +71,8 @@ it('loads the pinned WalletConnect UMD on demand and handles a cancelled modal',
   expect(appendChild).not.toHaveBeenCalled();
   await connect();
   expect(appendChild).toHaveBeenCalledWith(expect.objectContaining({
-    integrity:'sha384-wrWB8k7e8bdhA9YtMG1sssI6F6Q7US4WrIo2Wl4OpSOTyc9FNn4RluaQ8ezTtSar',
-    crossOrigin:'anonymous',src:'https://cdn.jsdelivr.net/npm/@walletconnect/ethereum-provider@2.17.0/dist/index.umd.js'
+    integrity:'sha384-7Qb+/jCrGYXWKvwvxwZVjsyWaHtTDbMaMpe+GXm9U++J0xkWh68Swh8bq7naDFXt',
+    crossOrigin:'anonymous',src:'/vendor/walletconnect-2.17.0.js'
   }));
   expect(init).toHaveBeenCalledWith(expect.objectContaining({chains:[5042],showQrModal:true}));
   expect(toast).toHaveBeenCalledWith('WalletConnect cancelled','info');

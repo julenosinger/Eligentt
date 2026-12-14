@@ -20538,6 +20538,10 @@ async function connectBitget() {
 async function connectWalletConnect() {
   const statusEl = document.getElementById('wc-status');
   const row      = document.getElementById('wm-wc');
+  if (!WC_PROJECT_ID) {
+    toast('WalletConnect project ID is not configured', 'error');
+    return;
+  }
   if(statusEl) statusEl.textContent = 'Loading WalletConnect…';
   if(row) row.style.opacity = '.6';
 
@@ -20545,9 +20549,9 @@ async function connectWalletConnect() {
     try {
       await new Promise((resolve, reject) => {
         const s = document.createElement('script');
-        s.integrity = 'sha384-wrWB8k7e8bdhA9YtMG1sssI6F6Q7US4WrIo2Wl4OpSOTyc9FNn4RluaQ8ezTtSar';
+        s.integrity = 'sha384-7Qb+/jCrGYXWKvwvxwZVjsyWaHtTDbMaMpe+GXm9U++J0xkWh68Swh8bq7naDFXt';
         s.crossOrigin = 'anonymous';
-        s.src = 'https://cdn.jsdelivr.net/npm/@walletconnect/ethereum-provider@2.17.0/dist/index.umd.js';
+        s.src = '/vendor/walletconnect-2.17.0.js';
         s.onload = resolve;
         s.onerror = () => reject(new Error('WC load failed'));
         document.head.appendChild(s);
