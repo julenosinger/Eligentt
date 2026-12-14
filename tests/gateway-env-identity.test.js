@@ -295,7 +295,15 @@ describe('wrangler.jsonc — environment-specific DO isolation (GATE C)', () => 
 
   it('env sections include the not-inheritable fields (kv_namespaces + vars)', () => {
     for (const env of ['preview', 'production']) {
-      expect(cfg.env[env].kv_namespaces.map((k) => k.binding).sort()).toEqual(['AUTH_KV', 'PAYMENT_LINKS', 'RATE_LIMIT_KV']);
+      const bindings = cfg.env[env].kv_namespaces;
+      const missing = (cfg.env[env].vars.PREVIEW_UNBOUND_KV || '').split(',').filter(Boolean);
+      expect([...bindings.map(k => k.binding), ...missing].sort()).toEqual(['AUTH_KV', 'PAYMENT_LINKS', 'RATE_LIMIT_KV']);
+      if (env === 'production') expect(missing).toEqual([]);
+      else {
+        // Until provisioning, prove explicit unavailability and zero production access.
+        expect(bindings).toEqual([]);
+        expect(missing).toEqual(['AUTH_KV', 'PAYMENT_LINKS', 'RATE_LIMIT_KV']);
+      }
       expect(cfg.env[env].vars.GATEWAY_RPC_URLS).toBeTruthy();
       expect(cfg.env[env].vars.CORE_ALLOWED_ORIGINS).toContain('https://elligentt.com');
     }

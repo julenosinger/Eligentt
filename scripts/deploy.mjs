@@ -128,6 +128,16 @@ async function checkSecrets(project, envName) {
       return false;
     }
     const data = await res.json();
+    if (envName === 'preview') {
+      const live = data.result;
+      const prod = live.deployment_configs.production;
+      const reserved = new Set(Object.values(prod.kv_namespaces || {}).map(k => k.namespace_id));
+      if (live.name !== project || live.production_branch !== 'main' ||
+          live.production_branch === currentBranch || envKv.some(k => reserved.has(k.id))) {
+        console.error('[BLOCKED] Project, production branch or KV isolation mismatch.');
+        return false;
+      }
+    }
     const envVars = (data.result.deployment_configs[envName] || {}).env_vars || {};
     const missing = REQUIRED_SECRETS.filter((s) => !envVars[s]);
     if (missing.length) {
@@ -173,7 +183,7 @@ async function pollRpc(url, timeoutMs = 60000) {
   while (Date.now() < deadline) {
     try {
       const { status, body } = await getJson(url);
-      if (status === 200 && body && body.ok === true) return { ok: true };
+      if (status === 200 && body && body.ok === true && body.chainId === 5042) return { ok: true };
     } catch (_) {}
     await sleep(2500);
   }
@@ -269,7 +279,7 @@ if (!verifyUrl) {
 }
 
 console.log(`[VERIFY] polling health: ${verifyUrl}/api/gateway/health`);
-const health = await pollHealth(`${verifyUrl}/api/gateway/health`, target === 'production' ? 'production' : undefined);
+const health = await pollHealth(`${verifyUrl}/api/gateway/health`, t.envName);
 if (!health.ok) {
   console.error('[FAIL] Post-deploy health verification failed');
   console.error(`[FAIL] ${target} deployed but NOT verified — DO NOT declare success.`);

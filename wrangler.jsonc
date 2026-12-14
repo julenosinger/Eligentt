@@ -6,21 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
 
   "kv_namespaces": [
-    // AUTH_KV — users, sessions, verification codes, wallets
-    {
-      "binding": "AUTH_KV",
-      "id": "beae285652be47c993a4113359f22898"
-    },
-    // PAYMENT_LINKS — payment links
-    {
-      "binding": "PAYMENT_LINKS",
-      "id": "a7a400f24ad441d29c3ab9e36f62069f"
-    },
-    // RATE_LIMIT_KV — rate limiting and replay protection
-    {
-      "binding": "RATE_LIMIT_KV",
-      "id": "fb9584b52abe49618e4835836c8ec453"
-    }
+    // No shared writable defaults. Only env.production owns production IDs.
     // GATEWAY_OPS_KV — Circle Gateway operation state (non-production fallback only; DO is primary in prod).
     // To activate:
     //   1. CF Dashboard -> KV -> Create namespace -> name "GATEWAY_OPS_KV"
@@ -58,11 +44,9 @@
   // No manual PATCH and no cross-environment binding is ever possible.
   "env": {
     "preview": {
-      "kv_namespaces": [
-        { "binding": "AUTH_KV", "id": "beae285652be47c993a4113359f22898" },
-        { "binding": "PAYMENT_LINKS", "id": "a7a400f24ad441d29c3ab9e36f62069f" },
-        { "binding": "RATE_LIMIT_KV", "id": "fb9584b52abe49618e4835836c8ec453" }
-      ],
+      // Preview is unbound until dedicated KV identifiers are verified.
+      // Missing bindings fail closed. Never inherit a production ID here.
+      "kv_namespaces": [],
       "durable_objects": {
         "bindings": [
           { "name": "GATEWAY_OP_LOCK", "class_name": "GatewayOpLock", "script_name": "elligentt-gateway-op-lock" }
@@ -75,6 +59,8 @@
         "OBSERVABILITY": "on",
         "AUDIT": "on",
         "GATEWAY_ENV": "preview",
+        "PREVIEW_UNBOUND_KV": "AUTH_KV,PAYMENT_LINKS,RATE_LIMIT_KV",
+        "TREASURY_COORDINATOR_REQUIRED": "true",
         "CORE_ALLOWED_ORIGINS": "https://elligentt.com,https://execdaat.xyz,https://elligentt.xyz,https://elligente.pages.dev,https://elligentttest.pages.dev",
         "GATEWAY_RPC_URLS": "{\"5042\":\"https://rpc.mainnet.arc.io\",\"1\":\"https://eth.llamarpc.com\",\"10\":\"https://mainnet.optimism.io\",\"137\":\"https://polygon-rpc.com\",\"8453\":\"https://mainnet.base.org\",\"42161\":\"https://arb1.arbitrum.io/rpc\",\"43114\":\"https://api.avax.network/ext/bc/C/rpc\"}"
       }
