@@ -269,7 +269,7 @@ it('checks coordination and the Treasury before a new checkout, retaining pendin
   const link={id:'pl_fixture',chainId:5042,recipient};
   const fetch=vi.fn();
   const check=runInNewContext(html.slice(html.indexOf('  async function checkPreviewPayment'),html.indexOf('  function payNow'))+';checkPreviewPayment',
-    {location:new URL(origin),token:link.id,link,fetch,ARC_CHAIN_ID:5042,TREASURY_VAULT:config.TREASURY_VAULT});
+    {location:new URL(origin),token:link.id,link,fetch,AbortSignal,ARC_CHAIN_ID:5042,TREASURY_VAULT:config.TREASURY_VAULT});
   fetch.mockResolvedValueOnce(Response.json({ok:true,link:{...link,status:'Active',confirmationReady:false}}));
   await expect(check(5042,1n)).rejects.toThrow('Checkout verification');
   fetch.mockResolvedValueOnce(Response.json({ok:true,link:{...link,status:'Active',confirmationReady:true}}))
@@ -333,4 +333,37 @@ it('rejects missing, failed, wrongly scoped and malformed derivation responses o
     env.AUTH_CHALLENGE={newUniqueId:()=>1,get:()=>({fetch:async()=>response})};
     await expect(derive()).rejects.toThrow(/derivation/);
   }
+});
+
+// Use the actual persistent PaymentLock SQLite class. Keep the obligation fixed
+// and race distinct, valid-shaped receipts. A replay is not a new transition.
+it.each([10,50,100])('accepts exactly one durable transition among %i concurrent claims',async count=>{
+  const id=20000+count;
+  const payload=i=>({tx:hash(id*1000+i),fee:hash(id*1000+count+i)});
+  const results=await Promise.all(Array.from({length:count},(_,i)=>settle(id,payload(i))));
+  expect(results.filter(r=>r.ok&&!r.replay)).toHaveLength(1);
+  expect(results.filter(r=>r.conflict)).toHaveLength(count-1);
+  const winner=results.findIndex(r=>r.ok);
+  const original=results[winner].record;
+  expect(await settle(id,payload(winner))).toMatchObject({replay:true,record:original});
+  expect((await settle(id+1000,payload(winner))).conflict).toBe(true);
+  expect((await settle(id+2000,{fee:payload(winner).fee})).conflict).toBe(true);
+});
+
+it('recovers an existing account only with a fresh accepted code and preserves its wallet and identity',async()=>{
+  const env=fixture(),email='recovery@example.invalid',key='user:'+email;
+  const user={id:'recovery-test',email,wallet:{address:null,type:'none'},auth:{verified:true},
+    passwordSalt:'isolated-salt',stats:{payments:7}};
+  await env.AUTH_KV.put(key,JSON.stringify(user));
+  const code=await deliver(env,email);
+  const password='recovered-in-memory';
+  const reset=value=>call(env,verify,'auth/verify',{email,code:value,password});
+  expect((await reset(code==='000000'?'111111':'000000')).status).toBe(401);
+  expect(JSON.parse(await env.AUTH_KV.get(key))).toEqual(user);
+  expect((await reset(code)).status).toBe(200);
+  expect((await reset(code)).status).not.toBe(200);
+  const saved=JSON.parse(await env.AUTH_KV.get(key));
+  expect(saved).toMatchObject({id:user.id,wallet:user.wallet,stats:user.stats});
+  expect(saved.passwordHash).toMatch(/^v2:[a-f0-9]{64}$/);
+  expect((await call(env,login,'auth/login',{email,password})).status).toBe(200);
 });

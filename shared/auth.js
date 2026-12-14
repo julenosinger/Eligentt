@@ -9,6 +9,10 @@ const AuthManager = (() => {
   let _session = null;
   let _profile = null;
   let _sessionToken = null;   // kept in memory; also persisted to sessionStorage for same-tab reloads
+  let generation = 0;
+  let restoreId = null;
+  let loggingOut = null;
+  const TAB_ACCOUNT = 'elligente_session_owner';
   const TOKEN_KEY = 'elligente_st';
   let _remoteSigner = null;
   let _remoteProvider = null;
@@ -28,21 +32,25 @@ const AuthManager = (() => {
   }
 
   function _loadSession() {
+    // The legacy session key is removed on login. A cached profile or tab
+    // token is a hint for a server check, never proof of authentication.
     try {
-      const raw = localStorage.getItem(SESSION_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.ts) _session = { ts: parsed.ts };
+      const profile = JSON.parse(localStorage.getItem(PROFILE_KEY) || 'null');
+      const owner = sessionStorage.getItem(TAB_ACCOUNT);
+      if (owner && owner !== profile?.id) {
+        _clearToken();
+        sessionStorage.removeItem(TAB_ACCOUNT);
+        return;
       }
-      const pRaw = localStorage.getItem(PROFILE_KEY);
-      if (pRaw) _profile = JSON.parse(pRaw);
-    } catch (_) {}
-    // Restore token from sessionStorage (survives page reload within same tab)
-    if (!_sessionToken) _sessionToken = _loadToken();
+      if (profile?.id && (_loadToken() || localStorage.getItem(SESSION_KEY)))
+        restoreId = profile.id;
+    } catch (_) { /* No usable restore hint */ }
   }
 
   function _saveProfile(profile) {
     _profile = profile;
+    restoreId = profile.id;
+    try { sessionStorage.setItem(TAB_ACCOUNT, profile.id); } catch (_) {}
     window.dispatchEvent?.(new Event('autonoma:identity'));
     try { localStorage.setItem(PROFILE_KEY, JSON.stringify(_profile)); } catch (_) {}
   }
@@ -53,7 +61,9 @@ const AuthManager = (() => {
   }
 
   async function unlockCustodial(password) {
+    const current = generation;
     const data = await _api('/unlock', { password });
+    if (current !== generation) throw Error('Sign-in changed');
     if (data.ok && data.unlocked) {
       _custodialUnlocked = true;
     }
@@ -64,7 +74,9 @@ const AuthManager = (() => {
     return _custodialUnlocked;
   }
 
-  function _clearSession() {
+  function _clearSession(clearShared = true) {
+    generation++;
+    restoreId = null;
     _session = null;
     _profile = null;
     window.dispatchEvent?.(new Event('autonoma:identity'));
@@ -73,6 +85,8 @@ const AuthManager = (() => {
     _remoteProvider = null;
     _custodialUnlocked = false;
     _clearToken();
+    try { sessionStorage.removeItem(TAB_ACCOUNT); } catch (_) {}
+    if (!clearShared) return;
     try {
       localStorage.removeItem(SESSION_KEY);
       localStorage.removeItem(PROFILE_KEY);
@@ -84,6 +98,8 @@ const AuthManager = (() => {
     const opts = { method, headers, credentials: 'same-origin' };
     if (body && method !== 'GET') opts.body = JSON.stringify(body);
 
+    // Never retry a submission or impose a new timeout on a signing call.
+    if (endpoint !== '/sign') opts.signal = AbortSignal.timeout(30000);
     let resp;
     try {
       resp = await fetch(API_BASE + endpoint, opts);
@@ -114,7 +130,7 @@ const AuthManager = (() => {
       throw new Error('Invalid response from authentication server.');
     }
 
-    if (!resp.ok) throw new Error(data.error || data.message || 'Request failed');
+    if (!resp.ok) throw Object.assign(new Error(data.error || data.message || 'Request failed'), {status:resp.status});
     return data;
   }
 
@@ -122,55 +138,85 @@ const AuthManager = (() => {
     return _api('/register', { email });
   }
 
-  async function verifyCode(email, code, password, name) {
-    const data = await _api('/verify', { email, code, password: password || undefined, name: name || undefined });
-    if (data.ok && data.sessionToken && data.profile) {
-      _session = { ts: Date.now() };
-      _sessionToken = data.sessionToken;   // keep in memory + sessionStorage
-      _saveToken(_sessionToken);
-      _saveProfile(data.profile);
-      _clearLegacyTokens();
-      _buildRemoteSigner();
-    }
+  async function authenticate(endpoint, body) {
+    if (loggingOut) await loggingOut;
+    const current = ++generation;
+    const data = await _api(endpoint, body);
+    if (current !== generation) throw Error('Sign-in changed');
+    if (!data.ok || !data.sessionToken || !data.profile?.id) throw Error('Incomplete login response');
+    _session = { ts: Date.now() };
+    _sessionToken = data.sessionToken;
+    _saveToken(_sessionToken);
+    _custodialUnlocked = false;
+    _remoteSigner = _remoteProvider = null;
+    _saveProfile(data.profile);
+    _clearLegacyTokens();
+    _buildRemoteSigner();
     return data;
   }
 
-  async function loginWithPassword(email, password) {
-    const data = await _api('/login', { email, password });
-    if (data.ok && data.sessionToken && data.profile) {
-      _session = { ts: Date.now() };
-      _sessionToken = data.sessionToken;   // keep in memory + sessionStorage
-      _saveToken(_sessionToken);
-      _saveProfile(data.profile);
-      _clearLegacyTokens();
-      _buildRemoteSigner();
-    }
-    return data;
+  function verifyCode(email, code, password, name) {
+    return authenticate('/verify', { email, code, password: password || undefined, name: name || undefined });
+  }
+
+  function loginWithPassword(email, password) {
+    return authenticate('/login', { email, password });
   }
 
   async function validateSession() {
-    if (!_session) return false;
+    if (!restoreId) return false;
+    const current = generation;
     try {
       const data = await _api('/session', null, 'GET');
-      if (data.ok && data.profile) {
-        _saveProfile(data.profile);
-        if (data.sessionToken) { _sessionToken = data.sessionToken; _saveToken(_sessionToken); }
-        if (data.custodialUnlocked) _custodialUnlocked = true;
-        _buildRemoteSigner();
-        return true;
+      if (current !== generation) return false;
+      if (!data.ok || data.profile?.id !== restoreId) {
+        _clearSession(false);
+        return false;
       }
-    } catch (_) {
-      _clearSession();
+      _session = { ts: Date.now() };
+      _sessionToken = data.sessionToken || _loadToken();
+      _saveToken(_sessionToken);
+      _custodialUnlocked = !!data.custodialUnlocked;
+      _remoteSigner = _remoteProvider = null;
+      _saveProfile(data.profile);
+      _buildRemoteSigner();
+      return true;
+    } catch (e) {
+      if (current !== generation) return false;
+      if ([401,403,404].includes(e.status)) _clearSession();
+      else {
+        // Do not claim expiry on transport failure. Keep only the restore
+        // hint so a subsequent validation can recover without a new login.
+        _session = _profile = _sessionToken = _remoteSigner = _remoteProvider = null;
+        _custodialUnlocked = false;
+        window.dispatchEvent?.(new Event('autonoma:identity'));
+        console.warn('[AuthManager] Session validation unavailable');
+      }
+      return false;
     }
-    return false;
   }
 
-  async function logout() {
-    try {
-      await fetch(API_BASE + '/session', { method: 'DELETE', credentials: 'same-origin' });
-    } catch (_) {}
+  function logout() {
+    if (loggingOut) return loggingOut;
     _clearSession();
+    loggingOut = _api('/session', null, 'DELETE').then(data => {
+      if (!data.ok) throw Error('Session revocation unconfirmed');
+    }).finally(() => { loggingOut = null; });
+    return loggingOut;
   }
+
+  // A cookie is shared by tabs. Never erase a different tab's profile or
+  // send a logout for the new identity in response to a storage event.
+  window.addEventListener?.('storage', event => {
+    if (event.storageArea !== localStorage || (event.key !== PROFILE_KEY && event.key !== null)) return;
+    if (!restoreId) return;
+    let next;
+    try { next = JSON.parse(event.newValue || 'null'); } catch (_) { next = null; }
+    if (next?.id === restoreId) return;
+    const signer = _remoteSigner;
+    _clearSession(false);
+    if (signer && window.signer === signer) window.WalletManager?.deactivateInternalWallet();
+  });
 
   async function _ensureUnlocked() {
     if (_custodialUnlocked) return true;
@@ -187,7 +233,9 @@ const AuthManager = (() => {
 
   async function signOnServer(action, payload) {
     if (!_session) throw new Error('Not authenticated');
+    const current = generation;
     const unlocked = await _ensureUnlocked();
+    if (current !== generation || !_session) throw Error('Sign-in changed');
     if (!unlocked) throw new Error('Custodial wallet locked. Unlock required.');
     try {
       return await _api('/sign', { action, ...payload });
@@ -304,6 +352,7 @@ const AuthManager = (() => {
     setInitialPassword: (email,password) => _api('/verify',{email,password,setupPassword:true}),
     verifyCode,
     loginWithPassword,
+    canRestoreSession: () => !!restoreId,
     validateSession,
     logout,
     signOnServer,

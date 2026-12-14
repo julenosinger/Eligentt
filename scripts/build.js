@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { minify } = require('terser');
+const browserAssets = require('./browser-assets.cjs');
 
 // ═══════════════════════════════════════
 // CONFIG
@@ -395,7 +396,7 @@ function rebuildHTML(html, coreBundle, appBundle, classResult, cssResult, extrac
   const scriptRegex = /<script\b([^>]*?)src\s*=\s*["'](\/[^"']+)["']([^>]*?)>[\s\S]*?<\/script>/gi;
   let match;
   while ((match = scriptRegex.exec(html)) !== null) {
-    if (!/^https?:\/\//i.test(match[2])) {
+    if (!browserAssets.scripts.has(match[2])) {
       ops.push({
         type: 'remove',
         index: match.index,
@@ -512,6 +513,7 @@ async function main() {
   log(`Synced: ${syncStats.synced} | Skipped: ${syncStats.skipped} | Errors: ${syncStats.errors}`, 'h2');
 
   // ── Phase 1.5: Vendor bundle (Circle Bridge Kit) ──
+  browserAssets.copy();
   log('Bundling vendor SDK (Circle Bridge Kit)...', 'h1');
   if (!bundleVendor()) throw new Error('Missing required Bridge Kit bundle');
   bundleWalletConnect();
@@ -538,7 +540,7 @@ async function main() {
   // no obfuscated email payload. Do not treat the edge script as a local SDK.
   const edge = '/cdn-cgi/scripts/5c5dd728/cloudflare-static/email-decode.min.js';
   if (originalHTML.includes('data-cfemail=')) throw new Error('Unexpected obfuscated email');
-  const localScripts = allScripts.filter(s => s.isLocal && s.src !== edge);
+  const localScripts = allScripts.filter(s => s.isLocal && s.src !== edge && !browserAssets.scripts.has(s.src));
   if (new Set(localScripts.map(s => s.src)).size !== localScripts.length) throw new Error('Duplicate script');
   if (!tiers.core.length || !tiers.dormant.length) throw new Error('Unrecognized ModuleLoader tiers');
   const extCount = allScripts.filter(s => s.isExternal).length;

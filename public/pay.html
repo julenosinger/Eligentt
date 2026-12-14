@@ -8,11 +8,10 @@
 <meta name="robots" content="noindex"/>
 <meta name="theme-color" content="#050816"/>
 <link rel="icon" type="image/svg+xml" href="/favicon-main.svg"/>
-<link rel="preconnect" href="https://fonts.googleapis.com"/>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@2.44.0/tabler-icons.min.css"/>
-<script src="https://cdn.jsdelivr.net/npm/ethers@6.7.1/dist/ethers.umd.min.js" integrity="sha384-eoEZatO/ymJi+LdBilp3xt/M9N9Lla2JlMVPZuk48Fg1YGl2Mc+vmsky+nkOtlSi" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU" crossorigin="anonymous"></script>
+<link href="/vendor/fonts/pay.css" rel="stylesheet"/>
+<link rel="stylesheet" href="/vendor/@tabler/icons-webfont@2.44.0/tabler-icons.min.css" integrity="sha384-mY6asDzXlnHeimHHXw8cavPeArhEcAfnCibDFiaDPex3Fudo+edh/hnT7siZz8bg" crossorigin="anonymous"/>
+<script src="/vendor/ethers@6.7.1/dist/ethers.umd.min.js" integrity="sha384-eoEZatO/ymJi+LdBilp3xt/M9N9Lla2JlMVPZuk48Fg1YGl2Mc+vmsky+nkOtlSi" crossorigin="anonymous"></script>
+<script src="/vendor/qrcodejs@1.0.0/qrcode.min.js" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU" crossorigin="anonymous"></script>
 <!-- Real config — single source of truth (addresses, chain, fees) -->
 <script src="/config/system.js"></script>
 <script src="/config/chains.js"></script>
@@ -388,7 +387,7 @@
 
   // ── Load real payment data ──
   function loadPayment(){
-    fetch('/api/payment/' + encodeURIComponent(token), { headers: { 'Accept':'application/json' } })
+    fetch('/api/payment/' + encodeURIComponent(token), { headers: { 'Accept':'application/json' }, signal:AbortSignal.timeout(15000) })
       .then(function(r){ return r.json().then(function(j){ return { status:r.status, body:j }; }); })
       .then(function(res){
         if (res.status === 200 && res.body && res.body.ok && res.body.link && res.body.link.id === token) {
@@ -678,7 +677,7 @@
   async function checkPreviewPayment(target,feeRaw) {
     if (!location.hostname.endsWith('.elligentttest.pages.dev')) return;
     if (token) {
-      const res = await fetch('/api/payment/'+encodeURIComponent(token),{cache:'no-store'});
+      const res = await fetch('/api/payment/'+encodeURIComponent(token),{cache:'no-store',signal:AbortSignal.timeout(15000)});
       const data = await res.json();
       const fresh = data.link;
       if (!res.ok || !data.ok || fresh?.status !== 'Active' || fresh.confirmationReady !== true ||
@@ -686,7 +685,7 @@
             .some(k => fresh[k] !== link[k])) throw Error('Checkout verification unavailable. No payment sent.');
     }
     if (target === ARC_CHAIN_ID && feeRaw > 0n) {
-      const res = await fetch('/api/treasury/deployment',{cache:'no-store'});
+      const res = await fetch('/api/treasury/deployment',{cache:'no-store',signal:AbortSignal.timeout(15000)});
       const vault = await res.json();
       if (!res.ok || vault.status !== 'VERIFIED' || vault.chainId !== target ||
           vault.vault?.toLowerCase() !== TREASURY_VAULT.toLowerCase() ||

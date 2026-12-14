@@ -19,15 +19,14 @@
 <link rel="icon" type="image/x-icon" href="/favicon.ico"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
 <link rel="apple-touch-icon" href="/icon-192.png"/>
-<link rel="preconnect" href="https://fonts.googleapis.com"/>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet"/>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@2.44.0/tabler-icons.min.css" integrity="sha384-mY6asDzXlnHeimHHXw8cavPeArhEcAfnCibDFiaDPex3Fudo+edh/hnT7siZz8bg" crossorigin="anonymous"/>
-<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.5/dist/ethers.umd.min.js" integrity="sha384-NRAZj94DQk3dgtsOZzVYHbYVV1DFkF5QhL5RRxF0ILZLi6OQ7CsMlun748D42JbO" crossorigin="anonymous"></script>
+<link href="/vendor/fonts/index.css" rel="stylesheet"/>
+<link rel="stylesheet" href="/vendor/@tabler/icons-webfont@2.44.0/tabler-icons.min.css" integrity="sha384-mY6asDzXlnHeimHHXw8cavPeArhEcAfnCibDFiaDPex3Fudo+edh/hnT7siZz8bg" crossorigin="anonymous"/>
+<script src="/vendor/ethers@6.13.5/dist/ethers.umd.min.js" integrity="sha384-NRAZj94DQk3dgtsOZzVYHbYVV1DFkF5QhL5RRxF0ILZLi6OQ7CsMlun748D42JbO" crossorigin="anonymous"></script>
 <!-- QRCode.js -->
-<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU" crossorigin="anonymous"></script>
+<script src="/vendor/qrcodejs@1.0.0/qrcode.min.js" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU" crossorigin="anonymous"></script>
 <!-- WalletConnect v2 uses its pinned UMD provider on demand in connectWalletConnect. -->
 <!-- DOMPurify -->
-<script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js" integrity="sha384-eEu5CTj3qGvu9PdJuS+YlkNi7d2XxQROAFYOr59zgObtlcux1ae1Il3u7jvdCSWu" crossorigin="anonymous" defer></script>
+<script src="/vendor/dompurify@3.2.4/dist/purify.min.js" integrity="sha384-eEu5CTj3qGvu9PdJuS+YlkNi7d2XxQROAFYOr59zgObtlcux1ae1Il3u7jvdCSWu" crossorigin="anonymous" defer></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <!-- Elligente Centralized Config (load before inline scripts) -->
 <script src="/config/system.js"></script>
@@ -19730,7 +19729,9 @@ async function finalizeConnection(raw, walletType) {
 
 // ── refreshBalance: fetch live USDC balance on active chain ─────────────
 let _refreshBalancePending = false;
-let _refreshBalanceChainId = null; // tracks which chain the last completed fetch belongs to
+let _lastBalanceKey = null;
+let _bridgeBalanceRequest = null;
+const _balanceNetworkReads = new Map();
 
 // Helper: build an ordered RPC list for a chain — proxy first, then fallbacks, then chain.rpc.
 function _arcRpcList(chain) {
@@ -19747,83 +19748,93 @@ function _arcRpcList(chain) {
 
 // Helper: try balanceOf across an ordered RPC list with a per-attempt timeout.
 // Returns the first successful bigint balance, or throws if all fail.
-async function _balanceOfWithFallback(usdcAddr, wallet, rpcList, timeoutMs) {
-  timeoutMs = timeoutMs || 10000;
-  var lastErr;
-  for (var ri = 0; ri < rpcList.length; ri++) {
-    var rpcUrl = rpcList[ri];
+// A shared JsonRpcProvider keeps retrying initial network detection after a
+// Promise.race timeout. Bound just these read-only calls at transport level.
+async function _balanceOfWithFallback(usdcAddr, wallet, rpcList, timeoutMs, expectedChainId) {
+  const iface = new ethers.Interface(['function balanceOf(address) view returns (uint256)']);
+  const data = iface.encodeFunctionData('balanceOf', [wallet]);
+  let lastErr;
+  for (const rpcUrl of rpcList) {
     try {
-      var prov = (typeof getCachedProvider === 'function')
-        ? getCachedProvider(rpcUrl)
-        : new ethers.JsonRpcProvider(_resolveRpcUrl(rpcUrl));
-      var contract = new ethers.Contract(usdcAddr, USDC_ABI, prov);
-      var bal = await Promise.race([
-        contract.balanceOf(wallet),
-        new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('timeout')); }, timeoutMs); })
-      ]);
-      return bal;
+      const url = _resolveRpcUrl(rpcUrl);
+      const signal = AbortSignal.timeout(timeoutMs || 10000);
+      async function read(method, params, id) {
+        const res = await fetch(url, {method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({jsonrpc:'2.0',id,method,params}),signal});
+        if (!res.ok) throw Error('Balance RPC HTTP ' + res.status);
+        const row = await res.json();
+        if (row?.jsonrpc !== '2.0' || row.id !== id || row.error || typeof row.result !== 'string')
+          throw Error('Invalid balance RPC response');
+        return row.result;
+      }
+      // Share only an in-flight chain probe. Never cache a wallet balance.
+      if (!_balanceNetworkReads.has(url)) {
+        _balanceNetworkReads.set(url,read('eth_chainId',[],1).finally(()=>_balanceNetworkReads.delete(url)));
+      }
+      const chainId = await _balanceNetworkReads.get(url);
+      if (!/^0x[0-9a-f]+$/i.test(chainId) || BigInt(chainId) !== BigInt(expectedChainId))
+        throw Error('Balance RPC network mismatch');
+      const raw = await read('eth_call',[{to:usdcAddr,data},'latest'],2);
+      if (!/^0x[0-9a-f]{64}$/i.test(raw)) throw Error('Invalid ERC-20 balance');
+      return iface.decodeFunctionResult('balanceOf',raw)[0];
     } catch(e) {
       lastErr = e;
-      _warn('[_balanceOfWithFallback] RPC failed (' + rpcUrl + '):', e && e.message || e);
+      _warn('Balance read failed:', e?.message);
     }
   }
-  throw lastErr || new Error('All Arc RPC endpoints failed');
+  throw lastErr || new Error('All balance RPC endpoints failed');
 }
 
 async function refreshBalance() {
   if (!walletAddress) return;
-  if (_refreshBalancePending) return;
-  _refreshBalancePending = true;
-  const set = (id, val) => { const el = document.getElementById(id); if(el) el.textContent = val; };
-  // Clear stale values from the previous chain immediately.
-  const _snapshotChainId = activeChainId;
-  if (_refreshBalanceChainId !== _snapshotChainId) {
-    set('sb-bal',     '…');
-    set('dd-bal',     '…');
-    set('sender-bal', '');
-  }
+  const account = walletAddress, chainId = activeChainId, source = provider;
+  const key = chainId + ':' + account.toLowerCase();
+  if (_refreshBalancePending?.key === key && _refreshBalancePending.source === source) return;
+  const request = {key,source};
+  _refreshBalancePending = request;
+  const current = () => _refreshBalancePending === request && walletAddress === account &&
+    activeChainId === chainId && provider === source;
+  const set = (id, val) => { const el = document.getElementById(id); if(el && current()) el.textContent = val; };
+  const clear = value => {
+    set('sb-bal',value); set('dd-bal',value); set('sender-bal','');
+    set('sb-eurc-bal','—'); set('ms-fp-bal','—');
+  };
+  if (_lastBalanceKey !== key) clear('…');
   try {
-    const chain    = getActiveChain();
-    if (!chain || !chain.rpc) { set('sb-bal','—'); set('dd-bal','—'); _refreshBalancePending = false; return; }
-    const usdcAddr = chain.tokens?.USDC?.address;
-    _log('[refreshBalance] chainId:', activeChainId, 'chain:', chain?.id || chain?.name, 'rpc:', chain.rpc);
-    _log('[refreshBalance] USDC addr:', usdcAddr, 'wallet:', walletAddress);
-    if (!usdcAddr) { set('sb-bal','—'); set('dd-bal','—'); _refreshBalancePending = false; return; }
-
-    // Try proxy-first RPC list with 10s timeout per attempt.
+    const chain = getActiveChain();
+    const usdcAddr = chain?.tokens?.USDC?.address;
+    if (!chain || !chain.rpc || !usdcAddr || Number(chain.chainId) !== Number(chainId)) {
+      clear('—');
+      return;
+    }
     const rpcList = _arcRpcList(chain);
     let bal;
     try {
-      bal = await _balanceOfWithFallback(usdcAddr, walletAddress, rpcList, 10000);
-    } catch(_rpcErr) {
-      // All RPCs failed — fall back to the injected browser provider (signer) if available.
-      if (provider) {
-        try {
-          const usdc = new ethers.Contract(usdcAddr, USDC_ABI, provider);
-          bal = await Promise.race([
-            usdc.balanceOf(walletAddress),
-            new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('timeout')); }, 10000); })
-          ]);
-        } catch(_e) {
-          _warn('refreshBalance: browser provider also failed:', _e && _e.message || _e);
-          set('sb-bal', '—'); set('dd-bal', '—');
-          _refreshBalancePending = false;
-          return;
-        }
-      } else {
-        set('sb-bal', '—'); set('dd-bal', '—');
-        _refreshBalancePending = false;
-        return;
-      }
+      bal = await _balanceOfWithFallback(usdcAddr, account, rpcList, 10000,chainId);
+    } catch (rpcError) {
+      if (!current()) return;
+      if (!source) throw rpcError;
+      // An injected wallet can point to a different network from the UI.
+      const readWallet = async () => {
+        const network = await source.getNetwork();
+        if (!current() || BigInt(network.chainId) !== BigInt(chainId)) throw Error('Wallet network changed');
+        return new ethers.Contract(usdcAddr, USDC_ABI, source).balanceOf(account);
+      };
+      let timer;
+      try {
+        bal = await Promise.race([readWallet(),new Promise((_,reject)=>{
+          timer = setTimeout(()=>reject(Error('Wallet balance timeout')),10000);
+        })]);
+      } finally { clearTimeout(timer); }
     }
-
+    if (!current()) return;
     const fmt = fromUsdc(bal);
     _log('[refreshBalance] USDC balance:', bal.toString(), 'formatted:', fmt);
-    if (activeChainId === _snapshotChainId) {
+    if (current()) {
       set('sb-bal',     fmt);
       set('dd-bal',     fmt);
       set('sender-bal', 'Balance: ' + fmt + ' USDC');
-      _refreshBalanceChainId = _snapshotChainId;
+      _lastBalanceKey = key;
       // Sync live balance into the batch review panel
       var fpBalEl = document.getElementById('ms-fp-bal');
       var fpBalRow = document.getElementById('ms-fp-balance-row');
@@ -19846,26 +19857,32 @@ async function refreshBalance() {
     const eurcAddr = chain.tokens?.EURC?.address;
     if (eurcAddr) {
       try {
-        const eurcBal = await _balanceOfWithFallback(eurcAddr, walletAddress, rpcList, 8000);
+        const eurcBal = await _balanceOfWithFallback(eurcAddr, account, rpcList, 8000,chainId);
         _log('[refreshBalance] EURC balance:', eurcBal.toString());
-        if (activeChainId === _snapshotChainId) set('sb-eurc-bal', fromUsdc(eurcBal));
-      } catch(e) { _warn('refreshBalance EURC silent-catch:', e?.message||e); }
+        if (current()) set('sb-eurc-bal', fromUsdc(eurcBal));
+      } catch(e) { set('sb-eurc-bal','—'); _warn('refreshBalance EURC:', e?.message||e); }
     }
 
+    if (!current()) return;
     updateSwapBalancesDisplay();
     UnifiedBalanceEngine.reconcile();
-    _refreshBalancePending = false;
     return fmt;
   } catch(e) {
     _warn('refreshBalance error:', e.message);
-    set('sb-bal', '—');
-    set('dd-bal', '—');
-    _refreshBalancePending = false;
+    clear('—');
+  } finally {
+    if (_refreshBalancePending === request) _refreshBalancePending = false;
   }
 }
 
 // ── disconnectWallet ────────────────────────────────────────────
 function disconnectWallet() {
+  _refreshBalancePending = false;
+  _bridgeBalanceRequest = _lastBalanceKey = null;
+  for (const id of ['sb-eurc-bal','ms-fp-bal','bridge-from-bal','bridge-to-bal']) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = '—';
+  }
   try { if(_rawProvider?.removeAllListeners) _rawProvider.removeAllListeners(); } catch(e){ _warn('catch', e?.message||e); }
   walletAddress = null; provider = null; signer = null;
   window.dispatchEvent(new Event('autonoma:identity'));
@@ -30821,11 +30838,22 @@ function brgSetPct(pct) {
 })();
 
 async function refreshBridgeBalances(){
-  const set=(id,v)=>{const el=document.getElementById(id);if(el)el.textContent=v;};
-  if(!walletAddress){set('bridge-from-bal','—');set('bridge-to-bal','—');return;}
+  const account=walletAddress, network=activeChainId;
+  const request = {};
+  _bridgeBalanceRequest=request;
   const from=CHAINS[bridgeFromIdx],to=CHAINS[bridgeToIdx];
   const fromSym = (typeof bridgeFromToken !== 'undefined' && bridgeFromToken) || 'USDC';
   const toSym   = (typeof bridgeToToken   !== 'undefined' && bridgeToToken)   || 'USDC';
+  const set=(id,v)=>{
+    if (request !== _bridgeBalanceRequest || account !== walletAddress || network !== activeChainId ||
+        from !== CHAINS[bridgeFromIdx] || to !== CHAINS[bridgeToIdx] ||
+        fromSym !== (typeof bridgeFromToken !== 'undefined' && bridgeFromToken || 'USDC') ||
+        toSym !== (typeof bridgeToToken !== 'undefined' && bridgeToToken || 'USDC')) return;
+    const el=document.getElementById(id);
+    if(el) el.textContent=v;
+  };
+  set('bridge-from-bal','—');set('bridge-to-bal','—');
+  if (!account) return;
   // Use same proxy-first reader as Send Assets / refreshBalance.
   // _arcRpcList returns ['/api/rpc/arc', ...fallbacks] for Arc (chain.rpc = '/api/rpc/arc'),
   // and [chain.rpc] for other chains. _balanceOfWithFallback tries each in order.
@@ -30839,7 +30867,7 @@ async function refreshBridgeBalances(){
     if (chainTokens && chainTokens[sym] && chainTokens[sym].decimals != null) decimals = chainTokens[sym].decimals;
     try {
       const rpcList = (typeof _arcRpcList === 'function') ? _arcRpcList(chain) : (chain.rpc ? [chain.rpc] : []);
-      const b = await _balanceOfWithFallback(a, walletAddress, rpcList, 10000);
+      const b = await _balanceOfWithFallback(a, account, rpcList, 10000,chain.chainId);
       set(elId, (Number(b) / Math.pow(10, decimals)).toFixed(4));
     } catch (_e) { set(elId, '—'); }
   }
@@ -50873,7 +50901,7 @@ function prfEditProfile() {
     return false;
   };
   const run = async () => {
-    if (typeof AuthManager !== 'undefined' && AuthManager.isAuthenticated()) {
+    if (typeof AuthManager !== 'undefined' && (AuthManager.isAuthenticated() || AuthManager.canRestoreSession?.())) {
       const valid = await AuthManager.validateSession();
       if (valid) {
         const p = AuthManager.getProfile();
@@ -51237,14 +51265,13 @@ function _googleOAuthPopup(clientId) {
 
 function prfSignOut() {
   if (typeof ProfileManager === 'undefined') return;
+  const revoked = typeof AuthManager !== 'undefined' ? AuthManager.logout() : Promise.resolve();
   ProfileManager.signOut();
   if (typeof WalletManager !== 'undefined') {
     WalletManager.deactivateInternalWallet();
   }
-  if (typeof AuthManager !== 'undefined') {
-    AuthManager.logout().catch(() => {});
-  }
-  try { toast('Signed out', 'info'); } catch (_) {}
+  revoked.then(() => toast('Signed out', 'info'),
+    () => toast('Signed out locally. Server session revocation could not be confirmed.', 'warning'));
   prfRefreshProfile();
 }
 
