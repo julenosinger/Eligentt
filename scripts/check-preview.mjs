@@ -1,12 +1,15 @@
 // Offline checks only. No deployment or credentials required.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSync } from 'esbuild';
 import ts from 'typescript';
 
+// Pages prioritizes a Bun lockfile, even when the build and CI both use npm.
+assert(existsSync("package-lock.json") && !existsSync("bun.lock") && !existsSync("bun.lockb"),
+  "Pages must install from the validated npm lockfile");
 const file = 'wrangler.jsonc';
 const parsed = ts.parseConfigFileTextToJson(file, readFileSync(file, 'utf8'));
 assert(!parsed.error, 'Invalid Pages configuration');
