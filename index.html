@@ -19645,6 +19645,7 @@ async function refreshProviderState() {
   provider      = new ethers.BrowserProvider(eth);
   signer        = await provider.getSigner();
   walletAddress = await signer.getAddress();
+  window.dispatchEvent(new Event('autonoma:identity'));
   activeChainId = chainId;
   _log('[refreshProviderState] chainId:', chainId, '| addr:', walletAddress);
   return { provider, signer, walletAddress, chainId };
@@ -19867,6 +19868,7 @@ async function refreshBalance() {
 function disconnectWallet() {
   try { if(_rawProvider?.removeAllListeners) _rawProvider.removeAllListeners(); } catch(e){ _warn('catch', e?.message||e); }
   walletAddress = null; provider = null; signer = null;
+  window.dispatchEvent(new Event('autonoma:identity'));
   activeWalletType = null; _rawProvider = null; activeChainId = 5042;
   if (typeof WalletManager !== 'undefined') WalletManager.unregisterExternalWallet();
   const set = (id, val) => { const el=document.getElementById(id); if(el) el.textContent=val; };
@@ -20163,6 +20165,7 @@ async function connectManualAddress(inputSuffix) {
 
   // Set as read-only "preview" session — no signer, no signing
   walletAddress    = addr;
+  window.dispatchEvent(new Event('autonoma:identity'));
   provider         = getCachedProvider('/api/rpc/arc');
   signer           = null;              // no signer — preview only
   activeWalletType = 'preview';
@@ -51493,6 +51496,7 @@ function _adoptInternalWalletGlobals() {
   try {
     if (typeof window.walletAddress !== 'string' || !window.walletAddress) return false;
     walletAddress    = window.walletAddress;
+    window.dispatchEvent(new Event('autonoma:identity'));
     signer           = window.signer || signer;
     provider         = window.provider || provider;
     activeChainId    = window.activeChainId || 5042;
@@ -60476,8 +60480,44 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   }
 
   // ── Init / Chat Management ──
+  // Keep unscoped browser history in its original guest slot. Never import it
+  // into a wallet or account just because it is the first one to reconnect.
+  let autScope=null, autEpoch=0, autWrites=Promise.resolve(), autRead=Promise.resolve();
+  function autStorageKey() {
+    const profile = typeof AuthManager !== 'undefined' && AuthManager.isAuthenticated?.()
+      ? AuthManager.getProfile()?.id : null;
+    const wallet = typeof walletAddress === 'string' ? walletAddress.toLowerCase() : '';
+    return wallet || profile ? AUT_KEY+':v2:'+JSON.stringify([profile||null,wallet]) : AUT_KEY;
+  }
+  function autSyncIdentity() {
+    const key=autStorageKey();
+    if (key===autScope) return;
+    const switched=autReady;
+    autScope=key;
+    autReady=true;
+    const epoch=++autEpoch;
+    autCurId=null;
+    autChats=[];
+    autPendingOps={};
+    autOpenMenuId=null;
+    if (switched) {
+      _ctxClear();
+      _ctx.history=[];
+      autHideTyping();
+      const input=document.getElementById('aut-input');
+      if (input) input.value='';
+      autRenderSidebar();
+      autRenderChat();
+    }
+    const target=autChats;
+    autRead=autWrites.then(()=>autLoad(key,epoch,target));
+  }
+  function autCurrent(epoch) {
+    return epoch===autEpoch && autScope===autStorageKey();
+  }
+  window.addEventListener('autonoma:identity',()=>{ if(autReady) autSyncIdentity(); });
   window.autonomaInit = function() {
-    if(!autReady){autLoad();autReady=true;}
+    autSyncIdentity();
     if(!autMenuListenerInstalled){
       document.addEventListener('click', function(){ if(autOpenMenuId!==null){ autOpenMenuId=null; autRenderSidebar(); } });
       autMenuListenerInstalled=true;
@@ -60501,6 +60541,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     autRenderSidebar();
   };
   window.autonomaNewChat = function() {
+    autSyncIdentity();
     const id='aut_'+Date.now();
     autChats.unshift({id,title:'New chat',messages:[],ts:Date.now()});
     autCurId=id; autSave(); autRenderSidebar(); autRenderChat();
@@ -60529,6 +60570,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
    * Para operações read: executa direto via AgentCapabilityRouter ou autProcess.
    */
   window.autonomaQuickAction = function(capability) {
+    autSyncIdentity();
+    const epoch=autEpoch;
     if(!autCurId) window.autonomaNewChat();
     var w = document.getElementById('aut-welcome'); if(w) w.style.display='none';
 
@@ -60588,6 +60631,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     autShowTyping();
     setTimeout(async function(){
       try {
+        if(!autCurrent(epoch)) return;
         var result;
 
         // ── Balance: use AgentCapabilityRouter.buildBalanceSurface directly
@@ -60612,6 +60656,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           result = await autProcess(phrase);
         }
 
+        if(!autCurrent(epoch)) return;
         autHideTyping();
         if(chat) {
           chat.messages.push({role:'ai', content:result, ts:Date.now()});
@@ -60620,6 +60665,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         autUI('ai', result);
         autRenderSidebar();
       } catch(err) {
+        if(!autCurrent(epoch)) return;
         autHideTyping();
         autUI('ai','<div class="aut-intro" style="color:#ef4444">Error: '+(err&&err.message?err.message:String(err)).substring(0,200)+'</div>');
         console.error('autonomaQuickAction error:', err);
@@ -60627,6 +60673,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     }, 400 + Math.random()*300);
   };
   window.autonomaSendQuick = function(msg) {
+    autSyncIdentity();
+    const epoch=autEpoch;
     if(!autCurId) window.autonomaNewChat();
     const chat=autChats.find(c=>c.id===autCurId); if(!chat) return;
     const w=document.getElementById('aut-welcome'); if(w) w.style.display='none';
@@ -60645,7 +60693,10 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     } catch(e){}
     setTimeout(async()=>{
       try{
-        const r=await autProcess(msg); autHideTyping();
+        if(!autCurrent(epoch)) return;
+        const r=await autProcess(msg);
+        if(!autCurrent(epoch)) return;
+        autHideTyping();
         chat.messages.push({role:'ai',content:r,ts:Date.now()});
         // Update meta after AI response
         try {
@@ -60654,6 +60705,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         } catch(e){}
         autUI('ai',r); autSave(); autRenderSidebar();
       }catch(e){
+        if(!autCurrent(epoch)) return;
         autHideTyping();
         autUI('ai','<div class="aut-intro" style="color:#ef4444">Error: '+(e&&e.message?e.message:String(e)).substring(0,200)+'</div>');
         console.error('Autonoma error:', e);
@@ -60723,7 +60775,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       reader.readAsText(file);
     }
   };
-  window.autConfirmOp = function(oid) { const op=autPendingOps[oid]; if(!op) return; delete autPendingOps[oid]; try{op.execute();}catch(e){} };
+  window.autConfirmOp = function(oid) { autSyncIdentity(); const op=autPendingOps[oid]; if(!op) return; delete autPendingOps[oid]; try{op.execute();}catch(e){} };
   window.autCancelOp = function(oid) { delete autPendingOps[oid]; autUI('ai','<div class="aut-intro" style="color:var(--muted2)"><i class="ti ti-x" style="margin-right:4px"></i>Operation cancelled.</div>'); };
   window.autonomaStop = function() {
     autHideTyping();
@@ -61122,37 +61174,45 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     localStorage.setItem('elligentt_autonoma_enc_key', Array.from(keyBytes).join(','));
     return _autEncKey = await crypto.subtle.importKey('raw', keyBytes, { name: 'AES-GCM' }, false, ['encrypt','decrypt']);
   }
-  async function autSave(){
-    try {
-      var key = await _autGetEncKey();
-      var iv = crypto.getRandomValues(new Uint8Array(12));
-      var enc = new TextEncoder();
-      var ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, enc.encode(JSON.stringify(autChats)));
-      var payload = { v:1, iv: Array.from(iv).join(','), ct: Array.from(new Uint8Array(ct)).join(',') };
-      localStorage.setItem(AUT_KEY, JSON.stringify(payload));
-    } catch(e) {
-      // Fallback: plaintext (old browsers)
-      try { localStorage.setItem(AUT_KEY, JSON.stringify(autChats)); } catch(e2) {}
-    }
+  function autSave(){
+    const scope=autScope, chats=autChats;
+    if (scope!==autStorageKey()) return;
+    // Queue per-page snapshots in invocation order, never switching the
+    // destination key during encryption or while waiting for an older read.
+    const ready=autRead;
+    autWrites=autWrites.then(async()=>{
+      if (await ready === false) return;
+      const key=await _autGetEncKey();
+      const iv=crypto.getRandomValues(new Uint8Array(12));
+      const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(chats)));
+      localStorage.setItem(scope,JSON.stringify({v:1,iv:Array.from(iv).join(','),ct:Array.from(new Uint8Array(ct)).join(',')}));
+    }).catch(()=>console.warn('Autonoma history could not be saved'));
+    return autWrites;
   }
-  async function autLoad(){
+  async function autLoad(scope,epoch,target){
     try {
-      var r = localStorage.getItem(AUT_KEY);
-      if (!r) return;
-      var parsed = JSON.parse(r);
-      if (parsed.v === 1 && parsed.iv && parsed.ct) {
-        var key = await _autGetEncKey();
-        var iv = new Uint8Array(parsed.iv.split(',').map(Number));
-        var ct = new Uint8Array(parsed.ct.split(',').map(Number));
-        var dec = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, key, ct);
-        autChats = JSON.parse(new TextDecoder().decode(dec));
-      } else {
-        // Legacy plaintext
-        autChats = parsed;
-        // Auto-migrate to encrypted on next save
+      const r=localStorage.getItem(scope);
+      if (!r) return true;
+      const parsed=JSON.parse(r);
+      let history=parsed;
+      if (parsed.v===1 && parsed.iv && parsed.ct) {
+        const key=await _autGetEncKey();
+        const iv=new Uint8Array(parsed.iv.split(',').map(Number));
+        const ct=new Uint8Array(parsed.ct.split(',').map(Number));
+        const dec=await crypto.subtle.decrypt({name:'AES-GCM',iv},key,ct);
+        history=JSON.parse(new TextDecoder().decode(dec));
       }
-      if (autChats.length) autCurId = autChats[0].id;
-    } catch(e) { autChats = []; }
+      if (!Array.isArray(history)) throw Error('Invalid history');
+      target.push(...history);
+      if (!autCurrent(epoch)) return true;
+
+      if (autChats.length && !autCurId) autCurId=autChats[0].id;
+      autRenderSidebar();
+      return true;
+    } catch(e) {
+      console.warn('Autonoma history could not be restored. Stored data preserved.');
+      return false;
+    }
   }
 
   // ══════════════════════════════════════════════════════════
@@ -61689,6 +61749,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   // chat for AI context. Excludes the current (last) user message. Assistant HTML
   // is stripped to plain text so only meaningful prior context is sent.
   function _autConversationHistory(){
+    if (autScope !== autStorageKey()) return [];
     try {
       var chat = autChats.find(function(c){ return c.id === autCurId; });
       if (!chat || !Array.isArray(chat.messages)) return [];

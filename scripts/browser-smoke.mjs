@@ -96,6 +96,42 @@ try {
     await page.close();
   }
   assert.deepEqual(failures, []);
+
+  // A queued reply from A cannot be rendered or persisted in B's chat.
+  const chat = await browser.newPage({serviceWorkers:'block'});
+  const errors = [];
+  chat.on('pageerror',e=>errors.push(e.name));
+  await chat.routeWebSocket('**/*',ws=>ws.close());
+  await chat.route('**/*',r=>serveOffline(r,root));
+  const open = async () => {
+    await chat.goto('http://localhost/');
+    await chat.evaluate(()=>showPage('autonoma'));
+    await chat.waitForFunction(()=>typeof autonomaInit==='function');
+  };
+  const select = digit=>chat.evaluate(digit=>{
+    walletAddress='0x'+digit.repeat(40);
+    window.dispatchEvent(new Event('autonoma:identity'));
+    autonomaInit();
+  },digit);
+  await open();
+  await select('1');
+  await chat.evaluate(()=>autonomaSendQuick('fixture-A'));
+  const items=chat.locator('.aut-hist-item');
+  assert.equal(await items.count(),1);
+  await select('2');
+  assert.equal(await items.count(),0);
+  await chat.waitForTimeout(1250); // exceed the existing 500–1100 ms reply delay
+  assert.equal(await items.count(),0);
+  assert(!(await chat.locator('#aut-messages').innerText()).includes('fixture-A'));
+  await select('1');
+  await items.first().waitFor({state:'attached'});
+  await open();
+  await select('1');
+  await items.first().waitFor({state:'attached'});
+  assert.equal(await items.count(),1);
+  assert.deepEqual(errors,[]);
+  await chat.close();
+  console.log('Autonoma wallet isolation, delayed reply and reload verified');
 } finally {
   await browser.close();
 }

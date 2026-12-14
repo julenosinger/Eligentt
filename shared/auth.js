@@ -43,6 +43,7 @@ const AuthManager = (() => {
 
   function _saveProfile(profile) {
     _profile = profile;
+    window.dispatchEvent?.(new Event('autonoma:identity'));
     try { localStorage.setItem(PROFILE_KEY, JSON.stringify(_profile)); } catch (_) {}
   }
 
@@ -66,6 +67,7 @@ const AuthManager = (() => {
   function _clearSession() {
     _session = null;
     _profile = null;
+    window.dispatchEvent?.(new Event('autonoma:identity'));
     _sessionToken = null;
     _remoteSigner = null;
     _remoteProvider = null;
