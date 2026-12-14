@@ -268,7 +268,9 @@
         const rejected=[];
         for(const a of assets){
           try{
-            const q=quote(list.find(x=>x.asset===a),config,now());
+            const row=list.find(x=>x.asset===a);
+            if(row?.conflict){delete quotes[a];throw Error('Conflicting USD prices');}
+            const q=quote(row,config,now());
             check(!quotes[a]||q.timestamp>=quotes[a].timestamp,'Older price');
             quotes[a]=q;
           }catch(err){rejected.push(a+' '+err.message);}
@@ -372,7 +374,7 @@
   function recipientHook(eth,recipient){
     return eth.solidityPacked(['bytes4','address'],[eth.id('Elligentt.Turbo.recipient.v1').slice(0,10),recipient]);
   }
-  function verifyBurn(eth,{tx,receipt,source,domain,token,messenger,transmitter,vault,amount,recipient,intent,txHash}){
+  function verifyBurn(eth,{tx,receipt,source,domain,token,messenger,transmitter,vault,amount,recipient,intent,txHash,sender}){
     check(receipt?.status===1&&tx&&receipt.blockHash&&same(receipt.blockHash,tx.blockHash)&&same(receipt.hash,txHash)&&same(tx.hash,txHash)&&Number(tx.chainId)===source &&
       same(tx.to,messenger)&&same(receipt.to,messenger)&&same(tx.from,receipt.from),'Unconfirmed burn');
     check(same(intent,burnId(eth,source,txHash)),'Wrong burn identity');
@@ -384,6 +386,8 @@
     check(events.length===1,'Missing CCTP message');
     const [payload]=eth.AbiCoder.defaultAbiCoder().decode(['bytes'],events[0].data);
     message(eth,payload,{domain,token,vault,amount});
+    check(!sender||same(sender,tx.from),'Wrong burn sender');
+    envelope(eth,payload,{messenger,recipient,sender:tx.from},false);
     return payload;
   }
   function message(eth,payload,{domain,token,vault,amount}){
@@ -426,5 +430,88 @@
     check(same(actual,payload),'Unrelated mint message');
     return transfer(eth,receipt,{token:arcToken,to:vault,from:eth.ZeroAddress,amount:net});
   }
-  root.TreasuryIntegrity={burnABI,burnId,recipientHook,verifyBurn,message,transfer,payout,mint,assets,decimals,ids,uint,parse,format,fee,split,available,scope,migrate,storage,addEvent,totals,quote,usd,create,check};
+  // A read at one height cannot prove a transaction on a different fork.
+  async function canonical(provider,receipt,chain=5042){
+    check(receipt && hash.test(receipt.blockHash) && Number.isSafeInteger(receipt.blockNumber) &&
+      [0,1].includes(receipt.status),'Awaiting canonical receipt');
+    const [network,block]=await Promise.all([provider.getNetwork(),provider.getBlock(receipt.blockNumber)]);
+    check(Number(network.chainId)===chain && block?.number===receipt.blockNumber &&
+      same(block.hash,receipt.blockHash),'Receipt chain or block changed');
+    return {txHash:receipt.hash,status:receipt.status,block:receipt.blockNumber,blockHash:block.hash};
+  }
+  async function requireVault(provider,vault){
+    const [net,code]=await Promise.all([provider.getNetwork(),provider.getCode(vault)]);
+    check(Number(net.chainId)===5042 && /^0x([0-9a-f]{2})+$/i.test(code) && !/^0x0+$/i.test(code),
+      'Vault runtime unavailable on Arc');
+  }
+  function envelope(eth,payload,{messenger,sender,recipient},attested){
+    const part=(i,j)=>eth.dataSlice(payload,i,j);
+    const pad=a=>eth.zeroPadValue(a,32);
+    check(same(part(44,76),pad(messenger))&&same(part(76,108),pad(messenger))&&
+      part(108,140)===eth.ZeroHash && BigInt(part(140,144))===2000n &&
+      (!sender||same(part(248,280),pad(sender))) &&
+      (!recipient||same(eth.dataSlice(payload,376),recipientHook(eth,recipient))),'Wrong CCTP envelope');
+    if(attested)check(BigInt(part(144,148))>=2000n && part(12,44)!==eth.ZeroHash,'Unfinalized attestation');
+    else check(BigInt(part(280,312))===500000n,'CCTP maximum fee mismatch');
+  }
+  function bindMessage(eth,original,attested,expected){
+    const decoded=message(eth,attested,expected);
+    envelope(eth,attested,expected,true);
+    // Iris assigns nonce, executed finality, fee and expiration. All other
+    // bytes including the variable-length hook must match MessageSent.
+    for(const [start,end] of [[0,12],[44,144],[148,312],[376,undefined]])
+      check(same(eth.dataSlice(original,start,end),eth.dataSlice(attested,start,end)),'Unrelated attestation');
+    return decoded;
+  }
+  function operationVersion(eth,intent,source){
+    if(intent.operationVersion!=null && intent.operationVersion!==1)return 'reconcile';
+    if(!hash.test(intent.txHash)||!hash.test(intent.intentBytes32))return 'reconcile';
+    if(same(intent.intentBytes32,burnId(eth,source,intent.txHash)))return 'bound';
+    return intent.operationVersion==null?'legacy':'reconcile';
+  }
+  function rebalance(state,config,asset,reason,chain,id,now){
+    check(state.scope===scope(config)&&assets.includes(asset)&&['arc','base'].includes(chain),'Invalid rebalancing scope');
+    const targetAtomic=String(parse(state.rebalConfig.target,decimals[asset]));
+    const old=state.rebalHistory.find(r=>r.asset===asset && !['Completed','Failed'].includes(r.status) &&
+      (r.destination===chain||(!r.destination&&r.reason===reason)));
+    if(old)return old;
+    check(!state.rebalHistory.some(r=>r.id===id),'Duplicate rebalancing id');
+    const entry={id,asset,reason,destination:chain,scope:state.scope,token:config.tokens[asset],targetAtomic,
+      targetAmount:state.rebalConfig.target,status:'Awaiting confirmation',createdAt:now,completedAt:null};
+    state.rebalHistory.unshift(entry);
+    return entry;
+  }
+  function attachDeposit(state,config,id,from,raw){
+    const r=state.rebalHistory.find(x=>x.id===id);
+    check(r && r.scope===scope(config)&&r.token===config.tokens[r.asset]&&r.destination==='arc'&&
+      r.status==='Awaiting confirmation'&&address.test(from)&&uint(raw)>0n,'Invalid deposit request');
+    Object.assign(r,{from,atomic:String(raw),status:'Awaiting receipt'});
+    return r;
+  }
+  async function reconcileDeposit(eth,provider,state,config,r,now){
+    check(r.scope===scope(config)&&state.scope===r.scope&&r.destination==='arc'&&r.token===config.tokens[r.asset]&&
+      hash.test(r.txHash)&&uint(r.atomic)>0n,'Missing deposit evidence');
+    if(r.status==='Completed'||r.status==='Failed')return false;
+    const [tx,rc]=await Promise.all([provider.getTransaction(r.txHash),provider.getTransactionReceipt(r.txHash)]);
+    if(!rc||!tx)return false;
+    await canonical(provider,rc,config.chainId);
+    check(same(rc.hash,r.txHash)&&same(tx.hash,r.txHash)&&same(tx.blockHash,rc.blockHash)&&
+      Number(tx.chainId)===5042&&same(tx.from,r.from)&&same(tx.to,config.vault),'Wrong deposit transaction');
+    const fn={usdc:'depositUSDC',eurc:'depositEURC',cirbtc:'depositCirBTC'}[r.asset];
+    const data=new eth.Interface(['function '+fn+'(uint256)']).encodeFunctionData(fn,[r.atomic]);
+    check(same(tx.data,data),'Deposit quantity or asset mismatch');
+    if(!rc.status){r.status='Failed';r.error='Transaction reverted';return false;}
+    const proof=transfer(eth,rc,{token:r.token,from:r.from,to:config.vault,amount:r.atomic});
+    const deposited=rc.logs.filter(l=>!l.removed&&same(l.address,config.vault)&&
+      l.topics[0]===eth.id('Deposited(address,address,uint256)')&&same(l.topics[1],eth.zeroPadValue(r.token,32))&&
+      same(l.topics[2],eth.zeroPadValue(r.from,32))&&same(l.data,eth.toBeHex(r.atomic,32)));
+    check(deposited.length===1,'Missing Vault deposit event');
+    const key=rc.hash.toLowerCase()+':'+proof.index;
+    if(r.status==='Completed')return false;
+    check(!state.receipts[key],'Deposit already attributed');
+    state.receipts[key]=r.id;
+    Object.assign(r,{proof:{...proof,blockHash:rc.blockHash},status:'Completed',completedAt:now(),error:null});
+    return true;
+  }
+  root.TreasuryIntegrity={canonical,requireVault,envelope,bindMessage,operationVersion,rebalance,attachDeposit,reconcileDeposit,burnABI,burnId,recipientHook,verifyBurn,message,transfer,payout,mint,assets,decimals,ids,uint,parse,format,fee,split,available,scope,migrate,storage,addEvent,totals,quote,usd,create,check};
 })(globalThis);

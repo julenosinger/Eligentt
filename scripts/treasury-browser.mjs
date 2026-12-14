@@ -60,7 +60,7 @@ for (const width of [360,390,768,1280,1440]) {
   await page.evaluate(async()=>{showPage('treasury');await VaultChain.fetchVaultBalances();await vaultRefreshUI();await document.fonts.ready;});
   for (const theme of ['dark','light']) {
     await page.evaluate(t=>{if((document.documentElement.dataset.theme||'dark')!==t)toggleTheme();},theme);
-    for(const tab of ['overview','vault','liquidity','fast-bridge','analytics','fee-revenue','bridge']){
+    for(const tab of ['overview','vault','liquidity','fast-bridge','rebalancing','settlements','mint','analytics','fee-revenue','bridge']){
       await page.evaluate(async s=>{if(s==='bridge')showPage('bridge');else{showPage('treasury');showTrsSection(s);await vaultRefreshUI()}},tab);
       const panel=page.locator(tab==='bridge'?'#page-bridge':'#trs-'+tab);
       await panel.waitFor({state:'visible',timeout:3000});

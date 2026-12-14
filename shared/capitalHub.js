@@ -245,13 +245,15 @@
   function on(fn) { if (typeof fn === 'function' && _listeners.indexOf(fn) === -1) _listeners.push(fn); }
 
   // Idempotent by id: the same operation is updated, never duplicated.
-  function record(op) {
-    var w = wallet();
+  function record(op) { return recordFor(op,wallet(),env().label); }
+  // Async completions belong to the original journal, even if the active
+  // wallet or network changes while the server verifies the receipt.
+  function recordFor(op,w,environment) {
     if (!w || !op || !op.id) return null;
     var all = readAll();
     var idx = -1;
-    for (var i = 0; i < all.length; i++) { if (all[i].id === op.id && all[i].wallet === w) { idx = i; break; } }
-    var base = idx >= 0 ? all[idx] : { id: String(op.id), wallet: w, env: env().label, ts: Date.now() };
+    for (var i = 0; i < all.length; i++) { if (all[i].id === op.id && all[i].wallet === w && all[i].env === environment) { idx = i; break; } }
+    var base = idx >= 0 ? all[idx] : { id: String(op.id), wallet: w, env: environment, ts: Date.now() };
     var next = Object.assign({}, base, op, { wallet: w, env: base.env });
     if (STATUS.indexOf(next.status) === -1) next.status = 'Processing';
     if (idx >= 0) all[idx] = next; else all.unshift(next);
@@ -299,7 +301,7 @@
     var open = ops().filter(function (o) { return isTransferLike(o) && o.salt && (o.status === 'Processing' || o.status === 'Requires Review'); }).slice(0, 10);
     if (!open.length) return Promise.resolve();
     _recBusy = true;
-    var token = ++_seq;
+    var token = ++_seq, environment = env().label;
     return Promise.all(open.map(function (o) {
       var ctrl = new AbortController(); var t = setTimeout(function () { ctrl.abort(); }, 10000);
       return fetch('/api/gateway/transfer?salt=' + encodeURIComponent(o.salt) + '&depositor=' + encodeURIComponent(w), { signal: ctrl.signal })
@@ -308,7 +310,7 @@
         .catch(function () { clearTimeout(t); return { o: o, rec: null }; });
     })).then(function (res) {
       _recBusy = false;
-      if (token !== _seq || wallet() !== w) return;                 // wallet changed / newer pass: discard stale answers
+      if (token !== _seq || wallet() !== w || env().label !== environment) return;                 // wallet changed / newer pass: discard stale answers
       res.forEach(function (x) {
         if (!x.rec) return;
         var s = x.rec.status, patch = null;
@@ -399,6 +401,9 @@
     if (!fn) return Promise.resolve({ status: 'error', error: 'mint_engine_unavailable' });
     var w = wallet();
     var op = opById(opId);
+    if (op && (op.txHash || op.status === 'Confirmed' || op.status === 'Failed')) {
+      return Promise.resolve({status:op.status === 'Confirmed'?'confirmed':op.status === 'Failed'?'failed':'pending',txHash:op.txHash});
+    }
     var salt = op && op.salt ? op.salt : null;
     var chainId = destChainId != null ? destChainId : ((op && op.dstChainId) != null ? op.dstChainId : null);
 
@@ -421,24 +426,30 @@
         return { status: 'error', error: 'claim_token_missing' };
       }
 
+      if (wallet() !== w || env().label !== op.env) {
+        return apiRelease(salt,w,claimToken).then(function (rel) {
+          return {status:'error',error:'session_changed',released:!!(rel && rel.ok)};
+        }).catch(function () {return {status:'error',error:'session_changed',released:false};});
+      }
       return fn({ attestation: att, signature: sig, destChainId: chainId }).then(function (mr) {
         if (!mr || !mr.txHash) {
           return { status: 'error', error: (mr && mr.error) || 'mint_no_txhash' };
         }
+        recordFor({id:opId,status:"Processing",txHash:mr.txHash},w,op.env);
         // GATE D/F: settle via the server-verified /confirm. Never mark Confirmed/Failed
         // from local evidence alone.
         return apiConfirm(salt, w, mr.txHash, chainId).catch(function () { return null; }).then(function (cr) {
           if (cr && cr.ok === true && cr.status === 'confirmed') {
-            try { record({ id: opId, status: 'Confirmed', txHash: mr.txHash, confirmedAt: Date.now() }); } catch (_) {}
+            try { recordFor({ id: opId, status: 'Confirmed', txHash: mr.txHash, confirmedAt: Date.now() },w,op.env); } catch (_) {}
             try { if (typeof ubInvalidateGatewayCache === 'function') ubInvalidateGatewayCache(); } catch (_) {}
             return { status: 'confirmed', txHash: mr.txHash };
           }
           if (cr && cr.ok === true && cr.status === 'failed') {
-            try { record({ id: opId, status: 'Failed', txHash: mr.txHash }); } catch (_) {}
+            try { recordFor({ id: opId, status: 'Failed', txHash: mr.txHash },w,op.env); } catch (_) {}
             return { status: 'failed', txHash: mr.txHash };
           }
           // Inconclusive / unavailable → keep Processing (recoverable); never Confirmed/Failed.
-          try { record({ id: opId, status: 'Processing', txHash: mr.txHash }); } catch (_) {}
+          try { recordFor({ id: opId, status: 'Processing', txHash: mr.txHash },w,op.env); } catch (_) {}
           return { status: 'pending', txHash: mr.txHash, confirmError: cr ? (cr.error || 'verification_pending') : 'confirm_unavailable' };
         });
       }).catch(function (e) {
@@ -544,6 +555,7 @@
     }
     // GATE E: sign a recovery challenge proving wallet control before any recover fetch.
     return buildRecoveryAuth(w, op.salt).then(function (auth) {
+      if (w !== wallet() || op.env !== env().label) return;
       if (!auth) {
         try { if (typeof toast === 'function') toast('Recovery requires a wallet signature to authorize the request. Nothing was re-signed or re-submitted.', 'warn'); } catch (_) {}
         return Promise.resolve();
@@ -560,6 +572,7 @@
       })
         .then(function (r) { clearTimeout(t); return r.ok ? r.json() : null; })
         .then(function (rec) {
+          if (w !== wallet() || op.env !== env().label) return;
           if (!rec) {
             // Non-2xx / invalid response → verification unavailable → fail closed.
             try { if (typeof toast === 'function') toast('Could not verify the transfer state. Nothing was signed or submitted — retry shortly.', 'error'); } catch (_) {}
@@ -601,13 +614,13 @@
 
     return apiConfirm(op.salt, w, op.txHash, chainId).then(function (cr) {
       if (cr && cr.ok === true && cr.status === 'confirmed') {
-        try { record({ id: opId, status: 'Confirmed', txHash: op.txHash, confirmedAt: Date.now() }); } catch (_) {}
+        try { recordFor({ id: opId, status: 'Confirmed', txHash: op.txHash, confirmedAt: Date.now() },w,op.env); } catch (_) {}
         try { if (typeof ubInvalidateGatewayCache === 'function') ubInvalidateGatewayCache(); } catch (_) {}
         try { if (typeof toast === 'function') toast('Settlement verified on-chain — tx ' + String(op.txHash).slice(0, 10) + '…', 'success'); } catch (_) {}
         return { status: 'confirmed', txHash: op.txHash };
       }
       if (cr && cr.ok === true && cr.status === 'failed') {
-        try { record({ id: opId, status: 'Failed', txHash: op.txHash }); } catch (_) {}
+        try { recordFor({ id: opId, status: 'Failed', txHash: op.txHash },w,op.env); } catch (_) {}
         try { if (typeof toast === 'function') toast('Settlement verified as reverted on-chain.', 'warn'); } catch (_) {}
         return { status: 'failed', txHash: op.txHash };
       }
@@ -633,18 +646,19 @@
           var asset = o.asset || (typeof saCurrentAsset !== 'undefined' ? saCurrentAsset : 'USDC');
           var chainId = (o.chainId != null) ? o.chainId : (typeof activeChainId !== 'undefined' ? activeChainId : null);
           var w = wallet();
+          var environment = env().label;
           var r = orig.apply(this, arguments);
           Promise.resolve(r).then(function (res) {
             try {
               if (!res || !w || (res.status !== 'pending' && res.status !== 'ambiguous')) return;
               var id = 'gw:' + (res.salt || res.transferId || ('t' + Date.now()));
               var self = String(recip).toLowerCase() === w;
-              record({
+              recordFor({
                 id: id, type: self ? 'Withdraw' : 'Transfer', asset: asset, amount: String(amt).trim(),
                 srcChainId: chainId, srcName: 'Circle Gateway', dstName: self ? 'Own wallet' : recip, recipient: recip,
                 salt: res.salt || null, transferId: res.transferId || null, txHash: null,
                 status: res.status === 'ambiguous' ? 'Requires Review' : 'Processing', ts: Date.now()
-              });
+              },w,environment);
             } catch (_) {}
           }, function () {});
           return r;

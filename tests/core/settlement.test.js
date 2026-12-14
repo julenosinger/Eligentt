@@ -183,3 +183,25 @@ describe('Settlement — driveSettlement (shared pipeline continuation)', () => 
     expect(['reimbursement_error', 'reimbursement_failed', 'settled']).toContain(r2.status);
   });
 });
+
+it('recovers a lost mint response via receipt lookup only and never credits the same proof twice',async()=>{
+  const env={CORE_KV:mockKV()};
+  await saveIntent(env,baseIntent());
+  const hash='0x'+'91'.repeat(32);
+  const fetchImpl=async()=>Response.json({messages:[{status:'complete',message:'0xdead',attestation:'0xbeef'}]});
+  const requests=[];
+  mint.mockImplementationOnce(async({request})=>{requests.push(await request.json());throw Error('lost response');})
+    .mockImplementationOnce(async({request})=>{
+      requests.push(await request.json());
+      return Response.json({success:true,verified:true,txHash:hash,status:'already_processed'});
+    });
+  const drive=()=>driveSettlement(env,'INT-TEST-1',{maxAttempts:1,fetchImpl});
+  expect((await drive()).status).toBe('pending_reconciliation');
+  expect((await getStoredIntent(env,'INT-TEST-1')).settledAt).toBeFalsy();
+  expect((await drive()).status).toBe('settled');
+  expect((await drive()).status).toBe('already_settled');
+  expect(requests.map(r=>r.reconcileOnly)).toEqual([false,true]);
+  const rec=await getStoredIntent(env,'INT-TEST-1');
+  expect(rec.txHashes.mint).toBe(hash);
+  expect(rec.timeline.filter(row=>row.event==='vault_reimbursed')).toHaveLength(1);
+});

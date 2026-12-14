@@ -45687,7 +45687,7 @@ async function verifyTreasurySigner(expected){
 }
 
 // ============ Deposit / Withdraw Actions (new UI for Treasury Vault) ============
-async function treasuryDeposit(asset) {
+async function treasuryDeposit(asset,requestId) {
   if (!walletAddress) { showToast('Connect wallet first', 'error'); return; }
   if (!signer) { showToast('Wallet signer not available', 'error'); return; }
   try {
@@ -45703,7 +45703,7 @@ async function treasuryDeposit(asset) {
     return;
   }
 
-  _trsPendingAction = { type: 'deposit', asset: asset };
+  _trsPendingAction = { type: 'deposit', asset,requestId };
   document.getElementById('trs-modal-title').textContent = 'Deposit ' + asset.toUpperCase();
   document.getElementById('trs-modal-asset').textContent = asset.toUpperCase();
   document.getElementById('trs-amount-input').value = '';
@@ -45764,13 +45764,13 @@ async function trsConfirmAmount() {
   } catch(e) { showToast('Invalid amount or precision', 'error'); return; }
 
   if (action.type === 'deposit') {
-    await _executeTreasuryDeposit(asset, rawAmount, amount);
+    await _executeTreasuryDeposit(asset, rawAmount, amount,action.requestId);
   } else {
     await _executeTreasuryWithdraw(asset, rawAmount, amount);
   }
 }
 
-async function _executeTreasuryDeposit(asset, rawAmount, amount) {
+async function _executeTreasuryDeposit(asset, rawAmount, amount,requestId) {
   try {
     const tokenAddr = asset === 'usdc' ? '0x3600000000000000000000000000000000000000' :
                       asset === 'eurc' ? '0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1' :
@@ -45778,19 +45778,38 @@ async function _executeTreasuryDeposit(asset, rawAmount, amount) {
     const token = new ethers.Contract(tokenAddr, ['function approve(address,uint256)'], signer);
     showToast(`Approving ${amount} ${asset.toUpperCase()}...`, 'info');
     const depositor=walletAddress;
+    if(requestId){
+      VaultSecurity.checkRole('REBALANCER');
+      VaultSecurity.requireUnlocked();
+      const r=VaultStore.get().rebalHistory.find(x=>x.id===requestId);
+      if(!r||r.scope!==VaultStore.get().scope||r.asset!==asset||r.token!==tokenAddr||
+        r.destination!=='arc'||r.status!=='Awaiting confirmation'||VaultStore.get().storageError)
+        throw Error('Rebalancing request changed');
+    }
+    await verifyTreasurySigner(depositor);
+    await TreasuryIntegrity.requireVault(ARC_READ_PROVIDER,TREASURY_VAULT_ADDRESS);
     await verifyTreasurySigner(depositor);
     const approveTx = await token.approve(TREASURY_VAULT_ADDRESS, rawAmount);
     if((await approveTx.wait())?.status!==1)throw Error('Approval not confirmed');
     await verifyTreasurySigner(depositor);
 
     const contract = getTreasuryVaultContract();
+    if(requestId){
+      VaultSecurity.checkRole('REBALANCER');
+      VaultSecurity.requireUnlocked();
+      const r=VaultStore.get().rebalHistory.find(x=>x.id===requestId);
+      if(!r||r.asset!==asset||VaultStore.get().storageError)throw Error('Reconciliation required');
+      VaultStore.mutate(s=>TreasuryIntegrity.attachDeposit(s,TreasuryConfig,requestId,depositor,rawAmount));
+    }
     let tx;
     if (asset === 'usdc') tx = await contract.depositUSDC(rawAmount);
     else if (asset === 'eurc') tx = await contract.depositEURC(rawAmount);
     else tx = await contract.depositCirBTC(rawAmount);
+    if(requestId)VaultStore.mutate(s=>{s.rebalHistory.find(r=>r.id===requestId).txHash=tx.hash;});
     showToast('Depositing to Treasury Vault...', 'info');
     const receipt=await tx.wait();
     TreasuryIntegrity.transfer(ethers,receipt,{token:tokenAddr,from:depositor,to:TREASURY_VAULT_ADDRESS,amount:rawAmount});
+    if(requestId)await RebalancingEngine.recover();
     VaultChain.engine.invalidateAsset(asset);
     showToast(`Deposited ${amount} ${asset.toUpperCase()} to Treasury`, 'success');
     vaultRefreshAll();
@@ -46101,6 +46120,8 @@ async function prepareTreasuryPayout(intent){
   const provider=getCachedProvider(cfg.rpc);
   const [net,tx,receipt]=await Promise.all([provider.getNetwork(),provider.getTransaction(intent.txHash),provider.getTransactionReceipt(intent.txHash)]);
   if(Number(net.chainId)!==source)throw Error('Wrong source network');
+  await TreasuryIntegrity.canonical(provider,receipt,source);
+  if(TreasuryIntegrity.operationVersion(ethers,intent,source)!=='bound')throw Error('Legacy payout requires reconciliation');
   const vault=new ethers.Contract(TREASURY_VAULT_ADDRESS,TREASURY_VAULT_ABI,ARC_READ_PROVIDER);
   const amounts=TreasuryIntegrity.split(intent.grossAmount,intent.asset,await vault.turboFeeBps(),SETTLE_FEE_BPS);
   const identity=TreasuryIntegrity.burnId(ethers,source,intent.txHash);
@@ -46109,11 +46130,16 @@ async function prepareTreasuryPayout(intent){
   if(intent.intentBytes32!==identity)throw Error('Intent reconciliation required');
   TreasuryIntegrity.verifyBurn(ethers,{tx,receipt,source,domain:cfg.domain,token:cfg.usdc,messenger:cfg.tokenMessenger,
     transmitter:cfg.messageTransmitter,vault:TREASURY_VAULT_ADDRESS,amount:amounts.grossAtomic,recipient:intent.userAddress,
-    intent:identity,txHash:intent.txHash});
+    intent:identity,txHash:intent.txHash,sender:intent.sender});
   Object.assign(intent,amounts);
   VaultStore.upsertIntent(intent);
 }
 
+function beginTreasurySubmission(intent,key){
+  const state=VaultStore.get();
+  if(state.storageError||!state.intents.includes(intent)||intent[key])throw Error('Submission requires reconciliation');
+  VaultStore.mutate(()=>{intent[key]=Date.now();});
+}
 async function recheckTreasuryPayout(intent){
   const who=walletAddress;
   const v=new ethers.Contract(TREASURY_VAULT_ADDRESS,TREASURY_VAULT_ABI,ARC_READ_PROVIDER);
@@ -46128,6 +46154,7 @@ async function recheckTreasuryPayout(intent){
 async function recordTreasuryPayout(intent,receipt,tx){
   const asset=intent.asset,id=intent.id,d=TreasuryIntegrity.decimals[asset];
   const gross=String(TreasuryIntegrity.parse(intent.grossAmount,d)),charge=String(TreasuryIntegrity.parse(intent.feeAmount,d));
+  await TreasuryIntegrity.canonical(ARC_READ_PROVIDER,receipt);
   const proof=TreasuryIntegrity.payout(ethers,receipt,tx,{token:TREASURY_ASSETS[asset],vault:TREASURY_VAULT_ADDRESS,
     recipient:intent.userAddress,gross,charge,intent:intent.intentBytes32});
   const s=VaultStore.get();
@@ -46156,9 +46183,24 @@ async function recoverTreasuryPayout(intent){
   return recordTreasuryPayout(intent,receipt,tx);
 }
 async function verifiedAttestation(intent,payload){
-  const {cfg}=treasurySource(intent);
+  const {source,cfg}=treasurySource(intent);
   const expected={domain:cfg.domain,token:cfg.usdc,vault:TREASURY_VAULT_ADDRESS,
     amount:String(TreasuryIntegrity.parse(intent.grossAmount,6)),arcToken:TREASURY_ASSETS.usdc,memoContract:'0x5294E9927c3306DcBaDb03fe70b92e01cCede505',transmitter:CCTP_CONFIG[5042].messageTransmitter};
+  const policy=TreasuryIntegrity.operationVersion(ethers,intent,source);
+  if(policy==='reconcile')throw Error('Missing source identity — reconciliation required');
+  if(policy==='bound'){
+    const reader=getCachedProvider(cfg.rpc);
+    const [tx,receipt]=await Promise.all([reader.getTransaction(intent.txHash),reader.getTransactionReceipt(intent.txHash)]);
+    await TreasuryIntegrity.canonical(reader,receipt,source);
+    const fields={...expected,source,messenger:cfg.tokenMessenger,recipient:intent.userAddress,sender:intent.sender,
+      txHash:intent.txHash,intent:intent.intentBytes32};
+    const original=TreasuryIntegrity.verifyBurn(ethers,{...fields,tx,receipt,transmitter:cfg.messageTransmitter});
+    TreasuryIntegrity.bindMessage(ethers,original,payload,fields);
+  }else{
+    // A pre-hook operation may recover a proven payment; never create a payout for it.
+    if(!intent.arcTxHash)throw Error('Historical payout proof required');
+    await recoverTreasuryPayout(intent);
+  }
   const decoded=TreasuryIntegrity.message(ethers,payload,expected);
   if(!ethers.isHexString(intent.txHash,32)||decoded.nonce===ethers.ZeroHash)throw Error('Unconfirmed CCTP nonce');
   const response=await fetch('https://iris-api.circle.com/v2/messages/'+cfg.domain+'?transactionHash='+intent.txHash,{signal:AbortSignal.timeout(6000)});
@@ -46201,7 +46243,7 @@ const RepaymentContract = (() => {
     const intent = {
       id, intentId: id, intentBytes32,              // intentId for SettlementModule compatibility
       asset,
-      ...amounts,sourceChainId:source.chainId,
+      ...amounts,operationVersion:1,sourceChainId:source.chainId,
       amount:Number(amounts.grossAmount), // legacy presentation only
       userAddress, srcChain, dstChain,
       application: _appCtx.application,             // multi-application attribution
@@ -46279,6 +46321,7 @@ const RepaymentContract = (() => {
       if (isOperatorOnChain) {
         try {
           await recheckTreasuryPayout(intent);
+          beginTreasurySubmission(intent,'_payoutStarted');
           const tx = await vaultContract.fulfillAndPayWithFee(assetAddr, rawGross, rawFee, intent.intentBytes32, intent.userAddress);
           VaultStore.mutate(()=>{intent._relayerTxHash=tx.hash;});
           const receipt = await tx.wait();
@@ -46288,6 +46331,7 @@ const RepaymentContract = (() => {
             directFulfilled = true;
           }
         } catch(e) {
+          if(e.code==='ACTION_REJECTED'&&!intent._relayerTxHash)VaultStore.mutate(()=>{delete intent._payoutStarted;});
           const msg = (e.shortMessage || e.message || '');
           if (msg.includes('caller is not an operator') || msg.includes('not an operator')) {
             _log('[Fulfiller] User is not operator — intent queued for operator fulfillment');
@@ -46376,6 +46420,7 @@ const RepaymentContract = (() => {
         }
         if(!txHash)return pending('Awaiting matching mint transaction');
         const [receipt,tx]=await Promise.all([ARC_READ_PROVIDER.getTransactionReceipt(txHash),ARC_READ_PROVIDER.getTransaction(txHash)]);
+        await TreasuryIntegrity.canonical(ARC_READ_PROVIDER,receipt);
         const payment=TreasuryIntegrity.mint(ethers,receipt,tx,{...expected,payload});
         const s=VaultStore.get();
         if(!s.holds[intentId])return pending('Legacy payment requires reconciliation');
@@ -46600,6 +46645,7 @@ const FulfillerEngine = (() => {
     if(asset!=='usdc'||toChain.chainId!==5042||fromChain.chainId===5042||!ethers.isAddress(userAddress)||userAddress===ethers.ZeroAddress)
       throw Error('Invalid inbound CCTP route or recipient');
     const sender=walletAddress;
+    await TreasuryIntegrity.requireVault(ARC_READ_PROVIDER,TREASURY_VAULT_ADDRESS);
     const amtBig=TreasuryIntegrity.parse(amount,6);
     const sourceCheck=async()=>{
       if(walletAddress?.toLowerCase()!==sender.toLowerCase() || (await srcSigner.getAddress()).toLowerCase()!==sender.toLowerCase())throw Error('Source wallet changed');
@@ -46798,7 +46844,7 @@ const FulfillerEngine = (() => {
   }
 
   async function _callTurboRelayer(intentId, intent) {
-    if (!intent||intent._relayerTxHash) return;
+    if (!intent||intent._relayerTxHash||intent._payoutStarted||intent._opFulfillAttempted) return;
     _log('[RELAYER] Calling backend relayer for intent:', intentId);
     try {
       // Fulfillment is delegated to the backend operator relayer with no user
@@ -46806,10 +46852,12 @@ const FulfillerEngine = (() => {
       // working flow). The operator EOA is the trust anchor.
       await prepareTreasuryPayout(intent);
       await VaultChain.engine.requireFresh(intent.asset,intent.grossAtomic,intentId);
+      beginTreasurySubmission(intent,'_payoutStarted');
       const resp = await fetch('/api/relayer', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          operationVersion:1,sourceSender:intent.sender,
           sourceChainId:intent.sourceChainId,burnTxHash:intent.txHash,
           intentBytes32: intent.intentBytes32,
           asset: intent.asset,
@@ -46822,19 +46870,27 @@ const FulfillerEngine = (() => {
         }),
       });
       const data = await resp.json();
-      if (data.success) {
+      if(data.status==='pending_reconciliation'||data.skipped){
+        VaultStore.mutate(()=>{
+          if(ethers.isHexString(data.txHash,32))intent._relayerTxHash=data.txHash;
+          intent.settlementError='Awaiting payout reconciliation';
+        });
+        return;
+      }
+      if(data.success && data.verified && ethers.isHexString(data.txHash,32)){
         _log('[RELAYER] Fulfilled by backend — TX:', data.txHash);
         VaultStore.mutate(s => {
           const i = s.intents.find(x => x.id === intentId);
           if (i) { i.settlementError = null; i._relayerTxHash = data.txHash; }
         });
-      } else if (data.skipped) {
-        _log('[RELAYER] Skipped —', data.reason);
+      } else if(data.beforeSubmission||resp.status===429){
+        VaultStore.mutate(()=>{delete intent._payoutStarted;intent.settlementError=data.error;});
       } else {
         _log('[RELAYER] Backend error:', data.error);
       }
     } catch(e) {
-      _log('[RELAYER] Call failed (backend may not be deployed):', e.message||e);
+      VaultStore.mutate(()=>{intent.settlementError=intent._payoutStarted?'Payout requires reconciliation':e.message;});
+      _warn('Payout verification pending',e.message);
       // Fallback: frontend operator poller will handle it when an operator wallet connects
     }
   }
@@ -46882,6 +46938,16 @@ const FulfillerEngine = (() => {
           return;
         }
         if (Number(state) === 4) { // Failed on-chain
+          // The ABI alone does not establish what enum value 4 means.
+          const head=await ARC_READ_PROVIDER.getBlockNumber();
+          const failed=await ARC_READ_PROVIDER.getLogs({address:TREASURY_VAULT_ADDRESS,
+            fromBlock:Math.max(0,head-5000),toBlock:head,
+            topics:[ethers.id('IntentFailed(bytes32,string)'),intent.intentBytes32]});
+          const event=failed.find(row=>!row.removed);
+          if(!event)throw Error('Failure event requires reconciliation');
+          const rc=await ARC_READ_PROVIDER.getTransactionReceipt(event.transactionHash);
+          await TreasuryIntegrity.canonical(ARC_READ_PROVIDER,rc);
+          if(rc.status!==1||event.blockHash!==rc.blockHash)throw Error('Failure receipt requires reconciliation');
           clearInterval(timer);
           delete _activePollerTimers['op-' + intentId];
           VaultStore.mutate(s => { const i = s.intents.find(x => x.id === intentId || x.intentId === intentId); if (i) i.lastError = 'On-chain intent failed (state 4)'; });
@@ -46894,7 +46960,7 @@ const FulfillerEngine = (() => {
       }
 
       // ── Attempt auto-fulfill if connected wallet is an operator on ARC ──
-      if (!intent._opFulfillAttempted && !intent._relayerTxHash && signer && activeChainId === 5042) {
+      if (!intent._payoutStarted && !intent._opFulfillAttempted && !intent._relayerTxHash && signer && activeChainId === 5042) {
         const isOp = await checkOnChainOperator(walletAddress);
         if (isOp) {
           intent._opFulfillAttempted = true;
@@ -46911,6 +46977,7 @@ const FulfillerEngine = (() => {
             const rawGross=BigInt(intent.grossAtomic),rawFee=BigInt(intent.feeAtomic);
             await recheckTreasuryPayout(intent);
             const vaultWrite = new ethers.Contract(TREASURY_VAULT_ADDRESS, vaultAbi, signer);
+            beginTreasurySubmission(intent,'_payoutStarted');
             const tx = await vaultWrite.fulfillAndPayWithFee(assetAddr, rawGross, rawFee, intent.intentBytes32, intent.userAddress);
             _log('[OPERATOR] Fulfill TX sent:', tx.hash);
             VaultStore.mutate(()=>{intent._relayerTxHash=tx.hash;});
@@ -46943,7 +47010,7 @@ const FulfillerEngine = (() => {
         clearInterval(timer);
         delete _activePollerTimers['op-' + intentId];
         VaultStore.mutate(s => { const i = s.intents.find(x => x.id === intentId || x.intentId === intentId); if (i) i.lastError = 'Operator fulfillment timed out after ' + maxPolls + ' polls'; });
-        RepaymentContract.markFailed(intentId, 'Operator fulfillment timed out');
+        VaultStore.mutate(()=>{intent.settlementError='Operator confirmation pending — reconciliation required';});
         vaultRefreshUI();
       } else {
         vaultRefreshUI();
@@ -47149,15 +47216,17 @@ const FulfillerEngine = (() => {
         const receipt=await provider.getTransactionReceipt(burn.txHash);
         if(!receipt)continue;
         if(receipt.status!==1){VaultStore.mutate(()=>{burn.error='Source transaction reverted';});continue;}
+        await TreasuryIntegrity.canonical(provider,receipt,source);
         const atomic=String(TreasuryIntegrity.parse(burn.amount,6));
         const identity=TreasuryIntegrity.burnId(ethers,source,burn.txHash);
         const tx=await provider.getTransaction(burn.txHash);
         TreasuryIntegrity.verifyBurn(ethers,{tx,receipt,source,domain:cfg.domain,token:cfg.usdc,messenger:cfg.tokenMessenger,
           transmitter:cfg.messageTransmitter,vault:TREASURY_VAULT_ADDRESS,amount:atomic,recipient:burn.userAddress,
-          intent:identity,txHash:burn.txHash});
+          intent:identity,txHash:burn.txHash,sender:burn.sender});
         const intent=VaultStore.get().intents.find(i=>i.txHash===burn.txHash);
         const id=intent?.id??RepaymentContract.createIntent(burn);
         VaultStore.mutate(s=>{
+          s.intents.find(i=>i.id===id).sender ||= burn.sender;
           s.holds[id] ||= {asset:burn.asset,atomic,state:'reserved'};
           delete s.burnJournal[burn.txHash];
         });
@@ -47202,7 +47271,7 @@ const FulfillerEngine = (() => {
           VaultStore.mutate(s => { const i = s.intents.find(x => x.id === intent.id); if (i) { i.sourceDomain = recovered; i.status = 'Settling'; i.lastError = null; } });
         } else {
           _warn('[Recovery] Intent ' + intent.id + ' missing sourceDomain — cannot poll');
-          RepaymentContract.markFailed(intent.id, 'Missing source domain for recovery poll');
+          VaultStore.mutate(()=>{intent.settlementError='Missing source domain — reconciliation required';});
           vaultRefreshUI();
           return;
         }
@@ -47292,7 +47361,7 @@ const TreasurySettlementExecutor = (() => {
 
   function _saveQueue() {
     if(queueError)throw queueError;
-    try { localStorage.setItem(QUEUE_KEY, JSON.stringify(_queue)); } catch(e) { _warn('[TSE] save error:', e?.message||e); }
+    try { localStorage.setItem(QUEUE_KEY, JSON.stringify(_queue)); } catch(e) { queueError=e;throw e; }
   }
 
   function enqueue(intentId, messageBytes, attestationSig, resetRetries) {
@@ -47306,6 +47375,7 @@ const TreasurySettlementExecutor = (() => {
       return;
     }
     const existing = _queue.find(t => t.intentId === intentId);
+    if(existing&&existing.messageBytes!==messageBytes)throw Error('Conflicting settlement message');
     const prevAttempts = resetRetries ? 0 : (existing ? existing.attemptCount : 0);
     const idx = _queue.findIndex(t => t.intentId === intentId);
     if (idx !== -1) _queue.splice(idx, 1);
@@ -47401,6 +47471,10 @@ const TreasurySettlementExecutor = (() => {
           _saveQueue(); continue;
         }
 
+        if(intent._mintStarted||intent._mintTxHash||intent.mintTxHash){
+          task.lastError='Awaiting mint reconciliation';
+          _saveQueue();continue;
+        }
         task.lastAttemptAt = now;
         task.attemptCount = (task.attemptCount || 0) + 1;
         task.lastError = 'Calling backend relayer…';
@@ -47413,10 +47487,13 @@ const TreasurySettlementExecutor = (() => {
           // MessageTransmitter only accepts a valid Circle-attested message that
           // reimburses the Treasury), so no user signature is needed here — keeps
           // settlement automatic and popup-free for any wallet.
+          beginTreasurySubmission(intent,'_mintStarted');
           const resp = await fetch('/api/relayer/mint', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+              operationVersion:intent.operationVersion,sourceSender:intent.sender,
+              sourceChainId:intent.sourceChainId,burnTxHash:intent.txHash,
               messageBytes: task.messageBytes,
               attestationSignature: task.attestationSig,
               intentId: task.intentId,
@@ -47462,6 +47539,10 @@ const TreasurySettlementExecutor = (() => {
             }
             const idx = _queue.indexOf(task); if (idx !== -1) _queue.splice(idx, 1); _saveQueue(); vaultRefreshUI();
           } else {
+            VaultStore.mutate(()=>{
+              if(ethers.isHexString(data.txHash,32))intent._mintTxHash=data.txHash;
+              if(data.beforeSubmission||resp.status===429)delete intent._mintStarted;
+            });
             task.lastError = 'Relayer error: ' + (data.error || 'unknown');
             _log('[SETTLEMENT] Relayer mint failed:', data.error);
             _err('[SETTLEMENT:FAIL]', JSON.stringify({ intentId: task.intentId, sourceDomain: intent ? intent.sourceDomain : '?', destDomain: 26, asset: intent ? intent.asset : '?', amount: intent ? intent.amount : '?', receiver: intent ? intent.userAddress : '?', attestationStatus: intent && intent.attestation ? 'received' : 'missing', messageHash: task.messageBytes ? task.messageBytes.slice(0,18) + '…' : 'null', relayerError: data.error || 'unknown', attempt: task.attemptCount }));
@@ -47491,26 +47572,38 @@ const TreasurySettlementExecutor = (() => {
 
 // ── Rebalancing Engine ─────────────────────────────────────────────────
 const RebalancingEngine = (() => {
-  function trigger(asset, reason) {
+  function trigger(asset, reason, chain='arc') {
     VaultSecurity.checkRole('REBALANCER');
-    const cfg=VaultStore.get().rebalConfig;
-    const existing=VaultStore.get().rebalHistory.find(r=>r.asset===asset&&r.reason===reason&&r.status==='Awaiting confirmation'&&String(r.targetAmount)===String(cfg.target));
-    if(existing)return existing;
-    const entry  = {
-      id:         'RBL-' + Date.now().toString(36).toUpperCase(),
-      asset, reason: reason || 'Manual',
-      targetAmount: cfg.target,
-      status: 'Awaiting confirmation',
-      createdAt: Date.now(), completedAt: null
-    };
-    VaultStore.mutate(s=>{s.rebalHistory.unshift(entry);});
+    const state=VaultStore.get();
+    const entry=TreasuryIntegrity.rebalance(state,TreasuryConfig,asset,reason||'Manual',chain,
+      'RBL-'+crypto.randomUUID(),Date.now());
+    VaultStore.save();
     showToast('Rebalancing request recorded locally. Awaiting operator confirmation.', 'info');
     vaultRefreshUI();
-    // This control records a request. No cross-chain transaction is sent
-    // here, so neither elapsed time nor an unrelated deposit can settle it.
     return entry;
   }
-
+  function recover(){
+    return VaultChain.engine.once('rebalancing',async()=>{
+      const state=VaultStore.get();
+      for(const entry of state.rebalHistory){
+        if(entry.scope!==state.scope||!['Awaiting receipt','Requires reconciliation'].includes(entry.status))continue;
+        try{
+          const updated=await TreasuryIntegrity.reconcileDeposit(ethers,ARC_READ_PROVIDER,state,TreasuryConfig,entry,Date.now);
+          if(state!==VaultStore.get())return;
+          if(updated){
+            VaultChain.engine.invalidateAsset(entry.asset);
+            await VaultChain.engine.refresh(entry.asset);
+          }
+          if(!updated&&entry.status!=='Failed')continue;
+        }catch(error){
+          if(entry.status!=='Completed')entry.status='Requires reconciliation';
+          entry.error=error.message;
+        }
+        VaultStore.save();
+        vaultRefreshUI();
+      }
+    });
+  }
   function autoCheck() {
     if (!VaultStore.get().rebalConfig?.enabled) return;
     const alert = VaultAccounting.checkThresholds();
@@ -47525,7 +47618,7 @@ const RebalancingEngine = (() => {
     vaultRefreshUI();
   }
 
-  return { trigger, autoCheck, saveConfig };
+  return { trigger, recover, autoCheck, saveConfig };
 })();
 
 // ── Turbo Bridge Executor ──────────────────────────────────────────────
@@ -48708,8 +48801,15 @@ function saveRebalConfig() {
   RebalancingEngine.saveConfig(min, target, emerg, tog?.checked || false);
 }
 
+function openRebalanceDeposit(index){
+  const r=VaultStore.get().rebalHistory[index];
+  VaultSecurity.checkRole('REBALANCER');
+  if(!r||!isAuthorizedDepositor(walletAddress)||r.destination!=='arc'||r.status!=='Awaiting confirmation')return;
+  showTrsSection('vault');
+  treasuryDeposit(r.asset,r.id);
+}
 function triggerRebalance(chain, asset) {
-  RebalancingEngine.trigger(asset, 'Manual — ' + chain.toUpperCase());
+  RebalancingEngine.trigger(asset, 'Manual — ' + chain.toUpperCase(),chain);
 }
 
 async function vaultRefreshAll() {
@@ -48999,7 +49099,7 @@ function _renderRebalancing() {
     listEl.innerHTML = '<div style="text-align:center;padding:24px;color:var(--muted2);font-size:10px"><i class="ti ti-history" style="font-size:24px;display:block;margin-bottom:6px;opacity:.3"></i>No rebalancing operations yet.</div>';
     return;
   }
-  listEl.innerHTML = hist.slice(0,15).map(r => {
+  listEl.innerHTML = hist.slice(0,15).map((r,index) => {
     const col = r.status === 'Completed' ? 'var(--green)' : r.status === 'Failed' ? 'var(--red)' : 'var(--yellow)';
     const age = Math.round((Date.now() - r.createdAt) / 1000);
     const aS  = age < 60 ? age + 's' : Math.round(age/60) + 'm';
@@ -49008,6 +49108,7 @@ function _renderRebalancing() {
       <span style="font-family:monospace;font-size:8.5px;color:var(--muted2)">${r.id}</span>
       <span>${(r.asset||'').toUpperCase()}</span>
       <span style="color:var(--muted2)">${r.reason}</span>
+      ${r.destination==='arc'&&r.scope===VaultStore.get().scope&&r.status==='Awaiting confirmation'&&isAuthorizedDepositor(walletAddress)?'<button class="btn" onclick="openRebalanceDeposit('+index+')">Deposit</button>':''}
       <span style="margin-left:auto;color:${col};font-weight:700">${r.status}</span>
       <span style="color:var(--muted2)">${aS} ago</span>
     </div>`;
@@ -49061,6 +49162,7 @@ async function vaultInit() {
 
   vaultRefreshUI();
 
+  RebalancingEngine.recover().catch(e=>_warn('Rebalance recovery',e.message));
   try { FulfillerEngine.recoverSettlingIntents(); } catch(e) { _warn('catch', e?.message||e); }
 
   try { TreasurySettlementExecutor.forceProcess(); } catch(e) { _warn('catch', e?.message||e); }
@@ -49105,6 +49207,7 @@ async function vaultInit() {
 
   _setInterval(() => {
     _chainSyncTreasury();
+    RebalancingEngine.recover().catch(e=>_warn('Rebalance recovery',e.message));
     VaultChain.engine.once('burn-journal',FulfillerEngine.resumeBurns).catch(e=>_warn('Burn recovery',e.message));
   }, 120000);
 }
@@ -50213,6 +50316,8 @@ async function mcExecuteMint(intentId) {
     const memoStr = (typeof ElligenteMemo !== 'undefined') ? ElligenteMemo.generate('REPAY', intentId, intent.asset ?? 'usdc', intent.amount ?? 0) : null;
     const account=walletAddress;
     await verifyTreasurySigner(account);
+    if(intent._mintTxHash||intent.mintTxHash)throw Error('Awaiting mint receipt');
+    beginTreasurySubmission(intent,'_mintStarted');
     let mintTx;
     let memoOnChain = false;
     if (memoStr && activeChainId === 5042) {
@@ -50239,6 +50344,7 @@ async function mcExecuteMint(intentId) {
       _mcLog('TX SENT: ' + mintTx.hash);
     }
 
+    VaultStore.mutate(()=>{intent._mintTxHash=mintTx.hash;});
     const mintReceipt = await mintTx.wait();
     if (mintReceipt && mintReceipt.status === 1) {
       _mcLog('MINT COMPLETED — TX: ' + mintTx.hash + ' block: ' + mintReceipt.blockNumber + (memoStr ? ' memo: ' + memoStr : '') + ' onChain: ' + memoOnChain);

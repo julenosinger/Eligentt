@@ -1,3 +1,4 @@
+import {journal,pending,replay,checkSource} from '../../lib/treasury-relay.mjs';
 import '../../../shared/treasuryIntegrity.js';
 /**
  * Turbo Bridge CCTP Mint Relayer + Arc Transaction Memo
@@ -204,7 +205,7 @@ export async function onRequest(context) {
   }
 
   const T=globalThis.TreasuryIntegrity;
-  let expected;
+  let expected,log,submitted;
   try{
     const domain=Number(BigInt(ethers.dataSlice(messageBytes,4,8)));
     const source=Object.keys(RELAYER_CONFIG.CCTP_DOMAINS).find(k=>RELAYER_CONFIG.CCTP_DOMAINS[k].domain===domain);
@@ -216,6 +217,14 @@ export async function onRequest(context) {
       transmitter:MESSAGE_TRANSMITTER,memoContract:MEMO_CONTRACT_ADDRESS};
     const {nonce}=T.message(ethers,messageBytes,expected);
     T.check(nonce!==ethers.ZeroHash,'Missing nonce');
+    T.check(body.operationVersion==null||body.operationVersion===1,'Unknown mint version');
+    if(body.operationVersion===1){
+      const intent=T.burnId(ethers,Number(body.sourceChainId),body.burnTxHash);
+      await checkSource(body,symbol,expected.amount,intent,body.userAddress,messageBytes);
+    }
+    log=journal(env,'mint',nonce,symbol,expected.amount,[ethers.keccak256(messageBytes)]);
+    const prior=await log('lookup');
+    if(prior.record?.txHash)return json(await replay(provider,log,prior.record,(rc,tx)=>T.mint(ethers,rc,tx,expected)));
     const mtRead=new ethers.Contract(MESSAGE_TRANSMITTER,MT_ABI,provider);
     if(await mtRead.usedNonces(nonce)>0n){
       const head=await provider.getBlockNumber();
@@ -224,9 +233,18 @@ export async function onRequest(context) {
       const hash=rows.find(r=>!r.removed)?.transactionHash;
       if(!hash)return json({success:false,status:'pending_reconciliation',error:'Missing mint receipt'},409);
       const [rc,tx]=await Promise.all([provider.getTransactionReceipt(hash),provider.getTransaction(hash)]);
+      const proof=await T.canonical(provider,rc);
       T.mint(ethers,rc,tx,expected);
+      if(prior.record)await log('resolve',{txHash:hash,proof});
       return json({success:true,verified:true,status:'already_processed',txHash:hash,blockNumber:rc.blockNumber});
     }
+    if(body.reconcileOnly||prior.record)return json(pending(),202);
+    if(env.TREASURY_COORDINATOR){
+      const read=new ethers.Contract(MESSAGE_TRANSMITTER,MT_ABI,signer);
+      T.check(await read.receiveMessage.staticCall(messageBytes,attestationSignature),'Invalid mint attestation');
+    }
+    const claim=await log('claim');
+    if(!claim.unbound&&!claim.acquired)return json(pending(claim.record?.txHash),202);
   }catch(e){return json({error:'Mint evidence requires reconciliation',reason:e.code||'RECONCILE'},409);}
 
   const memoStr = generateMemo('REPAY', intentId ?? 'UNKNOWN', asset ?? 'USDC', amount ?? 0, appCtx.application, appCtx.client);
@@ -260,22 +278,15 @@ export async function onRequest(context) {
       console.log('[RELAYER] Direct receiveMessage submitted (no memo) — TX:', tx.hash);
     }
 
+    submitted=tx.hash;
+    await log('submitted',{txHash:submitted});
     const rc = await tx.wait(1, 25000);
 
-    if (!rc || rc.status !== 1) {
-      console.error('[RELAYER] Mint reverted or no receipt — TX:', tx.hash);
-      relayerEvent('mint_failed', { endpoint: 'mint', mode: mintPath, reason: 'reverted' });
-      return json({ success: false, error: 'Transaction reverted on-chain or no receipt', txHash: tx.hash }, 500);
-    }
-
-    const verifyReceipt = await provider.getTransactionReceipt(tx.hash);
-    if (!verifyReceipt || verifyReceipt.status !== 1) {
-      console.error('[RELAYER] Post-confirm verification failed — TX:', tx.hash, 'receipt:', !!verifyReceipt);
-      relayerEvent('mint_failed', { endpoint: 'mint', mode: mintPath, reason: 'not_confirmed' });
-      return json({ success: false, error: 'Transaction not confirmed on re-verification', txHash: tx.hash }, 500);
-    }
-
-    T.mint(ethers,rc,tx,expected);
+    const proof=await T.canonical(provider,rc);
+    const verified=await provider.getTransactionReceipt(tx.hash);
+    T.check(verified?.blockHash===rc.blockHash,'Mint block changed');
+    T.mint(ethers,verified,tx,expected);
+    await log('resolve',{txHash:submitted,proof});
     console.log('[RELAYER] Treasury mint confirmed — TX:', tx.hash, 'Block:', rc.blockNumber, 'Memo:', memoStr, 'OnChain:', memoOnChain);
     relayerEvent('mint_success', { endpoint: 'mint', mode: mintPath, application: appCtx.application, client: appCtx.client });
 
@@ -308,12 +319,12 @@ export async function onRequest(context) {
       client: appCtx.client,
     });
   } catch (e) {
-    console.error('[RELAYER] Mint failed:', e.shortMessage || e.message || e);
-    relayerEvent('mint_failed', { endpoint: 'mint', mode: mintPath, reason: 'exception' });
-    return json({ success: false, error: e.shortMessage || e.message || 'Unknown' }, 500);
+    relayerEvent('mint_reconciliation',{reason:e.code||'unknown'});
+    return json(pending(submitted),202);
   }
 
   function json(data, status = 200) {
+    if(status>=400&&!data.txHash&&!data.status)data.beforeSubmission=true;
     return new Response(JSON.stringify(data), {
       status,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },

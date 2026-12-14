@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
   "framework": null,
-  "git": { "deploymentEnabled": { "work/elligentt-phase-1.0-stabilization": false, "work/elligentt-phase-1.1-treasury-integrity": false } },
+  "git": { "deploymentEnabled": { "work/elligentt-phase-1.0-stabilization": false, "work/elligentt-phase-1.1-treasury-integrity": false, "work/elligentt-phase-1.1.1-operational-integrity": false } },
   "buildCommand": "npm run build",
   "outputDirectory": "public",
   "cleanUrls": false,
