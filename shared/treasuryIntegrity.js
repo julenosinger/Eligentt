@@ -443,6 +443,7 @@
     const [net,code]=await Promise.all([provider.getNetwork(),provider.getCode(vault)]);
     check(Number(net.chainId)===5042 && /^0x([0-9a-f]{2})+$/i.test(code) && !/^0x0+$/i.test(code),
       'Vault runtime unavailable on Arc');
+    return code;
   }
   function envelope(eth,payload,{messenger,sender,recipient},attested){
     const part=(i,j)=>eth.dataSlice(payload,i,j);
@@ -513,5 +514,88 @@
     Object.assign(r,{proof:{...proof,blockHash:rc.blockHash},status:'Completed',completedAt:now(),error:null});
     return true;
   }
-  root.TreasuryIntegrity={canonical,requireVault,envelope,bindMessage,operationVersion,rebalance,attachDeposit,reconcileDeposit,burnABI,burnId,recipientHook,verifyBurn,message,transfer,payout,mint,assets,decimals,ids,uint,parse,format,fee,split,available,scope,migrate,storage,addEvent,totals,quote,usd,create,check};
+  // This is the existing destination, not evidence of a deployment. An audited
+  // runtime must be pinned separately before a matching ABI can be trusted.
+  const profile=Object.freeze({
+    version:1,environment:'mainnet',chainId:5042,
+    vault:'0xbfC9E8F79bd30b912081ae88F9ad0A515F08c2F1',
+    owner:'0xA43ABD9Dc38840376d3C469bFBf5951912936c9f',
+    tokens:Object.freeze({usdc:'0x3600000000000000000000000000000000000000',
+      eurc:'0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1',cirbtc:'0x171A4217b86A807A64eB94757Db6849fb4bDbAA0'}),
+    decimals,runtimeHash:null
+  });
+  function validateDestination(vault){
+    check(address.test(vault)&&same(vault,profile.vault),'Treasury fee destination mismatch');
+  }
+  function validateRegistry(config){
+    validateDestination(config.vault);
+    check(config.environment===profile.environment&&config.chainId===profile.chainId&&
+      assets.every(a=>same(config.tokens[a],profile.tokens[a])&&config.decimals[a]===decimals[a])&&
+      config.decimals.native===18,'Treasury registry mismatch');
+  }
+  const deploymentLabels=Object.freeze({
+    NOT_CONFIGURED:'Not configured',CHECKING:'Checking…',WRONG_NETWORK:'Wrong network',
+    NO_CONTRACT_CODE:'No contract',CONTRACT_DETECTED:'Code unverified',VERIFIED:'Verified ✓',
+    INCOMPATIBLE:'Incompatible',RPC_UNAVAILABLE:'Check unavailable',VERIFICATION_STALE:'Check expired'
+  });
+  function watchDeployment({read,session,now=Date.now,notify=()=>{},timeout=7000,reference=profile}){
+    let active,entry,generation=0,key;
+    function invalidate(){
+      ++generation;
+      active?.controller.abort();
+      active=null;entry=null;key=undefined;
+    }
+    function state(){
+      if(key!==undefined&&key!==session())invalidate();
+      if(!entry)return {status:'VERIFICATION_STALE'};
+      const age=now()-entry.at;
+      if(age<0||age>=30000)return {status:'VERIFICATION_STALE'};
+      return entry;
+    }
+    function refresh(force=false){
+      const current=state();
+      if(active)return active.task;
+      if(!force&&current.status!=='VERIFICATION_STALE'&&
+          (current.status!=='RPC_UNAVAILABLE'||now()-current.at<5000))return Promise.resolve(current);
+      key=session();
+      const id=++generation,controller=new AbortController(),start=now();
+      entry={status:'CHECKING',at:start};
+      const task=(async()=>{
+        let timer,result;
+        try{
+          const row=await Promise.race([Promise.resolve().then(()=>read(controller.signal)),
+            new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error('Timeout'));},timeout);})]);
+          check(row && Object.hasOwn(deploymentLabels,row.status)&&row.status!=='CHECKING'&&
+            row.version===profile.version&&row.chainId===profile.chainId&&same(row.vault,profile.vault),'Invalid verification');
+          check(Number.isSafeInteger(row.checkedAt)&&row.checkedAt<=now()+5000,'Invalid clock');
+          if(row.status==='VERIFIED'){
+            check(hash.test(row.codeHash)&&row.codeHash===reference.runtimeHash&&hash.test(row.blockHash)&&
+              Number.isSafeInteger(row.block)&&row.block>0&&typeof row.coordinationRequired==='boolean'&&
+              typeof row.paused==='boolean'&&typeof row.coordinationAvailable==='boolean','Untrusted deployment');
+          }
+          const at=Math.min(start,row.checkedAt);
+          result=now()-at>=30000?{status:'VERIFICATION_STALE',at:now()}:{...row,at};
+        }catch{result={status:'RPC_UNAVAILABLE',at:now()};}
+        finally{clearTimeout(timer);}
+        if(id!==generation||session()!==key)return {status:'VERIFICATION_STALE'};
+        active=null;entry=result;notify(result);
+        return result;
+      })();
+      active={task,controller};
+      notify(entry);
+      return task;
+    }
+    return {state,refresh,invalidate};
+  }
+  async function requireDeployment(watch,path){
+    const row=await watch.refresh(true);
+    check(row.status==='VERIFIED'&&watch.state()===row&&Date.now()-row.at<5000,
+      'Treasury Vault: '+(row.status==='VERIFIED'?'Check expired':deploymentLabels[row.status])+'. Verify the Vault before retrying.');
+    check(row.paused===false,'Treasury is paused');
+    if(path==='direct')check(!row.coordinationRequired,'Treasury coordination required. Use the relayer.');
+    if(path!=='deposit'&&path!=='withdraw')check(row.coordinationAvailable,'Treasury coordinator unavailable. Retry later.');
+  }
+
+
+  root.TreasuryIntegrity={profile,validateDestination,validateRegistry,watchDeployment,deploymentLabels,requireDeployment,canonical,requireVault,envelope,bindMessage,operationVersion,rebalance,attachDeposit,reconcileDeposit,burnABI,burnId,recipientHook,verifyBurn,message,transfer,payout,mint,assets,decimals,ids,uint,parse,format,fee,split,available,scope,migrate,storage,addEvent,totals,quote,usd,create,check};
 })(globalThis);

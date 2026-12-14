@@ -12249,7 +12249,7 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
               </div>
               <div id="vault-contract-addr-row" style="display:flex;align-items:center;gap:8px;margin-bottom:12px;font-size:9px;color:var(--muted2)">
                 <span style="font-weight:600;color:var(--text)">Vault Contract:</span>
-                <span id="vault-contract-addr" style="font-family:'JetBrains Mono',monospace;color:var(--teal);font-size:8.5px">Not Deployed</span>
+                <span id="vault-contract-addr" style="font-family:'JetBrains Mono',monospace;color:var(--teal);font-size:8.5px">Checking…</span>
               </div>
               <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px,max-content)); gap:8px">
                 <div id="treasury-deposit-btns" style="display:contents">
@@ -33015,6 +33015,7 @@ async function payInvoice(id) {
       const feeAmt = parseFloat((inv.protocolFee || 0).toFixed(6));
       const totalPay = parseFloat((recipientAmt + feeAmt).toFixed(6));
       const feeTarget = inv.feeReceiver || (typeof TREASURY_VAULT_ADDRESS !== 'undefined' ? TREASURY_VAULT_ADDRESS : '');
+      if(feeAmt>0)TreasuryIntegrity.validateDestination(feeTarget);
 
       toast('Sending ' + totalPay + ' USDC for invoice ' + id + '...', 'info');
       inv.status = 'Processing';
@@ -45282,6 +45283,7 @@ async function payLandingExecute() {
     const usdcContract = new ethers.Contract(activeUSDC(), USDC_ABI, signer);
     const feeAmount = parseFloat(d.feeAmount) || 0;
     const feeReceiver = d.feeReceiver || (typeof TREASURY_VAULT_ADDRESS !== 'undefined' ? TREASURY_VAULT_ADDRESS : '');
+    if(feeAmount>0)TreasuryIntegrity.validateDestination(feeReceiver);
     const totalPay = amount + feeAmount;
 
     toast(`Sending ${totalPay.toFixed(2)} USDC...`,'info');
@@ -45498,8 +45500,8 @@ const CIRBTC_DECIMALS  = 8;
 // NEVER expose the private key in this file or the repository.
 const TREASURY_OWNER_ADDRESS = '0xA43ABD9Dc38840376d3C469bFBf5951912936c9f';
 
-// TreasuryVault Contract — deployed on Arc Mainnet (chain 5042)
-// Deployed 2026-06-08 | Tx: 0x661e33c69b73a109d323ecb434c21a779e06c71ea43581b3c00c7f94a0330eac | Block: 46228033
+// Existing Arc 5042 destination. The original deployment was on Arc Testnet.
+// This address alone establishes neither custody nor a working contract.
 const TREASURY_VAULT_ADDRESS = '0xbfC9E8F79bd30b912081ae88F9ad0A515F08c2F1';
 
 const TREASURY_DEPOSIT_WHITELIST = [
@@ -45544,11 +45546,7 @@ async function fetchTurboFeeBps() {
 
 // Asset address map — resolves symbol strings ('usdc'/'eurc'/'cirbtc') to on-chain token addresses
 // Used by readTreasuryPoolData() to call getAssetData(address) with proper addresses instead of strings
-const TREASURY_ASSETS = {
-  usdc:   '0x3600000000000000000000000000000000000000',
-  eurc:   '0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1',
-  cirbtc: '0x171A4217b86A807A64eB94757Db6849fb4bDbAA0'
-};
+const TREASURY_ASSETS = TreasuryIntegrity.profile.tokens;
 
 // Dedicated ARC Mainnet read-only provider for Treasury — independent of wallet connection
 // Used by getTreasuryVaultContract() and fetchVaultBalances() as guaranteed fallback
@@ -45584,10 +45582,9 @@ async function safeBalanceOf(tokenContract, address, retries = 3) {
 
 function vaultTreasuryAddress() {
   // Liquidity source is always the dedicated Treasury Vault contract.
-  // Fall back to connected wallet address only if no vault deployed yet (dev edge case).
   return (TREASURY_VAULT_ADDRESS && TREASURY_VAULT_ADDRESS !== '0x0000000000000000000000000000000000000000')
     ? TREASURY_VAULT_ADDRESS
-    : walletAddress || null;
+    : null;
 }
 
 // Returns the Treasury Owner wallet address (dedicated admin).
@@ -45671,7 +45668,38 @@ function getTreasuryVaultContract() {
 }
 
 // ============ On-chain Treasury Reads (replace all mocks) ============
-const TreasuryConfig = Object.freeze({environment:'mainnet',chainId:5042,vault:TREASURY_VAULT_ADDRESS,tokens:TREASURY_ASSETS});
+const TreasuryConfig = TreasuryIntegrity.profile;
+function deploymentSession(){
+  return [activeChainId,walletAddress,TREASURY_VAULT_ADDRESS,TreasuryConfig.version].join('/');
+}
+async function readVaultDeployment(signal){
+  TreasuryIntegrity.validateDestination(TREASURY_VAULT_ADDRESS);
+  const response=await fetch('/api/treasury/deployment',{signal,cache:'no-store'});
+  if(!response.ok)throw Error('Treasury check unavailable');
+  return response.json();
+}
+function updateDeployment(){
+  if(document.getElementById('page-treasury')?.classList.contains('active')){
+    _renderVaultConfig();
+    _renderOverview();
+    _renderTicker();
+    _renderLiquidity();
+    _renderFastBridge();
+    _renderAssetCards().catch(error=>_warn('Vault assets',error.message));
+  }
+}
+TreasurySync.deployment=TreasuryIntegrity.watchDeployment({
+  session:deploymentSession,read:readVaultDeployment,notify:updateDeployment
+});
+async function checkVaultExecution(path){
+  TreasuryIntegrity.validateDestination(TREASURY_VAULT_ADDRESS);
+  const watch=TreasurySync.deployment;
+  await TreasuryIntegrity.requireDeployment(watch,path);
+  const observed=watch.state();
+  const code=await TreasuryIntegrity.requireVault(ARC_READ_PROVIDER,TREASURY_VAULT_ADDRESS);
+  if(observed.status!=='VERIFIED'||observed!==watch.state()||ethers.keccak256(code)!==observed.codeHash||
+      Date.now()-observed.at>=5000)throw Error('Vault changed. Verify the deployment again.');
+}
 const VAULT_STORE_KEY = 'elligentt_v3:'+TreasuryIntegrity.scope(TreasuryConfig);
 async function readTreasuryPoolData(asset) {
   return VaultAccounting.getAssetMetrics(asset);
@@ -45788,10 +45816,11 @@ async function _executeTreasuryDeposit(asset, rawAmount, amount,requestId) {
         throw Error('Rebalancing request changed');
     }
     await verifyTreasurySigner(depositor);
-    await TreasuryIntegrity.requireVault(ARC_READ_PROVIDER,TREASURY_VAULT_ADDRESS);
+    await checkVaultExecution('deposit');
     await verifyTreasurySigner(depositor);
     const approveTx = await token.approve(TREASURY_VAULT_ADDRESS, rawAmount);
     if((await approveTx.wait())?.status!==1)throw Error('Approval not confirmed');
+    await checkVaultExecution('deposit');
     await verifyTreasurySigner(depositor);
 
     const contract = getTreasuryVaultContract();
@@ -45831,6 +45860,7 @@ async function _executeTreasuryDeposit(asset, rawAmount, amount,requestId) {
 async function _executeTreasuryWithdraw(asset, rawAmount, amount) {
   try {
     const owner=walletAddress;
+    await checkVaultExecution('withdraw');
     await VaultChain.engine.requireFresh(asset,rawAmount);
     await verifyTreasurySigner(owner);
     const contract = getTreasuryVaultContract();
@@ -46031,7 +46061,12 @@ const VaultChain = (() => {
 })();
 
 const VaultAccounting = (() => {
-  const getAssetMetrics=a=>VaultChain.engine.metrics(a);
+  function getAssetMetrics(a){
+    const m=VaultChain.engine.metrics(a),d=TreasurySync.deployment.state();
+    if(d.status==='VERIFIED'&&!d.paused)return m;
+    return {...m,available:null,availableAtomic:null,spendable:false,
+      deployment:d.paused?'Paused':TreasuryIntegrity.deploymentLabels[d.status]};
+  }
   function valuation(field,category){
     const s=VaultStore.get();
     let amounts;
@@ -46152,6 +46187,7 @@ function beginTreasurySubmission(intent,key){
 }
 async function recheckTreasuryPayout(intent){
   const who=walletAddress;
+  await checkVaultExecution('direct');
   const v=new ethers.Contract(TREASURY_VAULT_ADDRESS,TREASURY_VAULT_ABI,ARC_READ_PROVIDER);
   const [state,rate]=await Promise.all([v.intentState(intent.intentBytes32),v.turboFeeBps()]);
   if(state>1n||TreasuryIntegrity.fee(intent.grossAtomic,rate)!==BigInt(intent.feeAtomic))throw Error('Intent or fee changed');
@@ -46655,7 +46691,7 @@ const FulfillerEngine = (() => {
     if(asset!=='usdc'||toChain.chainId!==5042||fromChain.chainId===5042||!ethers.isAddress(userAddress)||userAddress===ethers.ZeroAddress)
       throw Error('Invalid inbound CCTP route or recipient');
     const sender=walletAddress;
-    await TreasuryIntegrity.requireVault(ARC_READ_PROVIDER,TREASURY_VAULT_ADDRESS);
+    await checkVaultExecution('turbo');
     const amtBig=TreasuryIntegrity.parse(amount,6);
     const sourceCheck=async()=>{
       if(walletAddress?.toLowerCase()!==sender.toLowerCase() || (await srcSigner.getAddress()).toLowerCase()!==sender.toLowerCase())throw Error('Source wallet changed');
@@ -46688,6 +46724,7 @@ const FulfillerEngine = (() => {
       try { approveGas = await usdcWrite.approve.estimateGas(fromConfig.tokenMessenger, amtBig); approveGas = approveGas * 130n / 100n; }
       catch(_) { approveGas = 100000n; _log('[Turbo] estimateGas failed for approve, using fallback 100000'); }
       await sourceCheck();
+      await checkVaultExecution('turbo');
       await VaultChain.engine.requireFresh(asset,amtBig);
       await sourceCheck();
       const approveTx=await usdcWrite.approve(fromConfig.tokenMessenger,amtBig,{gasLimit:approveGas});
@@ -46711,6 +46748,7 @@ const FulfillerEngine = (() => {
     args.push(TreasuryIntegrity.recipientHook(ethers,userAddress));
     const burnGas=(await burn.estimateGas(...args))*150n/100n;
     await sourceCheck();
+    await checkVaultExecution('turbo');
     await VaultChain.engine.requireFresh(asset,amtBig);
     await sourceCheck();
     const burnTx=await burn(...args,{gasLimit:burnGas});
@@ -48854,6 +48892,9 @@ function _updateSecurityGrid() {
 
 // ── Master UI refresh ──────────────────────────────────────────────────
 async function vaultRefreshUI() {
+  if(document.getElementById('page-treasury')?.classList.contains('active')){
+    TreasurySync.deployment.refresh().catch(e=>_warn('Vault verification',e.message));
+  }
   if(document.getElementById('trs-fee-revenue')?.classList.contains('active'))renderFeeRevenue();
   try { _renderVaultConfig(); } catch(e) { _warn('vaultConfig', e); }
   try { _renderTicker();      } catch(e) { _warn('ticker', e); }
@@ -48870,12 +48911,16 @@ function _renderVaultConfig() {
   // Display TreasuryVault contract address and owner wallet in the Vault Actions card
   const addrEl = document.getElementById('vault-contract-addr');
   if (!addrEl) return;
-  if (TREASURY_VAULT_ADDRESS && TREASURY_VAULT_ADDRESS !== '0x0000000000000000000000000000000000000000') {
-    const shortAddr = TREASURY_VAULT_ADDRESS.slice(0,10) + '...' + TREASURY_VAULT_ADDRESS.slice(-4);
-    setSafeHTML(addrEl, `<a href="https://explorer.arc.io/address/${escHtml(TREASURY_VAULT_ADDRESS)}" target="_blank" style="color:var(--teal);text-decoration:none;font-family:'JetBrains Mono',monospace;font-size:8.5px" title="View on ArcScan">${escHtml(shortAddr)}</a> <span class="chip" style="font-size:7.5px;background:rgba(34,197,94,.1);color:var(--green);border-color:rgba(34,197,94,.2)">Deployed ✓</span>`);
-  } else {
-    addrEl.innerHTML = '<span style="color:var(--yellow);font-size:8.5px">Not Deployed</span> <span style="font-size:7.5px;color:var(--muted2)">— Run deploy-treasury-vault.js</span>';
-  }
+  const row=TreasurySync.deployment.state();
+  const configured=/^0x[0-9a-f]{40}$/i.test(TREASURY_VAULT_ADDRESS)&&!/^0x0{40}$/i.test(TREASURY_VAULT_ADDRESS);
+  const status=configured?row.status:'NOT_CONFIGURED';
+  const label=row.paused?'Paused':TreasuryIntegrity.deploymentLabels[status];
+  const short=TREASURY_VAULT_ADDRESS?.slice(0,10)+'...'+TREASURY_VAULT_ADDRESS?.slice(-4);
+  const link=configured?`<a href="https://explorer.arc.io/address/${escHtml(TREASURY_VAULT_ADDRESS)}" target="_blank" rel="noopener" style="color:var(--teal);text-decoration:none;font-family:'JetBrains Mono',monospace;font-size:8.5px" title="View on ArcScan">${escHtml(short)}</a> `:'';
+  const color=status==='VERIFIED'&&!row.paused?'var(--green)':'var(--text)';
+  addrEl.dataset.verification=status;
+  addrEl.setAttribute('aria-live','polite');
+  setSafeHTML(addrEl,link+`<span class="chip" style="font-size:7.5px;color:${color};border-color:currentColor">${escHtml(label)}</span>`);
 
   // Deposit buttons: always visible — TreasuryVault contract is the sole authority on authorization
   const depositBtns = document.getElementById('treasury-deposit-btns');
@@ -48904,6 +48949,7 @@ function vaultAmount(m,field){
   return value.length>17?Number(value).toExponential(5):value;
 }
 function vaultStatus(m){
+  if(m.deployment)return m.deployment;
   if(m.reconciliation)return 'Reconciliation required';
   return ({FRESH:'Confirmed',STALE:'Stale',UNKNOWN:'Unknown',ERROR:'Unavailable',LOADING:'Updating',RECOVERING:'Reconnecting'})[m.status];
 }
@@ -49039,7 +49085,7 @@ function _renderFastBridge() {
     if (avail > 0) {
       el.innerHTML = '<span class="trc-badge available"><i class="ti ti-bolt"></i>Turbo Available (Treasury Pool)</span>';
     } else {
-      el.innerHTML = '<span class="trc-badge" style="background:rgba(239,68,68,.1);color:var(--red);border:1px solid rgba(239,68,68,.3)"><i class="ti ti-bolt-off"></i>Insufficient Treasury Liquidity</span>';
+      el.innerHTML = '<span class="trc-badge" style="background:rgba(239,68,68,.1);color:var(--red);border:1px solid rgba(239,68,68,.3)"><i class="ti ti-bolt-off"></i>'+escHtml(avail==null?vaultStatus(pool):'Insufficient Treasury Liquidity')+'</span>';
     }
   });
 
@@ -49165,7 +49211,7 @@ function _renderAnalytics() {
 async function vaultInit() {
   if(vaultInit.started)return;
   vaultInit.started=true;
-  window.addEventListener('vault:sessionChanged',()=>{VaultChain.engine.invalidate();vaultRefreshUI();});
+  window.addEventListener('vault:sessionChanged',()=>{TreasurySync.deployment.invalidate();VaultChain.engine.invalidate();vaultRefreshUI();});
   window.addEventListener('storage',event=>{
     if(event.key!==VAULT_STORE_KEY)return;
     VaultStore.load();VaultChain.engine.invalidate();VaultStore.hydrateReplaySet();vaultRefreshUI();
@@ -50332,7 +50378,7 @@ async function mcExecuteMint(intentId) {
     _mcLog('Checking mint before signing…');
     const destMtAbi = ['function receiveMessage(bytes message, bytes attestation) returns (bool)'];
     const memoStr = (typeof ElligenteMemo !== 'undefined') ? ElligenteMemo.generate('REPAY', intentId, intent.asset ?? 'usdc', intent.amount ?? 0) : null;
-    await TreasuryIntegrity.requireVault(ARC_READ_PROVIDER,TREASURY_VAULT_ADDRESS);
+    await checkVaultExecution('direct');
     await verifyTreasurySigner(account);
     if(intent._mintTxHash||intent.mintTxHash)throw Error('Awaiting mint receipt');
     beginTreasurySubmission(intent,'_mintStarted');
@@ -50351,6 +50397,7 @@ async function mcExecuteMint(intentId) {
         _mcLog('Memo-wrapped TX SENT: ' + mintTx.hash);
       } catch(memoErr) {
         if(memoErr.action!=='estimateGas'||memoErr.code!=='CALL_EXCEPTION')throw memoErr;
+        await checkVaultExecution('direct');
         await verifyTreasurySigner(account);
         _mcLog('Memo wrap failed, falling back to direct call: ' + (memoErr.shortMessage ?? memoErr.message ?? '').slice(0, 80));
         const destMtContract = new ethers.Contract(arcCfg.messageTransmitter, destMtAbi, signer);

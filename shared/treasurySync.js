@@ -2,12 +2,12 @@
 // per asset. Vault initialization owns the only background refresh timer.
 (function(){
   'use strict';
-  const TREASURY_VAULT='0xbfC9E8F79bd30b912081ae88F9ad0A515F08c2F1';
-  const TOKENS={
-    USDC:{address:'0x3600000000000000000000000000000000000000',decimals:6,symbol:'USDC'},
-    EURC:{address:'0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1',decimals:6,symbol:'EURC'},
-    cirBTC:{address:'0x171A4217b86A807A64eB94757Db6849fb4bDbAA0',decimals:8,symbol:'cirBTC'}
-  };
+  const profile=TreasuryIntegrity.profile;
+  const TREASURY_VAULT=profile.vault;
+  const TOKENS=Object.fromEntries(['USDC','EURC','cirBTC'].map(symbol=>{
+    const a=symbol.toLowerCase();
+    return [symbol,{address:profile.tokens[a],decimals:profile.decimals[a],symbol}];
+  }));
 
   // Batch the chain probe with the block header so the proxy cannot serve
   // its single-request chainId shortcut. Pin all reads to the same height.
@@ -68,8 +68,9 @@
   async function getTreasurySnapshot(){
     const [balances]=await Promise.all([getVaultBalances(),VaultChain.engine.updatePrices()]);
     const valuation=VaultAccounting.valuation('total');
-    return {vaultAddress:TREASURY_VAULT,balances,valuation,totalUsd:valuation.complete?Number(valuation.value):null,
-      deployed:Object.values(balances).some(x=>x!=null),syncedAt:VaultStore.get().lastChainFetch||null,source:'Arc RPC'};
+    const verification=window.TreasurySync.deployment?.state().status??'VERIFICATION_STALE';
+    return {vaultAddress:TREASURY_VAULT,balances,valuation,verification,totalUsd:valuation.complete?Number(valuation.value):null,
+      deployed:verification==='VERIFIED',syncedAt:VaultStore.get().lastChainFetch||null,source:'Arc RPC'};
   }
   async function syncUI(){
     const s=await getTreasurySnapshot();

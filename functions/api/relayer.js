@@ -1,3 +1,4 @@
+import { requireVerified } from '../lib/treasury-deployment.mjs';
 import {journal,pending,replay,checkSource} from '../lib/treasury-relay.mjs';
 import '../../shared/treasuryIntegrity.js';
 /**
@@ -208,6 +209,7 @@ export async function onRequest(context) {
       return json({skipped:true,reason:'Awaiting receipt reconciliation',intentState:Number(state)});
     }
     if(prior.record||body.reconcileOnly)return json(pending(),202);
+    await requireVerified(env);
     const token=new ethers.Contract(addr,['function balanceOf(address) view returns(uint256)'],provider);
     const header=await provider.getBlock('latest');
     const at={blockTag:header.number},observed=Date.now();

@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, work/elligentt-phase-1.0-stabilization, work/elligentt-phase-1.1-treasury-integrity]
+    branches: [main, work/elligentt-phase-1.0-stabilization, work/elligentt-phase-1.1-treasury-integrity, work/elligentt-phase-1.1.1-operational-integrity]
   workflow_dispatch:
     inputs:
       preview:

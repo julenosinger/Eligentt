@@ -1,10 +1,11 @@
+import { verification } from '../../../lib/treasury-deployment.mjs';
 /**
  * GET /api/core/v1/health — Component Health (Treasury Core API, Phase 2 + 4)
  * ═══════════════════════════════════════════════════════════════════════════
  * Real-time status of every component the Core depends on: Circle, RPC, Vault,
  * Treasury, Ledger, KV, Workers, Storage + Bridge Engine — plus Average Latency,
- * Error Rate, Circuit Breaker status and Application Count. Uses a SINGLE
- * lightweight RPC call (breaker-recorded) and is short-TTL cached.
+ * Error Rate, Circuit Breaker status and Application Count. Uses a
+ * breaker-aware RPC probe and a separate short-lived Vault identity check.
  */
 import { runCore, corePreflight } from '../../core/pipeline.mjs';
 import { RELAYER_CONFIG } from '../../shared-config.mjs';
@@ -32,6 +33,7 @@ async function checkRpc(url) {
     });
     clearTimeout(t);
     const data = await resp.json();
+    if(!resp.ok||data.error||!/^0x(?:0|[1-9a-f][0-9a-f]*)$/i.test(data.result))throw Error('Invalid RPC block');
     return { status: 'ok', blockNumber: parseInt(data.result, 16), latencyMs: Date.now() - started };
   } catch (e) {
     return { status: 'error', error: (e && e.message) || 'rpc_error', latencyMs: Date.now() - started };
@@ -47,7 +49,7 @@ export function onRequestGet(context) {
     public: true,
   }, async (ctx) => {
     const env = ctx.env;
-    const { data } = await withCache(env, 'health', 'all', async () => {
+    const { data } = await withCache(env, 'health', 'deployment-v1', async () => {
       const rpcUrl = env.ARC_RPC_URL || RELAYER_CONFIG.ARC_RPC_URL;
 
       // Circuit-aware RPC probe: if the breaker is open, skip the call.
@@ -78,11 +80,14 @@ export function onRequestGet(context) {
       ].filter(Boolean);
 
       const rpcHealthy = rpc.status === 'ok';
+      const deployment=rpcHealthy?await verification(env):{status:'RPC_UNAVAILABLE'};
+      const ready=deployment.status==='VERIFIED'&&!deployment.paused&&deployment.coordinationAvailable;
+      const vault={status:ready?'ok':'degraded',address:RELAYER_CONFIG.TREASURY_VAULT,verification:deployment.status};
       const components = {
         circle: { status: 'ok', messageTransmitter: RELAYER_CONFIG.MESSAGE_TRANSMITTER },
-        rpc: { status: rpc.status, url: rpcUrl, blockNumber: rpc.blockNumber ?? null, latencyMs: rpc.latencyMs ?? null },
-        vault: { status: rpcHealthy ? 'ok' : 'degraded', address: RELAYER_CONFIG.TREASURY_VAULT },
-        treasury: { status: rpcHealthy ? 'ok' : 'degraded', address: RELAYER_CONFIG.TREASURY_VAULT },
+        rpc: { status: rpc.status, url: RELAYER_CONFIG.ARC_RPC_URL===rpcUrl?rpcUrl:null, blockNumber: rpc.blockNumber ?? null, latencyMs: rpc.latencyMs ?? null },
+        vault: vault,
+        treasury: vault,
         relayer: { status: env.TURBO_RELAYER_PRIVATE_KEY ? 'ok' : 'not_configured', circuit: (cbSnapshot.relayer && cbSnapshot.relayer.state) || 'closed' },
         ledger: { status: coreKv(env) ? 'ok' : 'not_configured' },
         kv: { status: kvBindings.length ? 'ok' : 'not_configured', bindings: kvBindings },
@@ -92,11 +97,11 @@ export function onRequestGet(context) {
       };
 
       const anyOpen = Object.values(cbSnapshot).some(s => s && s.state === 'open');
-      const overall = (!rpcHealthy || anyOpen) ? 'degraded' : 'ok';
+      const overall = (!rpcHealthy || !ready || anyOpen) ? 'degraded' : 'ok';
 
       return {
         status: overall,
-        network: 'Arc Testnet',
+        network: 'Arc Mainnet',
         chainId: RELAYER_CONFIG.ARC_CHAIN_ID,
         components,
         circuitBreaker: cbSnapshot,

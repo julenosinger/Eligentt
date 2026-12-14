@@ -7,7 +7,13 @@ const hash=x=>/^0x[0-9a-f]{64}$/.test(x);
 export class TreasuryCoordinator {
   constructor(state) { this.storage=state.storage; }
   async fetch(request){
-    try{return Response.json(await this.apply(await request.json()));}
+    try{
+      if(request.method==='GET'&&new URL(request.url).pathname==='/ready'){
+        await this.storage.get('health');
+        return Response.json({ready:true});
+      }
+      return Response.json(await this.apply(await request.json()));
+    }
     catch {return Response.json({error:'Treasury reconciliation required'},{status:409});}
   }
   apply(command){
