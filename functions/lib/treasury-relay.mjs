@@ -1,3 +1,4 @@
+import { coordinator } from './treasury-deployment.mjs';
 import { ethers } from 'ethers';
 import { RELAYER_CONFIG as R } from '../api/shared-config.mjs';
 import '../../shared/treasuryIntegrity.js';
@@ -7,22 +8,21 @@ const T=globalThis.TreasuryIntegrity;
 // through Gateway's wallet-scoped locks. A configured but failed DO must
 // abort the submission rather than silently falling back.
 export function journal(env,kind,id,asset,amount,fields){
-  const ns=env.TREASURY_COORDINATOR;
   const name=[R.ARC_CHAIN_ID,R.TREASURY_VAULT.toLowerCase()].join(':');
   const token=R.ASSETS[asset].toLowerCase();
   const operation=ethers.id([name,kind,id.toLowerCase()].join(':'));
   const fingerprint=ethers.id(JSON.stringify([operation,token,String(amount),...fields]));
   return async(action,params={})=>{
-    if(!ns){
-      T.check(env.TREASURY_COORDINATOR_REQUIRED!=='true','Missing Treasury coordinator');
-      return {unbound:true};
-    }
-    const stub=ns.get(ns.idFromName(name));
+    const stub=coordinator(env);
+    if(!stub)return {unbound:true};
     const r=await stub.fetch('https://treasury.internal/',{method:'POST',
       body:JSON.stringify({action,operation,fingerprint,kind,token,amount:String(amount),...params})});
     T.check(r.ok,'Reservation conflict');
     const result=await r.json();
-    T.check(result.record===null||result.record?.fingerprint===fingerprint,'Journal response mismatch');
+    T.check((action==='lookup'&&result.record===null)||
+      (result.record?.fingerprint===fingerprint&&result.record.operation===operation&&
+       result.record.kind===kind&&result.record.token===token&&result.record.amount===String(amount)),'Journal response mismatch');
+    if(result.acquired)T.check(result.acquired===true&&result.record.status===(action==='reserve'?'reserved':'submitting'),'Invalid reservation');
     return result;
   };
 }

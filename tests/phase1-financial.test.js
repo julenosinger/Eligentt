@@ -17,11 +17,18 @@ it('Arc 5042 native gas and ERC-20 quantities retain distinct scales', () => {
 });
 
 describe('Treasury financial regressions for Phase 1.1', () => {
-  function accounting(f) {
+  function accounting(f, deployment={state:()=>({status:'VERIFIED',paused:false})}) {
     const start=html.indexOf('const VaultAccounting =');
     const code=html.slice(start,html.indexOf('})();',start)+5);
-    return vm.runInNewContext(code+'\nVaultAccounting',{TreasuryIntegrity:T,VaultChain:{engine:f.engine},VaultStore:{get:()=>f.s}});
+    return vm.runInNewContext(code+'\nVaultAccounting',{TreasuryIntegrity:T,TreasurySync:{deployment},VaultChain:{engine:f.engine},VaultStore:{get:()=>f.s}});
   }
+  it('keeps raw holdings visible while unverified funds are not spendable',async()=>{
+    const f=fixture();
+    await f.all();
+    const vault=accounting(f,{state:()=>({status:'NO_CONTRACT_CODE'})});
+    expect(vault.getAssetMetrics('usdc')).toMatchObject({total:100,available:null,availableAtomic:null,spendable:false});
+    expect(vault.getTotalAvailable('usdc')).toBeNull();
+  });
   it('deducts distinct commitments exactly once and never spends historical observations', async () => {
     const f=fixture({chainBalances:{usdc:100},lastChainFetch:1});
     const vault=accounting(f);

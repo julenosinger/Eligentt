@@ -287,6 +287,20 @@ describe('Bridge offline counterparts to live-only scenarios',()=>{
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
+// Feed the real deployment and runtime checks an isolated trusted digest.
+// No production profile is overridden and no signing provider is available.
+function consoleContext(code,context){
+  const source=readFileSync('index.html','utf8');
+  const reference={...T.profile,runtimeHash:eth.keccak256(code)};
+  const deployment=T.watchDeployment({reference,session:()=>1,read:async()=>({
+    status:'VERIFIED',chainId:5042,vault:T.profile.vault,version:1,block:10,blockHash:hex('6'),
+    codeHash:reference.runtimeHash,checkedAt:Date.now(),paused:false,coordinationRequired:false,coordinationAvailable:true
+  })});
+  return runInNewContext(source.slice(source.indexOf('async function checkVaultExecution('),source.indexOf('const VAULT_STORE_KEY ='))+
+    '\ncheckVaultExecution',{TreasuryIntegrity:T,TreasurySync:{deployment},TREASURY_VAULT_ADDRESS:T.profile.vault,
+    ethers:eth,ARC_READ_PROVIDER:context});
+}
+
 describe('Mint Console, no broadcast',()=>{
   const src=readFileSync('index.html','utf8');
   function panel(code,send){
@@ -304,6 +318,7 @@ describe('Mint Console, no broadcast',()=>{
       verifyTreasurySigner:async expected=>expect(expected).toBe(owner),verifiedAttestation:async()=>{},
       _mcLog:()=>{},showToast:(msg,type)=>notices.push({msg,type}),mcRefreshQueue:()=>{},vaultRefreshUI:()=>{}};
     const part=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)));
+    context.checkVaultExecution=consoleContext(code,context.ARC_READ_PROVIDER);
     const execute=runInNewContext(part('function beginTreasurySubmission','async function recheckTreasuryPayout')+
       part('async function mcExecuteMint','function mcToggleAutoMint')+'\nmcExecuteMint',context);
     return {execute,intent,notices};
@@ -343,6 +358,7 @@ describe('Rebalance deposit after simulated approval',()=>{
         VaultStore:{get:()=>state,mutate:fn=>fn(state)},TreasuryConfig:vault,TreasuryIntegrity:T,
         walletAddress:hex('a',20),signer:{},TREASURY_VAULT_ADDRESS:vault.vault,
         VaultSecurity:{checkRole:()=>{},requireUnlocked:()=>{}},showToast:()=>{},
+        checkVaultExecution:consoleContext('0x6100',{getCode:async()=>'0x6100',getNetwork:async()=>({chainId:5042})}),
         ARC_READ_PROVIDER:{getCode:async()=>'0x6100',getNetwork:async()=>({chainId:5042})},
         verifyTreasurySigner:async()=>{},getTreasuryVaultContract:()=>({depositUSDC}),
         ethers:{Contract:class{approve(){return {wait:async()=>({status:1})};}}}

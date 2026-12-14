@@ -1,3 +1,4 @@
+import { requireVerified } from '../../lib/treasury-deployment.mjs';
 import {journal,pending,replay,checkSource} from '../../lib/treasury-relay.mjs';
 import '../../../shared/treasuryIntegrity.js';
 /**
@@ -239,6 +240,7 @@ export async function onRequest(context) {
       return json({success:true,verified:true,status:'already_processed',txHash:hash,blockNumber:rc.blockNumber});
     }
     if(body.reconcileOnly||prior.record)return json(pending(),202);
+    await requireVerified(env);
     if(env.TREASURY_COORDINATOR){
       const read=new ethers.Contract(MESSAGE_TRANSMITTER,MT_ABI,signer);
       T.check(await read.receiveMessage.staticCall(messageBytes,attestationSignature),'Invalid mint attestation');

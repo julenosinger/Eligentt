@@ -1,5 +1,5 @@
 import { chromium } from 'playwright';
-import { id } from 'ethers';
+import { id,keccak256 } from 'ethers';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -18,12 +18,26 @@ try {
 for (const width of [360,390,768,1280,1440]) {
   const page=await browser.newPage({viewport:{width,height:900},serviceWorkers:'block'});
   const missing=[],errors=[],issues=[],metrics=[];
-  let offline=false, calls=0;
+  let offline=false, calls=0, deploymentCalls=0, mode='VERIFIED',release;
+  const code='0x61abcd';
+  const reference=keccak256(code);
+  const scenarios=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.routeWebSocket('**/*',w=>w.close());
   await page.clock.setFixedTime(new Date(now));
   await page.route('**/*',route=>{
     const req=route.request(),url=new URL(req.url());
+    if(url.pathname==='/api/treasury/deployment'){
+      deploymentCalls++;
+      const status=mode;
+      if(status==='RPC_UNAVAILABLE')return route.fulfill({status:503,json:{}});
+      if(status==='CHECKING')return new Promise(resolve=>{
+        release=()=>resolve(route.fulfill({status:503,json:{}}));
+      });
+      return route.fulfill({json:{status,version:1,chainId:5042,
+        vault:'0xbfC9E8F79bd30b912081ae88F9ad0A515F08c2F1',block:4660,blockHash:'0x'+word(33),
+        checkedAt:now,codeHash:reference,paused:false,coordinationAvailable:true,coordinationRequired:false}});
+    }
     if(url.pathname==='/api/treasury/quotes')return route.fulfill({json:{quotes:Object.entries(tokens).map(([asset,token])=>({
       asset,token,chainId:5042,source:'CoinGecko',id:({usdc:'usd-coin',eurc:'euro-coin',cirbtc:'bitcoin'})[asset],
       proxy:asset==='cirbtc',currency:'USD',price:prices[asset],timestamp:now
@@ -34,6 +48,7 @@ for (const width of [360,390,768,1280,1440]) {
         calls++;
         let result='0x0';
         if(q.method==='eth_chainId') result='0x13b2';
+        else if(q.method==='eth_getCode'&&q.params[0].toLowerCase()==='0xbfc9e8f79bd30b912081ae88f9ad0a515f08c2f1')result=code;
         else if(q.method==='eth_blockNumber') result='0x1234';
         else if(q.method==='eth_getLogs')result=[];
         else if(q.method==='eth_getBlockByNumber')result={number:'0x1234',timestamp:'0x'+(now/1000).toString(16),hash:'0x'+word(33)};
@@ -57,7 +72,15 @@ for (const width of [360,390,768,1280,1440]) {
   // The app may schedule vaultInit after DOMContentLoaded. Running a second
   // load during the first observation races its LOADING → FRESH transition.
   if(upgraded)await page.waitForFunction(()=>vaultInit.ready===true,null,{timeout:3000});
-  await page.evaluate(async()=>{showPage('treasury');await VaultChain.fetchVaultBalances();await vaultRefreshUI();await document.fonts.ready;});
+  await page.evaluate(async runtimeHash=>{
+    // Local test artifact only. Use the actual watcher, API client and renderer.
+    TreasurySync.deployment=TreasuryIntegrity.watchDeployment({reference:{runtimeHash},
+      session:deploymentSession,read:readVaultDeployment,notify:updateDeployment});
+    showPage('treasury');
+    await Promise.all([TreasurySync.deployment.refresh(),VaultChain.fetchVaultBalances()]);
+    await vaultRefreshUI();await document.fonts.ready;
+  },reference);
+  assert.equal(await page.locator('#vault-contract-addr').getAttribute('data-verification'),'VERIFIED');
   for (const theme of ['dark','light']) {
     await page.evaluate(t=>{if((document.documentElement.dataset.theme||'dark')!==t)toggleTheme();},theme);
     for(const tab of ['overview','vault','liquidity','fast-bridge','rebalancing','settlements','mint','analytics','fee-revenue','bridge']){
@@ -116,6 +139,7 @@ for (const width of [360,390,768,1280,1440]) {
       walletAddress='0x'+'aa'.repeat(20);activeChainId=8453;await pending;
       if(VaultAccounting.getAssetMetrics('usdc').hasChainData)throw Error('obsolete session');
       walletAddress=null;activeChainId=5042;
+      await TreasurySync.deployment.refresh();
       await VaultChain.fetchVaultBalances();await vaultRefreshUI();
     });
     assert.match(await page.locator('#liq-usdc-avail').textContent(),/100/);
@@ -167,7 +191,66 @@ for (const width of [360,390,768,1280,1440]) {
       }
     }
   }
-  console.log(JSON.stringify({width,upgraded,calls,errors,issues,missing,metrics}));
+  const standardCalls=calls;
+  const initialChecks=deploymentCalls;
+  await page.evaluate(async()=>{
+    walletAddress="0x"+"aa".repeat(20);
+    signer={getAddress:async()=>walletAddress,sendTransaction:async()=>{throw Error("Unexpected write")}};
+    await VaultChain.fetchVaultBalances();
+  });
+  for(const theme of ['dark','light']){
+    await page.evaluate(async t=>{
+      if((document.documentElement.dataset.theme||'dark')!==t)toggleTheme();
+      showPage('treasury');showTrsSection('vault');
+      // Settle the wallet-change probe before measuring the next independent pair.
+      await TreasurySync.deployment.refresh();
+    },theme);
+    for(mode of ['NO_CONTRACT_CODE','RPC_UNAVAILABLE','WRONG_NETWORK','CHECKING','VERIFIED']){
+      const badge=page.locator('#vault-contract-addr');
+      const before=deploymentCalls;
+      await page.evaluate(()=>{
+        TreasurySync.deployment.invalidate();
+        window.verifyTask=Promise.all([TreasurySync.deployment.refresh(),TreasurySync.deployment.refresh()]);
+      });
+      await page.waitForFunction(s=>document.getElementById('vault-contract-addr').dataset.verification===s,mode);
+      if(mode==='CHECKING'){
+        for(let i=0;i<100&&!release;i++)await new Promise(r=>setTimeout(r,10));
+        assert(release);
+      }else await page.evaluate(()=>window.verifyTask);
+      assert.equal(deploymentCalls-before,1);
+      const label=await badge.innerText();
+      assert.equal(label.includes('Verified ✓'),mode==='VERIFIED');
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+      const spendable=await page.evaluate(()=>VaultAccounting.getAssetMetrics('usdc').spendable);
+      assert.equal(spendable,mode==='VERIFIED');
+      const fulfiller=await page.locator('#fc-vault-status').innerText();
+      const owner=await page.locator('#vault-owner-status').innerText();
+      assert.equal(fulfiller,mode==='VERIFIED'?'Vault verified':mode==='CHECKING'?'Checking…':'Check Vault');
+      assert.equal(owner,'Configured');
+      scenarios.push({theme,mode,label,spendable,fulfiller,owner});
+      if(out)await page.screenshot({path:path.join(out,width+'-'+theme+'-deployment-'+mode+'.png'),animations:'disabled',caret:'hide'});
+      if(mode==='CHECKING'){
+        release();release=null;
+        await page.evaluate(()=>window.verifyTask);
+      }
+      if(mode==='NO_CONTRACT_CODE'){
+        const blocked=await page.evaluate(async()=>{
+          const before=JSON.stringify(CapitalHub.ops());
+          let refusal;
+          try{await TurboExecutor.execute('Base','Arc_Mainnet','usdc','80','0x'+'aa'.repeat(20));}
+          catch(e){refusal=e.message;}
+          showPage('capital-hub');
+          return {refusal,unchanged:before===JSON.stringify(CapitalHub.ops())};
+        });
+        assert.match(blocked.refusal,/No contract/);
+        assert(blocked.unchanged);
+        await page.locator('#page-capital-hub').waitFor({state:'visible'});
+        if(out)await page.screenshot({path:path.join(out,width+'-'+theme+'-independent-hub.png'),animations:'disabled',caret:'hide'});
+        await page.evaluate(()=>{showPage('treasury');showTrsSection('vault')});
+      }
+    }
+  }
+  console.log(JSON.stringify({width,upgraded,calls:standardCalls,initialChecks,deploymentCalls,scenarios,errors,issues,missing,metrics}));
   assert.deepEqual([errors,issues,missing],[[],[],[]]);
   await page.close();
 }

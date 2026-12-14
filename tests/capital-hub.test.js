@@ -287,3 +287,38 @@ describe('Capital Hub during isolated Treasury reconciliation',()=>{
     expect(h.ops()).toMatchObject([{status:'Confirmed'}]);
   });
 });
+
+describe('Gateway continuity during independent Vault verification',()=>{
+  it.each(['CHECKING','NO_CONTRACT_CODE','WRONG_NETWORK','RPC_UNAVAILABLE','VERIFICATION_STALE'])('preserves wallet-specific settlement under %s',status=>{
+    const c=load({TreasurySync:{deployed:false,deployment:{state:()=>({status})}}});
+    c._ubGwCache={data:{USDC:rows(['4','1']),errors:{}},ts:Date.now(),addr:W,status:'ok'};
+    const h=c.CapitalHub;
+    expect(h.total(h.gateway(),'USDC')).toBe(5000000n);
+    h.record({id:'gateway-1',type:'Deposit',asset:'USDC',amount:'1',status:'Processing'});
+    c.walletAddress=W2;
+    expect(h.ops()).toHaveLength(0);
+    c.walletAddress=W;
+    h.record({id:'gateway-1',status:'Confirmed'});
+    expect(h.ops()).toHaveLength(1);
+    expect(h.ops()[0].status).toBe('Confirmed');
+    expect(h.total(h.gateway(),'USDC')).toBe(5000000n);
+  });
+});
+
+it('recovers the pending Gateway journal in a fresh session with a confirmed zero balance',()=>{
+  let status='CHECKING';
+  const TreasurySync={deployment:{state:()=>({status})}};
+  const c=load({TreasurySync});
+  c.CapitalHub.record({id:'gw-recovery',type:'Withdraw',asset:'USDC',amount:'1',status:'Processing'});
+  const next=load({localStorage:c.localStorage,TreasurySync});
+  next._ubGwCache={data:{USDC:rows(['0','0']),errors:{}},ts:Date.now(),addr:W,status:'ok'};
+  next.getActiveChain=()=>({chainId:5042002,testnet:true});
+  expect(next.CapitalHub.ops()).toHaveLength(0);
+  next.getActiveChain=c.getActiveChain;
+  expect(next.CapitalHub.ops()[0].status).toBe('Processing');
+  for(status of ['RPC_UNAVAILABLE','VERIFICATION_STALE','VERIFIED']){
+    expect(next.CapitalHub.total(next.CapitalHub.gateway(),'USDC')).toBe(0n);
+  }
+  next.CapitalHub.record({id:'gw-recovery',status:'Confirmed'});
+  expect(c.CapitalHub.ops().map(x=>x.status)).toEqual(['Confirmed']);
+});
