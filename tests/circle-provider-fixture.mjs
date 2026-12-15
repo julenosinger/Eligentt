@@ -10,7 +10,7 @@ export async function localCircle(env) {
   const provider = {wallets:[],posts:[],sets:[],lookups:[],effects:new Map(),balances:[],history:[]};
   const fetch = vi.fn(async (uri,opts)=>{
     const u = new URL(uri);
-    if (u.origin!=='https://api.circle.com' || opts.redirect!=='error' || !opts.signal ||
+    if (u.origin!=='https://api.circle.com' || opts.redirect!=='manual' || !opts.signal ||
         opts.headers.Authorization!=='Bearer test-only') throw Error('Unexpected transport');
     const path = u.pathname.slice('/v1/w3s'.length);
     const data = value=>Response.json({data:value});

@@ -1,3 +1,4 @@
+import {onRequestPost as authorizeEmail} from '../functions/api/agent/exec-otp.js';
 import {localCircle} from './circle-provider-fixture.mjs';
 import { AuthChallenge } from '../workers/payment-lock-preview/challenge.js';
 import { beforeAll, afterAll, afterEach, it, expect, vi } from 'vitest';
@@ -438,4 +439,260 @@ it('Preview middleware restores a validated cookie despite a stale bearer and ke
   const r=await onRequest({env,request,next:vi.fn()});
   expect(r.status).toBe(503);
   expect(await r.json()).toEqual({ok:false,error:'identity_storage_unavailable'});
+});
+
+const probe = 'preview/status?check=providers';
+it('checks all five server bindings without disclosing them or using a platform wallet',async()=>{
+  const e=fixture();
+  const provider=await localCircle(e);
+  e.RESEND_API_KEY='isolated-mail-binding';
+  e.MAIL_FROM='Elligentt <noreply@elligentt.xyz>';
+  const circleFetch=fetch;
+  const transport=vi.fn(async(url,opts)=>{
+    if (url==='https://api.resend.com/domains') {
+      expect(opts.headers.Authorization).toBe('Bearer '+e.RESEND_API_KEY);
+      return Response.json({data:[{name:'unrelated.invalid',status:'verified',id:'filtered'},
+        {name:'elligentt.xyz',status:'verified'}]});
+    }
+    return circleFetch(url,opts);
+  });
+  vi.stubGlobal('fetch',transport);
+  expect(await (await call(e,status,'preview/status')).json()).not.toHaveProperty('providers');
+  expect(transport).not.toHaveBeenCalled();
+  for(let n=0;n<2;n++) {
+    const result=await (await call(e,status,probe)).json();
+    expect(result).toMatchObject({senderMatches:true,mailConfigured:true,registration:true,circleManagedConfigured:false,
+      circlePersonal:{configured:true,entityConfigured:true,proofConfigured:true,signerConfigured:true,provisioningConfigured:true},
+      providers:{circleRead:'available',resendDomain:'verified'}});
+    for(const value of [e.RESEND_API_KEY,e.MAIL_FROM,e.CIRCLE_API_KEY,e.CIRCLE_ENTITY_SECRET,e.AGENT_SIGNER_PROOF_SECRET,
+      'unrelated.invalid','filtered','publicKey']) expect(JSON.stringify(result)).not.toContain(value);
+  }
+  expect(transport).toHaveBeenCalledTimes(2);
+  for(const [,opts] of transport.mock.calls) {
+    expect(opts.method || 'GET').toBe('GET');
+    expect(opts.redirect).toBe('manual');
+    expect(opts.signal).toBeDefined();
+    expect(opts.body).toBeUndefined();
+  }
+  expect(provider.posts.length+provider.sets.length+provider.lookups.length).toBe(0);
+});
+it.each([
+  [401,'denied',401,'restricted_api_key','read_restricted'],
+  [403,'denied',403,'restricted_api_key','denied'],
+  [429,'unavailable',429,'rate_limit_exceeded','unavailable'],
+  [200,'invalid_response',200,null,'unconfirmed'],
+  [null,'unavailable',null,null,'unavailable'],
+])('separates provider errors, restricted read scopes and timeouts %#',async(cs,cr,rs,name,mr)=>{
+  const e={...fixture(),CIRCLE_API_KEY:'private-fixture'};
+  vi.stubGlobal('fetch',vi.fn(async url=>{
+    if (!cs) throw new DOMException('filtered','TimeoutError');
+    return url.includes('circle.com') ?
+      Response.json({data:{publicKey:'filtered'}},{status:cs}) :
+      Response.json({name,data:[{name:'unrelated.invalid',status:'verified'}]},{status:rs});
+  }));
+  const r=await (await call(e,status,probe)).json();
+  expect(r.providers).toEqual({circleRead:cr,resendDomain:mr});
+  expect(JSON.stringify(r)).not.toMatch(/filtered|private-fixture|unrelated\.invalid/);
+});
+it('never invokes the Preview connectivity check on production or a mismatched host',async()=>{
+  vi.stubGlobal('fetch',vi.fn());
+  for (const [host,mode] of [[origin,'production'],['https://elligentttest.pages.dev','preview'],
+    ['https://unrelated.invalid','preview']]) {
+    const result=await status({env:{...fixture(),GATEWAY_ENV:mode},request:new Request(host+'/api/'+probe)});
+    expect(result.status).toBe(404);
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+it.each(['missing','changed'])('does not create a wallet when the challenged account is %s',async which=>{
+  const e=fixture(),email=which+'-profile@example.invalid',key='user:'+email;
+  await e.AUTH_KV.put(key,JSON.stringify({id:'initial',email,auth:{verified:true},wallet:{address:null}}));
+  const code=await deliver(e,email);
+  const provider=await localCircle(e);
+  if(which==='missing') await e.AUTH_KV.delete(key);
+  else await e.AUTH_KV.put(key,JSON.stringify({id:'new-owner',email,auth:{verified:true},wallet:{address:null}}));
+  const before=await e.AUTH_KV.get(key);
+  const result=await call(e,verify,'auth/verify',{email,code});
+  expect(result.status).toBe(409);
+  expect(result.headers.has('set-cookie')).toBe(false);
+  expect(await e.AUTH_KV.get(key)).toBe(before);
+  expect(provider.posts.length+provider.sets.length).toBe(0);
+});
+it('lost profile after a verified Preview signup cannot mint a new user ID for a second wallet',async()=>{
+  const e=fixture(),email='orphan@example.invalid';
+  const code=await deliver(e,email);
+  expect((await call(e,verify,'auth/verify',{email,code})).status).toBe(200);
+  const key=[...e.AUTH_KV.data.keys()].find(k=>k.startsWith('circle_account:'));
+  expect(key).not.toContain(email);
+  expect(await e.AUTH_KV.get(key)).toMatch(/^[0-9a-f]{64}$/);
+  const fresh=fixture();
+  await fresh.AUTH_KV.put(key,await e.AUTH_KV.get(key));
+  // Independent challenge clock after a subsequent registration request.
+  const storage=kv();
+  storage.transaction=fn=>fn(storage);
+  storage.setAlarm=vi.fn();
+  const worker=new AuthChallenge({storage},{LOCK_ENV:'preview'});
+  fresh.AUTH_CHALLENGE={idFromName:x=>x,get:()=>({fetch:(url,opts)=>worker.fetch(new Request(url,opts))})};
+  const next=await deliver(fresh,email);
+  const provider=await localCircle(fresh);
+  expect((await call(fresh,verify,'auth/verify',{email,code:next})).status).toBe(409);
+  expect(await fresh.AUTH_KV.get('user:'+email)).toBeNull();
+  expect(provider.posts.length+provider.sets.length).toBe(0);
+});
+it('retains provisioning completed during first password derivation',async()=>{
+  const env=fixture(),email='dual-write@example.invalid',key='user:'+email;
+  const code=await deliver(env,email);
+  const verified=await call(env,verify,'auth/verify',{email,code});
+  const cookie=verified.headers.get('set-cookie').split(';')[0];
+  const get=env.AUTH_KV.get;
+  const saved={circleWalletId:'new-link',circleWalletAddress:recipient,circleNeedsProvision:false};
+  let reads=0;
+  env.AUTH_KV.get=async k=>{
+    const before=await get(k);
+    if(k===key && ++reads===1) await env.AUTH_KV.put(key,JSON.stringify({...JSON.parse(before),...saved}));
+    return before;
+  };
+  const res=await call(env,verify,'auth/verify',{email,setupPassword:true,password:'local-only-password'},cookie);
+  expect(res.status).toBe(200);
+  expect(JSON.parse(await get(key))).toMatchObject({...saved,passwordHash:expect.any(String)});
+});
+
+function financialMail(intentId) {
+  const e=fixture();
+  const profile={id:'a',email:'a@example.invalid',wallet:{address:recipient},auth:{verified:true},
+    circleWalletId:'personal',circleWalletAddress:payer};
+  e.AUTH_KV.data.set('user:'+profile.email,JSON.stringify(profile));
+  e.MAIL_FROM='Elligentt <noreply@elligentt.xyz>';
+  const key='execotp:a:'+intentId;
+  const post=(data,cookie=owner)=>call(e,authorizeEmail,'agent/exec-otp',{intentId,...data},cookie);
+  const request=(details={})=>post({action:'request',operation:'transfer',amount:'0.000001',asset:'USDC',...details});
+  const submit=(code,cookie)=>post({action:'verify',code},cookie);
+  const messages=[];
+  const transport=vi.fn(async(url,opts)=>{
+    const data=JSON.parse(opts.body);
+    messages.push({url,opts,data,code:data.text.match(/\bis (\d{6})\./)[1]});
+    return Response.json({id:'fixture-receipt'});
+  });
+  vi.stubGlobal('fetch',transport);
+  return {e,key,profile,post,request,submit,messages,transport};
+}
+
+it.each([400,401,403,429,500,200,'timeout','invalid','conflict'])('no financial OTP or success after unaccepted Resend response %s',async state=>{
+  const f=financialMail('declined-'+state);
+  f.transport.mockImplementation(async()=>{
+    if(state==='timeout') throw new DOMException('private-value','TimeoutError');
+    if(state==='invalid') return new Response('private-value');
+    if(state==='conflict') return Response.json({error:'private-value',id:'untrusted'});
+    return Response.json({message:'private-value'},{status:state});
+  });
+  const res=await f.request();
+  expect(res.status).toBe(503);
+  const body=await res.json();
+  expect(body).toEqual({error:'Authorization email unavailable',correlationId:expect.any(String)});
+  expect(await f.e.AUTH_KV.get(f.key)).toBeNull();
+  expect(f.transport).toHaveBeenCalledTimes(1);
+});
+it.each([['MAIL_FROM',''],['RESEND_API_KEY',''],['MAIL_FROM','Sender <mail@example.invalid>\r\nBcc: hidden@example.invalid'],
+  ['MAIL_FROM','broken'],['MAIL_FROM','a@example.invalid,b@example.invalid']])('rejects invalid configuration for both OTP flows %#',async(k,v)=>{
+  const f=financialMail('bad-sender');
+  f.e[k]=v;
+  expect((await f.request()).status).toBe(503);
+  expect((await call(f.e,register,'auth/register',{email:'rejected@example.invalid'})).status).toBe(503);
+  expect((await (await call(f.e,status,'preview/status')).json()).mailConfigured).toBe(false);
+  expect(f.transport).not.toHaveBeenCalled();
+  expect(await f.e.AUTH_KV.get(f.key)).toBeNull();
+});
+it.each([{operation:'<img>'},{amount:'1\r\nSubject: hidden'},{destination:'bad:field'}])('rejects unsafe authorization fields %#',async payload=>{
+  const f=financialMail('untrusted');
+  expect((await f.request(payload)).status).toBe(400);
+  expect(f.transport).not.toHaveBeenCalled();
+});
+it('requires an actual receipt and consumes one accepted financial OTP across concurrent submissions and stale KV',async()=>{
+  const f=financialMail('one-time');
+  const res=await f.request(), raw=await f.e.AUTH_KV.get(f.key);
+  expect(res.status).toBe(200);
+  const {url,opts,data,code}=f.messages[0];
+  expect(url).toBe('https://api.resend.com/emails');
+  expect(opts).toMatchObject({method:'POST',redirect:'manual',signal:expect.anything()});
+  expect(data).toMatchObject({from:f.e.MAIL_FROM,to:[f.profile.email]});
+  expect(data.text).toContain('0.000001 USDC');
+  expect(data.html).toContain(code);
+  const accepted=await res.json();
+  expect(accepted).toMatchObject({ok:true,sent:true,expiresIn:300});
+  expect(accepted).not.toHaveProperty('code');
+  expect(JSON.parse(raw)).not.toHaveProperty('code');
+  expect(JSON.parse(raw).hash).toMatch(/^[a-f0-9]{64}$/);
+  const results=await Promise.all([f.submit(code),f.submit(code),f.submit(code)]);
+  const claims=await Promise.all(results.map(r=>r.json()));
+  expect(claims.filter(v=>v.execToken)).toHaveLength(1);
+  expect(claims.find(v=>v.ok)).toMatchObject({amount:'0.000001',circleWalletId:f.profile.circleWalletId});
+  await f.e.AUTH_KV.put(f.key,raw);
+  expect((await f.submit(code)).status).toBe(401);
+});
+it('prevents an OTP from authorizing another session or a changed personal wallet',async()=>{
+  const f=financialMail('switched');
+  await f.request();
+  const code=f.messages[0].code;
+  const other='d'.repeat(64);
+  await f.e.AUTH_KV.put('session:'+other,await f.e.AUTH_KV.get('session:'+'a'.repeat(64)));
+  expect((await f.submit(code,'elligente_sid='+other)).status).toBe(401);
+  await f.e.AUTH_KV.put('user:'+f.profile.email,JSON.stringify({...f.profile,circleWalletId:'other'}));
+  expect((await f.submit(code)).status).toBe(401);
+});
+it('invalidates a previous code on resend and preserves the three-per-five-minute limit across windows',async()=>{
+  const f=financialMail('resend');
+  expect((await f.request()).ok).toBe(true);
+  const kv=f.e.AUTH_KV, old=await kv.get(f.key);
+  expect((await f.request()).ok).toBe(true);
+  await kv.put(f.key,old);
+  expect((await f.submit(f.messages[0].code)).ok).toBe(false);
+  expect((await f.request()).ok).toBe(true);
+  expect((await f.request()).status).toBe(429);
+  const key='execotp:rl:a:resend';
+  await kv.put(key,JSON.stringify({firstAt:Date.now()-300001,count:3}));
+  expect((await f.request()).ok).toBe(true);
+  expect(JSON.parse(await kv.get(key)).count).toBe(1);
+});
+it('enforces absolute OTP expiry after incorrect input even if KV still returns the code',async()=>{
+  const f=financialMail('expiry');
+  await f.request();
+  const code=f.messages[0].code;
+  const kv=f.e.AUTH_KV;
+  const row=JSON.parse(await kv.get(f.key));
+  await kv.put(f.key,JSON.stringify({...row,createdAt:Date.now()-275000}));
+  expect((await f.submit(code[0]==='1'?'2'+code.slice(1):'1'+code.slice(1))).status).toBe(401);
+  const saved=JSON.parse(await kv.get(f.key));
+  expect(saved.attempts).toBe(1);
+  await kv.put(f.key,JSON.stringify({...saved,createdAt:Date.now()-300000}));
+  expect((await f.submit(code)).status).toBe(401);
+});
+it('fails closed on coordination loss without sending an authorization',async()=>{
+  const f=financialMail('coordination');
+  delete f.e.AUTH_CHALLENGE;
+  expect((await f.request()).status).toBe(503);
+  expect(f.transport).not.toHaveBeenCalled();
+});
+
+it.each(['link','reset','replace'])('keeps newer profile data during password login (%s)',async variant=>{
+  const e=fixture(),email='login-'+variant+'@example.invalid',password='in-memory-fixture';
+  const code=await deliver(e,email);
+  expect((await call(e,verify,'auth/verify',{email,code,password})).status).toBe(200);
+  const key='user:'+email, before=JSON.parse(await e.AUTH_KV.get(key));
+  const patch={link:{circleWalletId:'new-verified',circleWalletAddress:recipient,circleNeedsProvision:false},
+    reset:{passwordHash:'v2:changed'},replace:{id:'replacement'}}[variant];
+  const get=e.AUTH_KV.get;
+  let updates=0;
+  e.AUTH_KV.get=async k=>{
+    const raw=await get(k);
+    if(k===key && !updates++) await e.AUTH_KV.put(key,JSON.stringify({...before,...patch}));
+    return raw;
+  };
+  const res=await call(e,login,'auth/login',{email,password});
+  expect(JSON.parse(await get(key))).toMatchObject(patch);
+  if (variant==='link') {
+    expect(res.status).toBe(200);
+    expect((await res.json()).profile.circleWallet).toEqual({id:patch.circleWalletId,address:recipient});
+  } else {
+    expect(res.status).toBe(401);
+    expect(res.headers.has('set-cookie')).toBe(false);
+  }
 });

@@ -1,3 +1,4 @@
+import { executeReadTool } from '../functions/api/autonoma2/readTools.js';
 import { afterAll, beforeAll, beforeEach, afterEach, it, expect, vi } from 'vitest';
 import { runInNewContext } from 'node:vm';
 import { readFileSync } from 'node:fs';
@@ -267,4 +268,84 @@ it('stops before submission when logout happens while resolving the wallet set',
     expect(provider.posts).toHaveLength(0);
     expect(user()).toEqual(profile);
   } finally { vi.stubGlobal('fetch',transport); }
+});
+
+const tool=(name,batch=new Map(),owner={userId,email})=>executeReadTool(name,{walletId:'untrusted'},owner,env,
+  request('autonoma2/chat',cookie,'POST'),batch);
+
+it('a failure marker without an attempt is ambiguous and cannot cause another creation',async()=>{
+  save('circle_failure:'+userId,{userId,environment:'preview',status:'ambiguous'});
+  expect((await post()).status).toBe(409);
+  expect((await status()).error).toBe('wallet_reconciliation_required');
+  expect((await tool('wallet_info')).ok).toBe(false);
+  expect(provider.posts.length+provider.sets.length).toBe(0);
+  expect(user()).toEqual(profile);
+  provider.wallets=[wallet];
+  expect((await tool('wallet_info')).data).toEqual({walletId:wallet.id,address:wallet.address,needsProvision:false});
+  expect(user()).toEqual(profile);
+  expect((await post(env,'?mode=restore')).ok).toBe(true);
+  expect(user()).toMatchObject(linked);
+  expect(provider.effects.size).toBe(0);
+});
+it.each([{userId:'another'},{environment:'production'},{walletId:'different'},{address:'0x'+'3'.repeat(40)}])(
+  'conflicting provisioning evidence cannot override the stored wallet %#',async delta=>{
+    attach();
+    save('provision_state:'+userId,{userId,environment:'preview',status:'done',walletId:wallet.id,address:wallet.address,...delta});
+    expect((await status()).error).toBe('wallet_reconciliation_required');
+    expect((await tool('balance')).ok).toBe(false);
+    expect((await post()).status).toBe(409);
+    expect(user()).toMatchObject(linked);
+    expect(provider.posts).toHaveLength(0);
+  });
+it.each([{refId:'another'},{blockchain:'ARC-TESTNET'},{address:'0x'+'1'.repeat(40)}])(
+  'both modules and explicit recovery reject conflicting Circle identity %#',async patch=>{
+    attach();
+    provider.patch=patch;
+    const expected=(await status()).error;
+    expect(expected).toMatch(/wallet_(identity_conflict|network_mismatch)/);
+    for (const name of ['history','balance','wallet_info']) expect(await tool(name)).toEqual({ok:false,error:expected});
+    expect((await post(env,'?mode=restore')).status).toBe(409);
+    expect(await (await post()).json()).toMatchObject({alreadyProvisioned:true,ownershipVerified:false});
+    expect(user()).toMatchObject(linked);
+    expect(provider.posts.length+provider.sets.length).toBe(0);
+  });
+it('Autonoma uses one validated status per batch and identical exact balances and history to AI Wallet',async()=>{
+  attach();
+  provider.balances=[{amount:'0.000001',token:{symbol:'USDC',decimals:6,blockchain:'ARC'}}];
+  provider.history=[{walletId:wallet.id,blockchain:'ARC',state:'PENDING'}];
+  const card=await status();
+  const start=fetch.mock.calls.length;
+  const batch=new Map();
+  const [first,balance,again]=await Promise.all(['wallet_info','balance','balance'].map(name=>tool(name,batch)));
+  expect(first.data).toEqual({address:card.address,walletId:card.walletId,needsProvision:false});
+  expect(balance.data.balances).toEqual(card.balances);
+  expect(again).toEqual(balance);
+  expect(fetch.mock.calls.slice(start).filter(([url])=>url.endsWith('/balances'))).toHaveLength(1);
+  expect((await tool('history')).data.transactions).toEqual(provider.history);
+  provider.history[0].walletId='other';
+  expect(await tool('history')).toEqual({ok:false,error:'wallet_history_unverified'});
+});
+it('does not send delayed wallet data to the model after logout or after a change of caller',async()=>{
+  attach();
+  expect((await tool('balance',new Map(),{userId:'different',email})).ok).toBe(false);
+  provider.beforeRead=async()=>kv.delete('session:'+sid);
+  expect(await tool('balance')).toEqual({ok:false,error:'invalid_session'});
+  expect((await tool('wallet_info')).ok).toBe(false);
+});
+it.each(['timeout','denied','malformed'])('never reports a successful empty balance for a Circle %s',async kind=>{
+  attach();
+  const original=globalThis.fetch;
+  const replacement=vi.fn((url,opts)=>{
+    if(!url.endsWith('/balances'))return original(url,opts);
+    if(kind==='timeout') throw new DOMException('unavailable','TimeoutError');
+    if(kind==='denied')return Response.json({message:'filtered'},{status:401});
+    return Response.json({data:{tokenBalances:[{amount:'-2',token:{symbol:'USDC'}}]}});
+  });
+  globalThis.fetch=replacement;
+  try {
+    const result=await tool('balance');
+    expect(result).toEqual({ok:false,error:{timeout:'circle_unavailable',denied:'circle_credentials_rejected',
+      malformed:'wallet_balances_unverified'}[kind]});
+    expect(await status()).toMatchObject({ready:false,balances:null,balanceError:result.error});
+  } finally {globalThis.fetch=original;}
 });

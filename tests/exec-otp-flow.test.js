@@ -191,7 +191,9 @@ describe('exec-otp OTP verify flow', () => {
     expect(res.headers.get('content-type')).toContain('application/json');
     const data = await res.json();
     expect(data.correlationId).toBeTruthy();
-    expect(data.error).toContain('boom');
+    expect(data.error).toBe('Authorization unavailable');
+    expect(JSON.stringify(data)).not.toContain('boom');
+    expect(data).not.toHaveProperty('execToken');
   });
 
   it('invalid action → 400', async () => {

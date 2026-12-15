@@ -32,6 +32,12 @@ function makeKV(records = {}) {
   };
 }
 
+const address = '0x' + 'a'.repeat(40);
+const wallet = refId => ({id:'wallet-a',address,refId,blockchain:'ARC',state:'LIVE'});
+const token = 'session-'.repeat(8);
+const readRequest = new Request('https://app.invalid/api/autonoma2/chat',{headers:{Authorization:'Bearer '+token}});
+const readSession = {['session:'+token]:JSON.stringify({createdAt:Date.now(),userId:'uA',email:'a@b.com'})};
+
 afterEach(() => { vi.unstubAllGlobals(); });
 
 // ── 1. App Capability Manifest ────────────────────────────────────────────────
@@ -137,28 +143,32 @@ describe('read-tool executor', () => {
 
   it('balance resolves ONLY the authenticated user wallet (ownership isolation)', async () => {
     const kv = makeKV({
-      'user:a@b.com': JSON.stringify({ id:'uA', circleWalletId: 'wallet-a', circleWalletAddress: '0xAAA' }),
+      ...readSession,
+      'user:a@b.com': JSON.stringify({ id:'uA', circleWalletId: 'wallet-a', circleWalletAddress: address }),
       'user:c@d.com': JSON.stringify({ circleWalletId: 'wallet-c', circleWalletAddress: '0xCCC' }),
     });
     const env = { AUTH_KV: kv, CIRCLE_API_KEY: 'ck' };
     let fetchedUrl = null;
     vi.stubGlobal('fetch', vi.fn(async (url) => {
       fetchedUrl = url;
+      if (url.endsWith('/wallets/wallet-a')) return Response.json({data:{wallet:wallet('uA')}});
       return new Response(JSON.stringify({ data: { tokenBalances: [{ token: { symbol: 'USDC' }, amount: '500' }] } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }));
 
-    const r = await executeReadTool('balance', {}, { userId: 'uA', email: 'a@b.com' }, env);
+    const r = await executeReadTool('balance', {}, { userId: 'uA', email: 'a@b.com' }, env, readRequest);
     expect(r.ok).toBe(true);
     expect(fetchedUrl).toContain('wallet-a');
     expect(fetchedUrl).not.toContain('wallet-c');
     expect(r.data.balances).toHaveLength(1);
+    expect(r.data.balances[0].amount).toBe('500');
+    expect(fetch.mock.calls.map(([url])=>new URL(url).pathname)).toEqual(['/v1/w3s/wallets/wallet-a','/v1/w3s/wallets/wallet-a/balances']);
   });
 
   it('balance with no wallet returns needsProvision (no fabricated balance)', async () => {
-    const kv = makeKV({ 'user:a@b.com': JSON.stringify({ id:'uA',}) });
+    const kv = makeKV({ ...readSession, 'user:a@b.com': JSON.stringify({ id:'uA',}) });
     const env = { AUTH_KV: kv, CIRCLE_API_KEY: 'ck' };
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('should not fetch'); }));
-    const r = await executeReadTool('balance', {}, { userId: 'uA', email: 'a@b.com' }, env);
+    const r = await executeReadTool('balance', {}, { userId: 'uA', email: 'a@b.com' }, env, readRequest);
     expect(r.ok).toBe(true);
     expect(r.data.needsProvision).toBe(true);
     expect(r.data.balances).toEqual([]);
@@ -171,8 +181,11 @@ describe('read-tool executor', () => {
   });
 
   it('wallet_info returns only the user identity (no secrets)', async () => {
-    const kv = makeKV({ 'user:a@b.com': JSON.stringify({ id:'uA', circleWalletId: 'wallet-a', circleWalletAddress: '0xAAA' }) });
-    const r = await executeReadTool('wallet_info', {}, { userId: 'uA', email: 'a@b.com' }, { AUTH_KV: kv });
+    const kv = makeKV({ ...readSession, 'user:a@b.com': JSON.stringify({ id:'uA', circleWalletId: 'wallet-a', circleWalletAddress: address }) });
+    vi.stubGlobal('fetch',vi.fn(async url=>Response.json({data:url.endsWith('/balances')
+      ? {tokenBalances:[]} : {wallet:wallet('uA')}})));
+    const r = await executeReadTool('wallet_info', {}, { userId: 'uA', email: 'a@b.com' },
+      {AUTH_KV:kv,CIRCLE_API_KEY:'isolated-fixture'},readRequest);
     expect(r.ok).toBe(true);
     expect(r.data.walletId).toBe('wallet-a');
     expect(r.data.needsProvision).toBe(false);
@@ -185,10 +198,10 @@ describe('bounded read-tool orchestration loop', () => {
   const TOKEN = 'valid-token-0123456789abcdef0123456789abcdef';
   function validSessionEnv() {
     return {
-      DEEPSEEK_API_KEY: 'dk',
+      DEEPSEEK_API_KEY: 'dk', CIRCLE_API_KEY:'isolated-fixture',
       AUTH_KV: makeKV({
         ['session:' + TOKEN]: JSON.stringify({ createdAt:Date.now(),userId: 'u1', email: 'a@b.com' }),
-        'user:a@b.com': JSON.stringify({ id:'u1', circleWalletId: 'wallet-a', circleWalletAddress: '0xAAA' }),
+        'user:a@b.com': JSON.stringify({ id:'u1', circleWalletId: 'wallet-a', circleWalletAddress: address }),
       }),
       ALLOWED_ORIGINS: 'https://elligentttest.pages.dev',
     };
@@ -201,15 +214,17 @@ describe('bounded read-tool orchestration loop', () => {
   }
 
   it('executes a server-read tool and returns a grounded final answer', async () => {
-    let chatCalls = 0;
-    vi.stubGlobal('fetch', vi.fn(async (url) => {
+    let chatCalls = 0, toolResult;
+    vi.stubGlobal('fetch', vi.fn(async (url,init) => {
       if (String(url).includes('/chat/completions')) {
         chatCalls++;
         if (chatCalls === 1) {
           return new Response(JSON.stringify({ choices: [{ message: { content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'balance', arguments: '{}' } }] }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 5, completion_tokens: 1 } }), { status: 200 });
         }
+        toolResult = JSON.parse(JSON.parse(init.body).messages.at(-1).content);
         return new Response(JSON.stringify({ choices: [{ message: { content: 'Your Circle Agent Wallet holds 500 USDC.', finish_reason: 'stop' } }], usage: { prompt_tokens: 10, completion_tokens: 5 } }), { status: 200 });
       }
+      if (String(url).endsWith('/wallets/wallet-a')) return Response.json({data:{wallet:wallet('u1')}});
       if (String(url).includes('/wallets/')) {
         return new Response(JSON.stringify({ data: { tokenBalances: [{ token: { symbol: 'USDC' }, amount: '500' }] } }), { status: 200 });
       }
@@ -221,6 +236,7 @@ describe('bounded read-tool orchestration loop', () => {
     const text = await resp.text();
     expect(resp.status).toBe(200);
     expect(text).toContain('[DONE]');
+    expect(toolResult).toEqual({needsProvision:false,balances:[{token:{symbol:'USDC'},amount:'500'}]});
     expect(text).toContain('Circle Agent Wallet');
     expect(chatCalls).toBe(2); // tool call → result → final answer
   });
