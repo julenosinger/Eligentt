@@ -59462,6 +59462,8 @@ function _ubDirectExec(intent, params, mode) {
     // ── Auto-expanding textarea (grows upward; bottom stays fixed) ──
     function grow(){
       ta.style.height = 'auto';
+      // A hidden tab has no layout. Keep the intrinsic row height until it is visible.
+      if (!ta.scrollHeight) return;
       var h = Math.min(ta.scrollHeight, MAX);
       ta.style.height = h + 'px';
       ta.style.overflowY = (ta.scrollHeight > MAX) ? 'auto' : 'hidden';

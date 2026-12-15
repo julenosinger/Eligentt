@@ -30,7 +30,9 @@ try {
   });
   await page.addInitScript(()=>localStorage.setItem('elligente_owner_mode','1'));
   await page.goto('http://localhost/');
-  await page.evaluate(()=>{
+  const firstLineFits=await page.evaluate(()=>{
+    // Slow startup can run the first autosize while a different page is active.
+    window.autGrowComposer();
     window.fixture={id:'A',submitted:0};
     walletAddress='0x'+'5'.repeat(40);
     AuthManager.isAuthenticated=()=>true;
@@ -45,7 +47,11 @@ try {
     showPage('autonoma');
     autonomaInit();
     autonomaNewChat();
+    const input=document.getElementById('aut-input');
+    const css=getComputedStyle(input);
+    return input.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom) >= Math.floor(parseFloat(css.lineHeight)) - 2;
   });
+  assert.ok(firstLineFits,'The first English prompt should fit before typing');
   assert.equal(await page.locator('#aut-welcome .aut-cap-chip').count(),7);
   // A Portuguese browser must not silently change Elligentt's English UI.
   const welcome=await page.locator('#aut-welcome').innerText();
