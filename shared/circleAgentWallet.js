@@ -5,6 +5,33 @@
 (function () {
   'use strict';
 
+  const pt = {
+    'Checking':'Verificando','Sign in':'Entrar','Session expired':'Sessão expirada',
+    'Sign in again':'Entre novamente','Account not found':'Conta não encontrada',
+    'Sign in / Create Account':'Entrar / Criar conta',
+    'Sign in to activate your AI Wallet. Your connected EVM wallet stays connected.':'Entre para ativar sua carteira de IA. Sua carteira EVM continuará conectada.',
+    'Circle not configured':'Circle sem configuração','Circle access unavailable':'Acesso à Circle indisponível',
+    'Wallet verification required':'Confirme o vínculo da carteira','Provisioning':'Preparando carteira',
+    'Wallet mismatch':'Carteira divergente','Network mismatch':'Rede divergente',
+    'Verification required':'Verificação necessária','Session service unavailable':'Serviço de acesso indisponível',
+    'Circle unavailable':'Circle indisponível','Network unavailable':'Rede indisponível',
+    'Not provisioned':'Sem carteira','Provisioning unavailable':'Criação indisponível',
+    'Paused':'Em pausa','Frozen':'Congelada','Not active':'Inativa','Balances unavailable':'Saldos indisponíveis',
+    'Signer unavailable':'Assinatura indisponível','Ready':'Pronta','Not ready':'Indisponível',
+    'No personal Circle wallet is linked to this account.':'Nenhuma carteira Circle individual vinculada a esta conta.',
+    'Unable to verify your personal wallet. Refresh to check again.':'Não foi possível verificar a carteira. Atualize para tentar novamente.',
+    'Setup failed. Refresh and try again.':'Falha ao preparar a carteira. Atualize e tente novamente.',
+    'Wallet setup in progress.':'Preparando sua carteira.','Create My Wallet':'Criar minha carteira',
+    'Copy address':'Copiar endereço','No balances':'Sem saldos','Deposit':'Depositar','Withdraw':'Sacar',
+    'Transfer':'Transferir','History':'Histórico','Refresh':'Atualizar','Restore link':'Restaurar vínculo',
+    'Loading history…':'Carregando histórico…','History unavailable. Please refresh.':'Histórico indisponível. Atualize.',
+    'Recent transactions':'Transações recentes','No transactions':'Sem transações',
+    'Checking Circle wallet…':'Verificando carteira Circle…','Checking…':'Verificando…',
+    'Wallet link could not be confirmed. Refresh to check its status.':'Vínculo não confirmado. Atualize para verificar.',
+    'Personal Circle wallet verified':'Carteira Circle individual verificada','Address copied':'Endereço copiado',
+    'Copy unavailable. Select the wallet address.':'Cópia indisponível. Selecione o endereço da carteira.'
+  };
+  const tr = text => /^pt\b/i.test(window.navigator?.language || '') ? pt[text] || text : text;
   const cacheMs = 15000;
   let owner, session, generation = 0, cache = {}, expiry, pendingCreate;
   const auth = () => window.AuthManager;
@@ -27,10 +54,12 @@
   }
   function reset() {
     generation++;
+    pendingCreate = null;
+    if (cache.retry) clearTimeout(cache.retry);
     cache = {};
     if (expiry) clearTimeout(expiry);
     if (generation > 1) {
-      mounts().forEach(el=>{ el.textContent = 'Checking Circle wallet…'; });
+      mounts().forEach(el=>{ el.textContent = tr('Checking Circle wallet…'); });
       indicators();
       // Let the caller finish a login/logout or network switch first.
       const stamp = generation;
@@ -54,7 +83,7 @@
       const data = await res.json();
       if (stamp !== identity()) return {ok:false,error:'session_changed'};
       if (!res.ok || data?.ok!==true)
-        return {ok:false,error:res.status===401 ? 'invalid_session' : data?.error || 'network_unavailable'};
+        return {ok:false,sessionState:data?.sessionState,error:res.status===401 ? 'invalid_session' : data?.error || 'network_unavailable'};
       return data;
     } catch (_) {
       return {ok:false,error:'network_unavailable'};
@@ -96,6 +125,15 @@
       s = {ok:false,error:'wallet_identity_conflict'};
     }
     const previous = current.status?.walletAddress;
+    const waiting = s.error==='wallet_provisioning' || (s.ok && s.needsProvision && a?.provisioningRequested?.());
+    if (current.retry) clearTimeout(current.retry);
+    if (waiting && (current.retries || 0)<4) {
+      current.retries = (current.retries || 0)+1;
+      current.retry = setTimeout(()=>{
+        if (current===cache && mounts().length) getStatus(true);
+      }, 2000 * current.retries);
+      s = {ok:false,error:'wallet_provisioning'};
+    } else if (!waiting) current.retries = 0;
     current.status = s;
     current.at = Date.now();
     if (expiry) clearTimeout(expiry);
@@ -132,8 +170,10 @@
     const s = await getStatus();
     if (!personal(s)) return s.ok ? {ok:false,error:'wallet_unavailable'} : s;
     const current = cache;
-    const data = await call(path);
-    if (current !== cache || !personal(s)) return {ok:false,error:'session_changed'};
+    if (path==='balance' && Array.isArray(s.balances)) return s;
+    if (!current[path]) current[path] = call(path).finally(()=>{ delete current[path]; });
+    const data = await current[path];
+    if (current !== cache || s!==cache.status || !personal(s)) return {ok:false,error:'session_changed'};
     if (!data.ok) {
       if (data.error==='invalid_session') await getStatus(true);
       return data;
@@ -145,11 +185,21 @@
     }
     return data;
   }
-  const getBalance = () => walletRead('balance');
+  // Capital Hub consumes a list of quantities to aggregate. When Circle
+  // supplies both Arc USDC views, retain the gas detail outside that sum.
+  function aggregateRows(rows) {
+    const token = rows.find(b=>b.token?.symbol?.toUpperCase()==='USDC' && !b.token.isNative);
+    return token ? rows.filter(b=>!(b.token?.isNative && b.token.symbol?.toUpperCase()==='USDC')) : rows;
+  }
+  async function getBalance() {
+    const data = await walletRead('balance');
+    if (!data.ok || !Array.isArray(data.balances)) return data;
+    return {...data,balances:aggregateRows(data.balances),nativeGas:data.balances.find(b=>b.token.isNative) || null};
+  }
   const getTransactions = () => walletRead('transactions');
   function formatBalance(data) {
     const amounts = Object.create(null);
-    for (const row of data?.tokenBalances || data?.balances || []) {
+    for (const row of aggregateRows(data?.tokenBalances || data?.balances || [])) {
       if (row?.token?.symbol && /^\d+(\.\d+)?$/.test(row.amount)) amounts[row.token.symbol] = row.amount;
     }
     return amounts;
@@ -161,7 +211,8 @@
     let label = 'Checking', ready = false, needsProvision = false, signIn = false;
     if (s) {
       if (s.error==='invalid_session' || (s.ok && (!profileId() || s.expiresAt<=Date.now()))) {
-        label = 'Sign in'; signIn = true;
+        label = ({expired:'Session expired',account_missing:'Account not found',invalid:'Sign in again'})[s.sessionState] || 'Sign in';
+        signIn = true;
       } else if (s.error) {
         label = ({
           circle_not_configured:'Circle not configured',circle_credentials_rejected:'Circle access unavailable',
@@ -181,7 +232,7 @@
       else if (s.ready===true) { label = 'Ready'; ready = true; }
       else label = 'Not ready';
     }
-    return {label,ready,needsProvision,signIn};
+    return {label:tr(label),ready,needsProvision,signIn};
   }
   function indicators() {
     const r = readiness();
@@ -193,7 +244,7 @@
     });
   }
   function button(key,label) {
-    return '<button type="button" class="btn" data-circle="'+key+'" onclick="CircleAgent.action(this)">'+label+'</button>';
+    return '<button type="button" class="btn" data-circle="'+key+'" onclick="CircleAgent.action(this)">'+tr(label)+'</button>';
   }
   function card() {
     const s = cache.status, r = readiness();
@@ -201,19 +252,20 @@
     const actions = [];
     let details = '';
     if (r.signIn) {
-      details = 'Sign in to activate your AI Wallet. Your connected EVM wallet stays connected.';
+      details = tr('Sign in to activate your AI Wallet. Your connected EVM wallet stays connected.');
       actions.push(button('signin','Sign in / Create Account'));
     } else if (r.needsProvision) {
-      details = 'No personal Circle wallet is linked to this account.';
+      details = tr('No personal Circle wallet is linked to this account.');
       if (s.provisioningConfigured) actions.push(button('create','Create My Wallet'));
     } else if (addr) {
-      const balances = s.balances?.map(b=>'<span class="caw-bal"><b>'+esc(b.amount)+'</b> '+esc(b.token.symbol)+'</span>').join('');
+      const balances = s.balances?.map(b=>'<span class="caw-bal"><b>'+esc(b.amount)+'</b> '+esc(b.token.symbol)+(b.token.isNative ? ' · Gas' : '')+'</span>').join('');
       details = '<div class="caw-card-addr"><span>'+esc(addr)+'</span>'+button('copy','Copy address')+
         '<a href="https://explorer.arc.io/address/'+addr+'" target="_blank" rel="noopener noreferrer">Explorer ↗</a></div>'+
-        '<div class="caw-card-bals">'+(balances || (s.balances ? 'No balances' : 'Balances unavailable'))+'</div>';
+        '<div class="caw-card-bals">'+(balances || tr(s.balances ? 'No balances' : 'Balances unavailable'))+'</div>';
       actions.push(button('deposit','Deposit'),button('withdraw','Withdraw'),button('transfer','Transfer'),button('history','History'));
       if (s.associationRecovered) actions.push(button('restore','Restore link'));
-    } else if (s) details = 'Unable to verify your personal wallet. Refresh to check again.';
+    } else if (s?.error==='wallet_provisioning') details = tr('Wallet setup in progress.');
+    else if (s) details = tr('Unable to verify your personal wallet. Refresh to check again.');
     actions.push(button('refresh','Refresh'));
     return '<div class="caw-card '+(r.ready?'caw-live':'caw-paused')+'"><div class="caw-card-icon"><i class="ti ti-wallet"></i></div>'+
       '<div class="caw-card-body"><div class="caw-card-title">Circle AI Smart Wallet <span class="caw-badge '+(r.ready?'live':'pending')+'">'+esc(r.label)+'</span></div>'+
@@ -235,7 +287,7 @@
     const el = typeof selector==='string' ? document.querySelector(selector) : selector;
     if (!el) return;
     el.classList.add('caw-mount');
-    el.innerHTML = '<div class="caw-card-sub">Checking Circle wallet…</div>';
+    el.innerHTML = '<div class="caw-card-sub">'+tr('Checking Circle wallet…')+'</div>';
     const stamp = identity();
     const html = await statusHTML();
     if (stamp===identity()) el.innerHTML = html;
@@ -256,16 +308,16 @@
     const target = btn.closest('.caw-card').querySelector('.caw-history');
     if (target.hasChildNodes()) { target.textContent = ''; return; }
     btn.disabled = true;
-    target.textContent = 'Loading history…';
+    target.textContent = tr('Loading history…');
     const s = cache.status;
     const data = await getTransactions();
     btn.disabled = false;
     if (cache.status !== s || !target.isConnected) return;
     if (!data.ok || !Array.isArray(data.transactions)) {
-      target.textContent = 'History unavailable. Please refresh.';
+      target.textContent = tr('History unavailable. Please refresh.');
       return;
     }
-    target.textContent = data.transactions.length ? 'Recent transactions' : 'No transactions';
+    target.textContent = tr(data.transactions.length ? 'Recent transactions' : 'No transactions');
     for (const t of data.transactions) {
       const row = document.createElement('div');
       row.textContent = [t.createDate,t.transactionType,t.state,Array.isArray(t.amounts) && t.amounts.join(', '),t.token?.symbol].filter(Boolean).join(' · ');
@@ -289,7 +341,8 @@
     if (pendingCreate) return pendingCreate;
     const eligible = restore ? personal(s) && s.associationRecovered : readiness().needsProvision && s.provisioningConfigured;
     if (!eligible) return Promise.resolve({ok:false,error:'wallet_verification_required'});
-    pendingCreate = call(restore ? 'provision?mode=restore' : 'provision','POST').finally(()=>{ pendingCreate = null; });
+    const stamp = generation;
+    pendingCreate = call(restore ? 'provision?mode=restore' : 'provision','POST').finally(()=>{ if (stamp===generation) pendingCreate = null; });
     return pendingCreate;
   }
   async function _handleCreate(btn,restore=false) {
@@ -301,9 +354,10 @@
       if (res.ok && !res.alreadyProvisioned) window.AgentAuthorization?.revokeAll?.('circle_wallet_provisioned');
       await refreshCard();
       if (stamp!==identity()) return;
-      if (!res.ok || res.address?.toLowerCase()!==_readCachedAddress()?.toLowerCase() || !res.address)
-        window.toast?.('Wallet link could not be confirmed. Refresh to check its status.','error');
-      else window.toast?.('Personal Circle wallet verified','success');
+      if (res.error==='wallet_provisioning_failed') window.toast?.(tr('Setup failed. Refresh and try again.'),'error');
+      else if (!res.ok || res.address?.toLowerCase()!==_readCachedAddress()?.toLowerCase() || !res.address)
+        window.toast?.(tr('Wallet link could not be confirmed. Refresh to check its status.'),'error');
+      else window.toast?.(tr('Personal Circle wallet verified'),'success');
     } finally { if (btn) btn.disabled = false; }
   }
 
@@ -312,7 +366,7 @@
     const close = () => btn.closest('dialog')?.close();
     if (key==='signin') { close(); window.authOpen(true); return; }
     if (key==='refresh') {
-      btn.disabled = true; btn.textContent = 'Checking…';
+      btn.disabled = true; btn.textContent = tr('Checking…');
       await refreshCard();
       return;
     }
@@ -321,8 +375,8 @@
     if (!address) return refreshCard();
     if (key==='history') return history(btn);
     if (key==='copy') {
-      try { await navigator.clipboard.writeText(address); window.toast?.('Address copied','success'); }
-      catch (_) { window.toast?.('Copy unavailable. Select the wallet address.','error'); }
+      try { await navigator.clipboard.writeText(address); window.toast?.(tr('Address copied'),'success'); }
+      catch (_) { window.toast?.(tr('Copy unavailable. Select the wallet address.'),'error'); }
     }
     if (['deposit','withdraw','transfer'].includes(key)) {
       close();

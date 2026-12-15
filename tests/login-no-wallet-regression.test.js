@@ -52,11 +52,17 @@ describe('verify.js: new user created without internal wallet', () => {
     expect(elseBlock[0]).not.toContain('step:wallet_create_start');
   });
 
-  it('Circle provision block still present and unchanged', () => {
+  it('Circle auto-provision follows durable signup through the same guarded path as manual creation', () => {
     const src = loadSource('functions/api/auth/verify.js');
-    // Auto-provision block must still be there for Circle wallet
-    expect(src).toContain('step:circle_create_start');
-    expect(src).toContain('createUserWallet');
+    const provision = loadSource('functions/api/agent/provision.js');
+    // Registration, password login and recovery now share one provider boundary.
+    expect(src).toContain('if (!existingRaw) user.circleNeedsProvision = true');
+    expect(src).toContain('await resumeProvisioning(context,user,sessionToken)');
+    expect(src.indexOf('await resumeProvisioning(')).toBeGreaterThan(src.indexOf('step:session_ok'));
+    expect(src).not.toContain('await createUserWallet(');
+    expect(provision).toContain('step:circle_create_start');
+    expect(provision.match(/await createUserWallet\(/g)).toHaveLength(1);
+    expect(provision).toContain('await verifyWallet(env,');
     expect(src).toContain('circleWalletId');
     expect(src).toContain('circleWalletAddress');
   });

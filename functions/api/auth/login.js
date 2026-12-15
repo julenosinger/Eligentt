@@ -1,3 +1,4 @@
+import { resumeProvisioning } from '../agent/provision.js';
 import { hashPassword } from '../../lib/password-kdf.mjs';
 import { getAuthCors } from './_cors.mjs';
 
@@ -42,7 +43,7 @@ async function verifyAndRehash(password, storedHash, salt, KV, normalizedEmail, 
   if (ok && rehash) {
     const newHash = await hashPassword(password, salt, PBKDF2_V2, env);
     user.passwordHash = versionedHash(newHash, 2);
-    try { await KV.put(`user:${normalizedEmail}`, JSON.stringify(user)); } catch (_) {}
+    // The caller saves the upgraded hash and lastLogin together.
   }
   return ok;
 }
@@ -150,6 +151,7 @@ export async function onRequestPost(context) {
     createdAt: Date.now(),
   }), { expirationTtl: 86400 });
 
+  const provisioning = await resumeProvisioning(context,user,sessionToken);
   console.log('[AUTH] password login successful');
 
   const ownerId = env.OWNER_USER_ID || '';
@@ -159,6 +161,7 @@ export async function onRequestPost(context) {
   return new Response(JSON.stringify({
     ok: true,
     sessionToken,
+    provisioning,
     profile: {
       id: user.id,
       email: user.email,

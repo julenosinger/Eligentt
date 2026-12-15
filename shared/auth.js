@@ -12,6 +12,7 @@ const AuthManager = (() => {
   let generation = 0;
   let restoreId = null;
   let validation = null;
+  let provisionUntil = 0;
   let disallowCookieDiscovery = false;
   let loggingOut = null;
   const TAB_ACCOUNT = 'elligente_session_owner';
@@ -80,6 +81,7 @@ const AuthManager = (() => {
   function _clearSession(clearShared = true) {
     generation++;
     restoreId = null;
+    provisionUntil = 0;
     _session = null;
     _profile = null;
     disallowCookieDiscovery = true;
@@ -97,9 +99,10 @@ const AuthManager = (() => {
     } catch (_) {}
   }
 
-  async function _api(endpoint, body, method = 'POST') {
+  async function _api(endpoint, body, method = 'POST', logoutToken) {
     const headers = { 'Content-Type': 'application/json' };
     const opts = { method, headers, credentials: 'same-origin' };
+    if (method === 'DELETE' && logoutToken) headers.Authorization = 'Bearer ' + logoutToken;
     if (endpoint === '/session' && method === 'GET' && restoreId) {
       // Only use a bearer saved for this tab's own account. The server
       // prioritizes the HttpOnly cookie and tells us if the token matched.
@@ -143,7 +146,25 @@ const AuthManager = (() => {
       throw new Error('Invalid response from authentication server.');
     }
 
-    if (!resp.ok) throw Object.assign(new Error(data.error || data.message || 'Request failed'), {status:resp.status});
+    if (!resp.ok) {
+      const pt = /^pt\b/i.test(window.navigator?.language || '');
+      const messages = {
+        'Mail unavailable':['Email verification is unavailable. Try again later.','Verificação por e-mail indisponível. Tente novamente mais tarde.'],
+        'Verification unavailable':['Verification is temporarily unavailable.','Verificação temporariamente indisponível.'],
+        'Verification email unavailable. Please retry after 60 seconds.':['Email delivery failed. Retry after 60 seconds.','Falha no envio do e-mail. Tente novamente em 60 segundos.'],
+        'Invalid credentials':['Invalid credentials','E-mail ou senha incorretos.'],
+        'AUTH_KV not configured':['Sign-in service unavailable.','Serviço de acesso indisponível.'],
+        'Invalid verification code':['Invalid verification code','Código de verificação inválido.'],
+        'Session expired or invalid':['Sign in again.','Entre novamente.']
+      };
+      const code = ({
+        mail_unavailable:'Mail unavailable',authentication_unavailable:'AUTH_KV not configured',
+        identity_storage_unavailable:'AUTH_KV not configured',authentication_storage_unavailable:'AUTH_KV not configured',
+        session_identity_changed:'Session expired or invalid',invalid_session:'Session expired or invalid'
+      })[data.error] || data.error;
+      const msg = messages[code]?.[pt ? 1 : 0] || data.error || data.message || 'Request failed';
+      throw Object.assign(new Error(msg),{status:resp.status});
+    }
     return data;
   }
 
@@ -159,6 +180,7 @@ const AuthManager = (() => {
     if (!data.ok || !data.sessionToken || !data.profile?.id) throw Error('Incomplete login response');
     _session = { ts: Date.now() };
     disallowCookieDiscovery = false;
+    provisionUntil = data.provisioning==='requested' ? Date.now()+30000 : 0;
     _sessionToken = data.sessionToken;
     _saveToken(_sessionToken);
     _custodialUnlocked = false;
@@ -233,8 +255,9 @@ const AuthManager = (() => {
 
   function logout() {
     if (loggingOut) return loggingOut;
+    const logoutToken = _sessionToken;
     _clearSession();
-    loggingOut = _api('/session', null, 'DELETE').then(data => {
+    loggingOut = _api('/session', null, 'DELETE', logoutToken).then(data => {
       if (!data.ok) throw Error('Session revocation unconfirmed');
     }).finally(() => { loggingOut = null; });
     return loggingOut;
@@ -387,6 +410,7 @@ const AuthManager = (() => {
     setInitialPassword: (email,password) => _api('/verify',{email,password,setupPassword:true}),
     verifyCode,
     loginWithPassword,
+    provisioningRequested: () => Date.now()<provisionUntil,
     canRestoreSession: () => !!restoreId,
     validateSession,
     restoreAgentSession,
