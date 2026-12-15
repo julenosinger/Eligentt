@@ -92,12 +92,18 @@
   }
 
   /* ── Circle config (public info only; fails closed) ── */
+  let configScope,configSession,configAt;
   function _ensureCircleConfig() {
-    if (_circleConfig) return Promise.resolve(_circleConfig);
+    const scope = window.AgentFinance?.scope(), session = window.AuthManager?.getSessionToken?.();
+    if (scope !== configScope || session !== configSession) {
+      _circleConfig = null; _configPromise = null;
+      configScope = scope; configSession = session;
+    }
+    if (_circleConfig && Date.now()-configAt < 15000) return Promise.resolve(_circleConfig);
     if (_configPromise) return _configPromise;
     _configPromise = fetch('/api/agent-signer/config', {
       method: 'GET',
-      headers: { 'Content-Type': 'application/json' }
+      headers: session ? {Authorization:'Bearer '+session} : {'Content-Type':'application/json'}
     })
       .then(function (r) {
         if (!r.ok) throw new Error('Circle signer config unavailable (' + r.status + ')');
@@ -107,6 +113,12 @@
         if (!cfg || cfg.available !== true || !cfg.address) {
           throw new Error('Circle signer not configured');
         }
+        if (scope !== window.AgentFinance?.scope() || session !== window.AuthManager?.getSessionToken?.()) throw Error('Session changed');
+        if (window.CircleAgent?.peekAddress && (!cfg.isPerUser || cfg.chainId!==5042 ||
+            cfg.address.toLowerCase() !== window.CircleAgent.peekAddress()?.toLowerCase())) {
+          throw Error('Personal Circle wallet changed');
+        }
+        configAt = Date.now();
         _circleConfig = cfg;
         return cfg;
       })
@@ -161,6 +173,9 @@
   // circle mode: send a structured request to the server; the server signs
   // and broadcasts via the Circle wallet. FAIL-CLOSED — never fall back.
   async function broadcast(signer, provider, rawTx, opts) {
+    const scope = window.AgentFinance?.scope();
+    const session = window.AuthManager?.getSessionToken?.();
+    if (opts?.scope && opts.scope !== scope) throw Error('Stale signer');
     if (isBrowserMode()) {
       var a = _authority();
       if (!a || typeof a.broadcast !== 'function') throw new Error('Execution authority unavailable (broadcast)');
@@ -199,6 +214,7 @@
       throw new Error('Circle signer authorization denied: ' + ((proofRes && (proofRes.error || proofRes.reason)) || 'unknown'));
     }
 
+    if (scope !== window.AgentFinance?.scope() || session !== window.AuthManager?.getSessionToken?.()) throw Error('Stale authorization');
     var res = await _postJson('/api/agent-signer/broadcast', {
       authorizationProof: proofRes.authorizationProof,
       chainId: chainId,
@@ -236,9 +252,7 @@
   }
 
   function _postJson(path, body) {
-    // Attach the Circle AI Smart Wallet address as X-Agent-Wallet so the server
-    // can verify identity when no email/password session cookie is present
-    // (wallet-connect users). The server validates it against CIRCLE_WALLET_ADDRESS env secret.
+    // Assert the expected managed wallet in addition to the session.
     var agentWallet = '';
     try {
       if (typeof CircleAgent !== 'undefined' && CircleAgent.getCachedAddress) {

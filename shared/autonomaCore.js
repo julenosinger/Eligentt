@@ -112,7 +112,7 @@
         if (finCtx.balance) {
           state.balances.agent = finCtx.balance.agentBalances || {};
           state.balances.personal = finCtx.balance.personalBalances || {};
-          state.balances.totalUsd = finCtx.balance.totalUsd || 0;
+          state.balances.totalUsd = finCtx.balance.totalUsd ?? null;
         }
         if (finCtx.security) {
           state.emergencyStop = finCtx.security.emergencyStop || false;

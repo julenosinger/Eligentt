@@ -11,7 +11,7 @@
  *      and any tampering is rejected.
  *   4. A valid OTP confirmation proceeds to authorization (proof issued).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { onRequestPost as execOtpPost } from '../functions/api/agent/exec-otp.js';
 import { onRequestPost as authorizePost } from '../functions/api/agent-signer/authorize.js';
 import { hmacSha256Hex } from '../functions/api/core/application-secret.mjs';
@@ -142,7 +142,8 @@ describe('exec-otp OTP verify flow', () => {
 
   it('expired / missing OTP → 400', async () => {
     const kv = makeKV();
-    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ email: EMAIL, userId: USER_ID, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
+    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ createdAt: Date.now(), email: EMAIL, userId: USER_ID, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
+    await kv.put('user:'+EMAIL, JSON.stringify({id:USER_ID,circleWalletId:WALLET_ID,circleWalletAddress:WALLET_ADDR}));
     // No OTP record — equivalent to TTL expiry.
     const res = await execOtpPost({ request: execOtpReq({ action: 'verify', intentId: INTENT, code: '123456' }, SESSION_TOKEN), env: makeOtpEnv(kv) });
     expect(res.status).toBe(400);
@@ -150,7 +151,7 @@ describe('exec-otp OTP verify flow', () => {
 
   it('expired session → 401', async () => {
     const kv = makeKV();
-    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ email: EMAIL, userId: USER_ID, expiresAt: Date.now() - 1000 }));
+    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ createdAt: Date.now(), email: EMAIL, userId: USER_ID, expiresAt: Date.now() - 1000 }));
     const res = await execOtpPost({ request: execOtpReq({ action: 'verify', intentId: INTENT, code: '123456' }, SESSION_TOKEN), env: makeOtpEnv(kv) });
     expect(res.status).toBe(401);
   });
@@ -195,13 +196,19 @@ describe('exec-otp OTP verify flow', () => {
 
   it('invalid action → 400', async () => {
     const kv = makeKV();
-    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ email: EMAIL, userId: USER_ID }));
+    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ createdAt: Date.now(), email: EMAIL, userId: USER_ID }));
+    await kv.put('user:'+EMAIL, JSON.stringify({id:USER_ID}));
     const res = await execOtpPost({ request: execOtpReq({ action: 'nope', intentId: INTENT }, SESSION_TOKEN), env: makeOtpEnv(kv) });
     expect(res.status).toBe(400);
   });
 });
 
 describe('authorize execToken re-validation', () => {
+  beforeEach(()=>vi.stubGlobal('fetch',vi.fn(async url=>{
+    expect(String(url)).toBe('https://api.circle.com/v1/w3s/wallets/'+WALLET_ID);
+    return Response.json({data:{wallet:{id:WALLET_ID,address:WALLET_ADDR,refId:USER_ID,blockchain:'ARC',state:'LIVE'}}});
+  })));
+  afterEach(()=>vi.unstubAllGlobals());
   const EXEC = 'exec_test_123456';
   const baseClaim = () => ({
     userId: USER_ID,
@@ -240,7 +247,7 @@ describe('authorize execToken re-validation', () => {
   }
 
   async function seedSession(kv) {
-    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ email: EMAIL, userId: USER_ID, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
+    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ createdAt: Date.now(), email: EMAIL, userId: USER_ID, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
     await kv.put('user:' + EMAIL, JSON.stringify({ id: USER_ID, email: EMAIL, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
   }
 
@@ -334,7 +341,7 @@ describe('authorize execToken re-validation', () => {
   it('end-to-end: OTP verify execToken is accepted by authorize', async () => {
     const kv = makeKV();
     await seedOtp(kv);
-    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ email: EMAIL, userId: USER_ID, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
+    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ createdAt: Date.now(), email: EMAIL, userId: USER_ID, circleWalletId: WALLET_ID, circleWalletAddress: WALLET_ADDR }));
     const vres = await execOtpPost({ request: execOtpReq({ action: 'verify', intentId: INTENT, code: '123456' }, SESSION_TOKEN), env: makeOtpEnv(kv) });
     const vdata = await vres.json();
     expect(vdata.ok).toBe(true);

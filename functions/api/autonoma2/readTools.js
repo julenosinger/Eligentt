@@ -23,7 +23,8 @@ async function resolveUser(env, user) {
   if (!env || !env.AUTH_KV || !user || !user.email) return null;
   try {
     const raw = await env.AUTH_KV.get('user:' + user.email);
-    return raw ? JSON.parse(raw) : null;
+    const record = raw ? JSON.parse(raw) : null;
+    return record && (!user.userId || record.id === user.userId) ? record : null;
   } catch (_) { return null; }
 }
 

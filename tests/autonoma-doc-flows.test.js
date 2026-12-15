@@ -23,6 +23,7 @@ const intelSrc = fs.readFileSync(path.join(root, 'shared', 'autonomaDocumentInte
 
 function loadIntel() {
   const w = {};
+  new Function('window', fs.readFileSync(path.join(root,'shared','agentFinance.js'),'utf8'))(w);
   new Function('window', intelSrc).call(null, w);
   return w.AutonomaDocIntel;
 }

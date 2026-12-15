@@ -81,18 +81,13 @@
         evmWallet: ctx.walletAddress || null,
         chainId: ctx.chainId || 5042,
         chainName: ctx.chainName || 'Arc Mainnet',
-        circleWallet: ctx.circleWalletAddress || null
+        circleWallet: null
       };
-      // Try to get Circle wallet from CircleAgent
-      if (!result.circleWallet && typeof CircleAgent !== 'undefined') {
-        try {
-          var status = await fetch('/api/agent/status', { credentials: 'same-origin' });
-          if (status.ok) {
-            var s = await status.json();
-            result.circleWallet = s.walletAddress || s.address || null;
-            result.needsProvision = s.needsProvision || false;
-          }
-        } catch (e) { /* continue */ }
+      if (window.CircleAgent?.getStatus) {
+        const status = await window.CircleAgent.getStatus();
+        result.circleWallet = window.CircleAgent.peekAddress();
+        result.needsProvision = !!status.needsProvision;
+        result.circleStatus = window.CircleAgent.readiness().label;
       }
       return result;
     }

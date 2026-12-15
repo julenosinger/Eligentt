@@ -98,8 +98,8 @@ async function proofFor(env, over = {}) {
   return issueProof(env, payload);
 }
 
-async function postBroadcast(env, body) {
-  const resp = await broadcastPost({ request: req(body), env });
+async function postBroadcast(env, body, session) {
+  const resp = await broadcastPost({ request: req(body,session), env });
   const data = await resp.json().catch(() => ({}));
   return { status: resp.status, data };
 }
@@ -255,8 +255,13 @@ describe('AUTONOMA-6C — /authorize session + happy path', () => {
   });
 
   it('authorize WITH a valid session issues a bound proof', async () => {
-    const { env, kv } = makeEnv();
-    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ userId: 'USR-1', email: 'a@b.c', walletAddress: WALLET_ADDRESS }));
+    const { env, kv } = makeEnv({CIRCLE_WALLET_ID:'platform-only',CIRCLE_WALLET_ADDRESS:'0x'+'ab'.repeat(20)});
+    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ userId: 'USR-1', email: 'a@b.c', createdAt: Date.now(), walletAddress: WALLET_ADDRESS }));
+    await kv.put('user:a@b.c', JSON.stringify({id:'USR-1',wallet:{address:WALLET_ADDRESS},circleWalletAddress:WALLET_ADDRESS,circleWalletId:WALLET_ID}));
+    globalThis.fetch = async url => {
+      expect(String(url)).toBe('https://api.circle.com/v1/w3s/wallets/'+WALLET_ID);
+      return Response.json({data:{wallet:{id:WALLET_ID,address:WALLET_ADDRESS,blockchain:'ARC',refId:'USR-1',state:'LIVE'}}});
+    };
     const resp = await authorizePost({ request: req(baseBody(), SESSION_TOKEN), env });
     expect(resp.status).toBe(200);
     const data = await resp.json();
@@ -266,8 +271,9 @@ describe('AUTONOMA-6C — /authorize session + happy path', () => {
   });
 
   it('full flow: authorize → broadcast succeeds (Circle mocked) and returns txHash', async () => {
-    const { env, kv } = makeEnv();
-    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ userId: 'USR-1', email: 'a@b.c', walletAddress: WALLET_ADDRESS }));
+    const { env, kv } = makeEnv({CIRCLE_WALLET_ID:'platform-only',CIRCLE_WALLET_ADDRESS:'0x'+'ab'.repeat(20)});
+    await kv.put('session:' + SESSION_TOKEN, JSON.stringify({ userId: 'USR-1', email: 'a@b.c', createdAt: Date.now(), walletAddress: WALLET_ADDRESS }));
+    await kv.put('user:a@b.c', JSON.stringify({id:'USR-1',wallet:{address:WALLET_ADDRESS},circleWalletAddress:WALLET_ADDRESS,circleWalletId:WALLET_ID}));
 
     const { publicKey } = generateKeyPairSync('rsa', {
       modulusLength: 2048,
@@ -277,6 +283,9 @@ describe('AUTONOMA-6C — /authorize session + happy path', () => {
 
     globalThis.fetch = async (url) => {
       const u = String(url);
+      if (u.endsWith('/wallets/'+WALLET_ID)) {
+        return Response.json({data:{wallet:{id:WALLET_ID,address:WALLET_ADDRESS,blockchain:'ARC',refId:'USR-1',state:'LIVE'}}});
+      }
       if (u.includes('api.circle.com') && u.includes('/config/entity')) {
         return { ok: true, json: async () => ({ data: { publicKey } }) };
       }
@@ -293,7 +302,7 @@ describe('AUTONOMA-6C — /authorize session + happy path', () => {
     const authData = await authResp.json();
     expect(authData.ok).toBe(true);
 
-    const r = await postBroadcast(env, baseBody({ authorizationProof: authData.authorizationProof }));
+    const r = await postBroadcast(env, baseBody({ authorizationProof: authData.authorizationProof }),SESSION_TOKEN);
     expect(r.status).toBe(200);
     expect(r.data.ok).toBe(true);
     expect(r.data.txHash).toBe('0x' + 'cd'.repeat(32));

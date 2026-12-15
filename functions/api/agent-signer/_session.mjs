@@ -1,82 +1,50 @@
-/**
- * AUTONOMA-6C — Session verification for the Circle signer endpoints.
- * ═══════════════════════════════════════════════════════════════════════
- * Primary path: reuses the EXISTING authentication mechanism (AUTH_KV session
- * records created by /api/auth/login). The session token travels in the
- * HttpOnly `elligente_sid` cookie or `Authorization: Bearer` header.
- *
- * Fallback path (wallet-connect users who never registered an email session):
- * accepts `X-Agent-Wallet` header carrying the connected wallet address,
- * validated server-side against CIRCLE_WALLET_ADDRESS env secret.
- * This is safe because CIRCLE_WALLET_ADDRESS is a server-only secret —
- * the client cannot forge the value stored in env.
- *
- * FAIL-CLOSED: no valid session AND no matching wallet header → 401.
- */
+import {resolveAssociation} from './_wallet.mjs';
+// Follow the login / restore contract. A public wallet address is only a
+// consistency check, never a bearer credential or an account selector.
+export function extractToken(request) {
+  const auth = request.headers.get('Authorization');
+  if (auth) return auth.match(/^Bearer\s+(\S+)$/i)?.[1] || '';
+  return (request.headers.get('Cookie') || '').match(/(?:^|;\s*)elligente_sid=([^;]+)/)?.[1]?.trim() || '';
+}
 
-function extractToken(request) {
+export async function verifySession(env, request, forAgent = false) {
+  const token = extractToken(request);
+  const invalid = {ok:false,reason:'invalid_session',status:401};
+  const unavailable = {ok:false,reason:'identity_storage_unavailable',status:503};
+  const cookie = (request.headers.get('Cookie') || '').match(/(?:^|;\s*)elligente_sid=([^;]+)/)?.[1]?.trim();
+  if (token.length < 32 || (cookie && token !== cookie)) return invalid;
+  if (!env.AUTH_KV?.get) return unavailable;
   try {
-    const authHeader = (request.headers && request.headers.get && request.headers.get('Authorization')) || '';
-    const bearer = authHeader.replace(/^Bearer\s+/i, '').trim();
-    if (bearer && bearer.length >= 32) return bearer;
-    const cookieHeader = (request.headers && request.headers.get && request.headers.get('Cookie')) || '';
-    const m = cookieHeader.match(/elligente_sid=([^;]+)/);
-    return m ? m[1].trim() : '';
+    const session = JSON.parse(await env.AUTH_KV.get('session:' + token));
+    const now = Date.now();
+    if (!session?.userId || !session.email || !(Number(session.createdAt) + 86400000 > now) ||
+        Number(session.createdAt) > now || (session.expiresAt != null && !(Number(session.expiresAt) > now))) return invalid;
+    const user = JSON.parse(await env.AUTH_KV.get('user:' + session.email));
+    if (!user || user.id !== session.userId || (user.email && user.email !== session.email) ||
+        (session.walletAddress && session.walletAddress.toLowerCase() !== user.wallet?.address?.toLowerCase())) return invalid;
+    if (forAgent) {
+      const linked = await resolveAssociation(env,user,session);
+      if (!linked.ok) return linked;
+      return {...session,...linked,token};
+    }
+    if ((session.circleWalletId && session.circleWalletId !== user.circleWalletId) ||
+        (session.circleWalletAddress && session.circleWalletAddress.toLowerCase() !== user.circleWalletAddress?.toLowerCase())) return invalid;
+    return {...session,ok:true,user,token};
   } catch (_) {
-    return '';
+    return unavailable;
   }
 }
 
-/**
- * Resolve the authenticated session identity for a request.
- * @returns {Promise<{ok:true, userId, email, walletAddress, token} | {ok:false, reason, status}>}
- */
-export async function verifySession(env, request) {
-  // ── Primary path: email/password session stored in AUTH_KV ──
-  const KV = env && env.AUTH_KV;
-  const token = extractToken(request);
-
-  if (KV && typeof KV.get === 'function' && token && token.length >= 32) {
-    let sessionRaw;
-    try { sessionRaw = await KV.get('session:' + token); } catch (_) {}
-    if (sessionRaw) {
-      let session;
-      try { session = JSON.parse(sessionRaw); } catch (_) {}
-      if (session && (session.userId || session.email)) {
-        return {
-          ok: true,
-          userId: session.userId || null,
-          email: session.email || null,
-          walletAddress: session.walletAddress || null,
-          token,
-        };
-      }
-    }
-  }
-
-  // ── Fallback path: wallet-connect identity (no email session) ──
-  // Accepts X-Agent-Wallet header and validates against the server-side
-  // CIRCLE_WALLET_ADDRESS secret. Never trusts a client-supplied value alone.
-  const configuredWallet = (env && (env.CIRCLE_WALLET_ADDRESS || '')) .trim().toLowerCase();
-  const headerWallet = (
-    request.headers && request.headers.get &&
-    (request.headers.get('X-Agent-Wallet') || '')
-  ).trim().toLowerCase();
-
-  if (
-    configuredWallet &&
-    configuredWallet.length >= 40 &&
-    headerWallet &&
-    headerWallet === configuredWallet
-  ) {
-    return {
-      ok: true,
-      userId: configuredWallet,
-      email: null,
-      walletAddress: configuredWallet,
-      token: 'wallet:' + configuredWallet,
-    };
-  }
-
-  return { ok: false, reason: 'invalid_session', status: 401 };
+export async function resolveUserWallet(env, request) {
+  const session = await verifySession(env,request,true);
+  if (!session.ok) return {error:session.reason,status:session.status};
+  const {user} = session;
+  const personal = !!(user.circleWalletId && user.circleWalletAddress);
+  return {
+    apiKey: env.CIRCLE_API_KEY, email:session.email, userId:user.id,
+    walletAddress:personal ? user.circleWalletAddress : '',
+    walletId:personal ? user.circleWalletId : '',
+    isPerUser:personal, needsProvision:!personal, verifiedWallet:session.verifiedWallet, recovered:!!session.recovered,
+    expiresAt:Math.min(Number(session.createdAt)+86400000,session.expiresAt ?? Infinity)
+  };
 }

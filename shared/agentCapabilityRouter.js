@@ -40,8 +40,13 @@
   var _propSeq = 0;
 
   function storeProp(intent, params, runtime) {
+    const scope = window.AgentFinance?.scope();
+    if (params?.toolCallId) {
+      const previous = Object.keys(_proposals).find(k=>_proposals[k].scope === scope && _proposals[k].params?.toolCallId === params.toolCallId);
+      if (previous) return previous;
+    }
     var id = 'prop_' + Date.now().toString(36) + '_' + (++_propSeq);
-    _proposals[id] = { intent: intent, params: params, runtime: runtime, createdAt: Date.now() };
+    _proposals[id] = { scope, intent: intent, params: params, runtime: runtime, createdAt: Date.now() };
     // auto-expire after 10 minutes
     setTimeout(function () { delete _proposals[id]; }, 600000);
     return id;
@@ -401,7 +406,7 @@
      ══════════════════════════════════════════════════════════ */
   async function approve(propId) {
     var entry = _proposals[propId];
-    if (!entry) {
+    if (!entry || entry.scope !== window.AgentFinance?.scope() || Date.now() >= entry.createdAt + 600000) {
       // Proposal expired or not found
       _agentReply('<div class="aut-intro" style="color:var(--muted2)"><i class="ti ti-clock" style="margin-right:4px"></i>This proposal has expired. Please try again.</div>');
       return;
@@ -428,6 +433,7 @@
       // Inject approval flag so _executeIntent skips _agentCanExecute check
       var approvedParams = Object.assign({}, params || {}, { _capRouterApproved: true });
       var result = await execFn(intent, approvedParams, runtime.msg || '');
+      if (entry.scope !== window.AgentFinance?.scope()) return;
 
       // Post result card
       var C = mod('AutonomaAgentBrain');
@@ -437,6 +443,10 @@
       // Send/Swap; card for UB panel and other operations).
       var txHash = verification ? verification.transactionHash : null;
       var status = verification ? verification.status : 'pending';
+      // HTML and a source hash alone cannot prove settlement.
+      if (status === 'confirmed' && !(result?.receipt?.status === 1 && result.txHash &&
+          (!/BRIDGE|CROSS/i.test(intent) || result.destinationConfirmed))) status = 'pending';
+      if (result?.ok === false || result?.status === 'rejected') status = 'failed';
       var canonical = (intent || '').toUpperCase();
       var resultHtml;
       if (!runtime._ubPanel && (canonical === 'SEND_PAYMENT' || canonical === 'SWAP_EXECUTE')) {

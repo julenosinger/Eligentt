@@ -51,7 +51,7 @@ function makeTimeoutProvider() {
     sent: [], simCalls: [],
     async getNetwork() { return { chainId: BigInt(5042) }; },
     async call(tx) { if (tx && tx.data && tx.data.startsWith('0xa9059cbb')) this.simCalls.push(tx); return BAL_HEX; },
-    async getBalance() { return 10n ** 18n; },
+    async getBalance() { return BigInt(BAL_HEX) * 10n ** 12n; },
     async send(method, params) {
       if (method === 'eth_getTransactionCount') return '0x' + this.sent.length.toString(16);
       if (method === 'eth_sendRawTransaction') { this.sent.push(params[0]); return '0x' + 'cd'.repeat(32); }
@@ -182,6 +182,7 @@ describe('MS-2 — BatchExecutionEngine never marks ok:false / revert as complet
     globalThis.AIWallet = { getIntents: () => [], isEmergencyStopped: () => false };
     globalThis._agentExecuteMultiSend = msStub;
     const g = globalThis;
+    new Function('window',fs.readFileSync(path.join(root,'shared','agentFinance.js'),'utf8'))(g);
     new Function('window', batchSrc)(g);
     return g;
   }

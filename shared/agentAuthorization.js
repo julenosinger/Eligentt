@@ -13,18 +13,19 @@
   var authorizations = [];
   var authHistory = [];
 
+  function scopedKey(k) { return typeof window !== 'undefined' && window.AgentFinance ? window.AgentFinance.key(k) : k; }
   function load(){
-    try { var r=localStorage.getItem(AUTH_KEY); if(r) authorizations=JSON.parse(r); } catch(e){ authorizations=[]; }
-    try { var rh=localStorage.getItem(AUTH_HISTORY_KEY); if(rh) authHistory=JSON.parse(rh); } catch(e){ authHistory=[]; }
+    try { var r=localStorage.getItem(scopedKey(AUTH_KEY)); if(r) authorizations=JSON.parse(r); } catch(e){ authorizations=[]; }
+    try { var rh=localStorage.getItem(scopedKey(AUTH_HISTORY_KEY)); if(rh) authHistory=JSON.parse(rh); } catch(e){ authHistory=[]; }
     invalidateExpired();
   }
 
   function save(){
-    try { localStorage.setItem(AUTH_KEY, JSON.stringify(authorizations)); } catch(e){}
+    try { localStorage.setItem(scopedKey(AUTH_KEY), JSON.stringify(authorizations)); } catch(e){}
   }
 
   function saveHistory(){
-    try { localStorage.setItem(AUTH_HISTORY_KEY, JSON.stringify(authHistory).substring(0,50000)); } catch(e){}
+    try { localStorage.setItem(scopedKey(AUTH_HISTORY_KEY), JSON.stringify(authHistory)); } catch(e){}
   }
 
   /* ── Canonical network normalization (Arc Mainnet = 5042 is canonical) ── */
@@ -133,6 +134,7 @@
     invalidateExpired();
     var operation=opts.operation||'';
     var amount=opts.amount||0;
+    const quantity = v => window.AgentFinance ? window.AgentFinance.atomic(v || 0,18) : Number(v || 0);
     var asset=opts.asset||'USDC';
     var network=opts.network||'Arc Mainnet';
     var contract=opts.contract||'';
@@ -160,13 +162,13 @@
 
       // Daily limit check (reset if new day)
       if(a.dailyLimit&&Date.now()-a.dailyReset>86400000){ a.dailyUsed=0; a.dailyReset=Date.now(); }
-      if(a.dailyLimit&&a.dailyUsed+amount>a.dailyLimit){
+      if(a.dailyLimit&&quantity(a.dailyUsed)+quantity(amount)>quantity(a.dailyLimit)){
         results.push({auth:a,valid:false,reason:'Daily limit exceeded ('+a.dailyLimit+')',remaining:a.dailyLimit-a.dailyUsed});
         continue;
       }
 
       // Max spending check
-      if(a.maxSpending>0&&a.usedSpending+amount>a.maxSpending){
+      if(a.maxSpending>0&&quantity(a.usedSpending)+quantity(amount)>quantity(a.maxSpending)){
         results.push({auth:a,valid:false,reason:'Max spending exceeded ('+a.maxSpending+')',remaining:a.maxSpending-a.usedSpending});
         continue;
       }
@@ -246,11 +248,19 @@
   function recordUsage(authId, amount, operation, result){
     var a=authorizations.find(function(x){return x.id===authId;});
     if(!a||a.status!=='active') return;
-    a.usedSpending=Math.min(a.maxSpending||Infinity,(a.usedSpending||0)+amount);
-    a.dailyUsed=(a.dailyUsed||0)+amount;
+    const F=window.AgentFinance;
+    if (F) {
+      const q = value=>F.atomic(value || 0,18);
+      const used = q(a.usedSpending)+q(amount);
+      a.usedSpending=F.format(a.maxSpending && used>q(a.maxSpending) ? q(a.maxSpending) : used,18);
+      a.dailyUsed=F.format(q(a.dailyUsed)+q(amount),18);
+    } else {
+      a.usedSpending=Math.min(a.maxSpending||Infinity,(a.usedSpending||0)+Number(amount));
+      a.dailyUsed=(a.dailyUsed||0)+Number(amount);
+    }
     a.useCount=(a.useCount||0)+1;
     a.lastUsed=Date.now();
-    if(a.maxSpending>0&&a.usedSpending>=a.maxSpending) a.status='depleted';
+    if(a.maxSpending>0&&(F ? F.atomic(a.usedSpending,18)>=F.atomic(a.maxSpending,18) : a.usedSpending>=a.maxSpending)) a.status='depleted';
     if(a.maxUses&&a.useCount>=a.maxUses) a.status='depleted';
     save(); recordAuthHistory(authId,'USED',operation+' '+amount);
   }
@@ -400,4 +410,10 @@
     fmtAllowedOps:fmtAllowedOps,
     checkOperationPermission:checkOperationPermission
   };
+  if (typeof window !== 'undefined' && window.AgentFinance && window.AgentAuthorization) {
+    window.AgentFinance.bind(window.AgentAuthorization,function () {
+      authorizations=[]; authHistory=[];
+      load();
+    });
+  }
 })();

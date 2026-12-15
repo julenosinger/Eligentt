@@ -60,7 +60,7 @@
   /* ── Financial Context ──────────────────────────────────────────── */
   function getFinancialContext() {
     var ctx = {
-      portfolio: { totalUsd: 0, wallets: [] },
+      portfolio: { totalUsd: null, wallets: [] },
       vault: {},
       gas: null,
       limits: {},
@@ -90,16 +90,17 @@
     var ctx = {
       personalBalances: {},
       agentBalances: {},
-      totalUsd: 0,
+      totalUsd: null,
       updatedAt: 0
     };
 
     try {
       if (typeof window.__FinancialBridge !== 'undefined' && window.__FinancialBridge._portfolioSnapshot) {
         var snap = window.__FinancialBridge._portfolioSnapshot;
+        if (snap.scope !== window.AgentFinance?.scope()) return ctx;
         ctx.personalBalances = snap.personal || {};
         ctx.agentBalances = snap.agent || {};
-        ctx.totalUsd = snap.totalUsd || 0;
+        ctx.totalUsd = snap.totalUsd ?? null;
         ctx.updatedAt = snap.at || 0;
       }
     } catch(_e){}
@@ -109,12 +110,12 @@
 
   /* ── Portfolio Context ──────────────────────────────────────────── */
   function getPortfolioContext() {
-    var ctx = { totalUsd: 0, wallets: [], cacheAge: null };
+    var ctx = { totalUsd: null, wallets: [], cacheAge: null };
     try {
       var aiw = _aiw();
       if (aiw && aiw._portfolioData) {
         var pd = aiw._portfolioData();
-        ctx.totalUsd = pd.totalUsd || 0;
+        ctx.totalUsd = pd.totalUsd ?? null;
         ctx.wallets = pd.wallets || [];
         ctx.cacheAge = pd.cacheAge || null;
       }
@@ -298,7 +299,7 @@
   };
 
   function updatePortfolioSnapshot(snapshot) {
-    window.__FinancialBridge._portfolioSnapshot = snapshot;
+    window.__FinancialBridge._portfolioSnapshot = {...snapshot,scope:window.AgentFinance?.scope()};
   }
 
   function updateWorkflowsList(list) {

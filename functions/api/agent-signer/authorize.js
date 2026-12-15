@@ -1,3 +1,4 @@
+import {hashRequest} from './_execution.mjs';
 /**
  * AUTONOMA-6C — POST /api/agent-signer/authorize
  * ═══════════════════════════════════════════════════════════════════════
@@ -13,35 +14,11 @@
  */
 import { isConfigured, getCredentials, getUserCredentials, json, err, mapStructuredRequest, CHAIN_RPC } from './_circle.js';
 import { issueProof, proofAvailable } from './_proof.mjs';
+import { checkSignerWallet } from './_wallet.mjs';
 import { verifySession } from './_session.mjs';
 import { hmacSha256Hex, timingSafeEqualHex } from '../core/application-secret.mjs';
 
-// Resolve the effective Circle credentials for an authenticated session.
-// When user has a personal Circle wallet, ALWAYS use it — never fall back
-// to platform wallet for a user who has their own wallet provisioned.
-async function resolveCredentials(env, session) {
-  const KV = env && env.AUTH_KV;
-  if (!KV || !session || !session.email) return getCredentials(env);
 
-  try {
-    const raw = await KV.get('user:' + session.email);
-    if (!raw) return getCredentials(env);
-    const user = JSON.parse(raw);
-    const userCreds = getUserCredentials(env, user);
-    // Use per-user wallet when provisioned; fail-closed (return null) when
-    // the user exists in KV but has no personal wallet yet (needsProvision).
-    if (userCreds && userCreds.walletAddress && userCreds.isPerUser !== false) {
-      return userCreds;
-    }
-    // User in KV but no personal wallet — return null so caller returns 403/needsProvision
-    if (user && (user.circleNeedsProvision || !user.circleWalletAddress)) {
-      return null;
-    }
-    return getCredentials(env);
-  } catch (_) {
-    return getCredentials(env);
-  }
-}
 
 // ── OTP execToken verification (AUTONOMA-6C) ────────────────────────────────
 // The execToken is issued by /api/agent/exec-otp after a successful email OTP.
@@ -152,10 +129,10 @@ async function verifyExecToken(env, body, session, creds) {
 export async function onRequestPost(context) {
   const { request, env } = context;
 
-  if (!isConfigured(env)) return err('Circle signer not configured', 503, env, request);
+  if (!env.CIRCLE_API_KEY || !env.CIRCLE_ENTITY_SECRET) return err('Circle signer not configured', 503, env, request);
   if (!proofAvailable(env)) return err('Authorization proof secret not configured', 503, env, request);
 
-  const session = await verifySession(env, request);
+  const session = await verifySession(env,request,true);
   if (!session.ok) return err('Unauthorized: ' + session.reason, session.status || 401, env, request);
 
   let body;
@@ -183,8 +160,9 @@ export async function onRequestPost(context) {
     return err('Invalid structured request: ' + (e.message || e), 400, env, request);
   }
 
-  // Resolve per-user or global credentials
-  const creds = await resolveCredentials(env, session);
+  const creds = getUserCredentials(env, session.user);
+  const expected = request.headers.get('X-Agent-Wallet');
+  if (expected && expected.toLowerCase() !== creds?.walletAddress?.toLowerCase()) return err('Wallet changed',403,env,request);
   if (!creds) {
     return err('Circle wallet not provisioned for this user — create your AI wallet first', 403, env, request);
   }
@@ -197,7 +175,12 @@ export async function onRequestPost(context) {
     }
   }
 
+  const checked = await checkSignerWallet(env,session);
+  if (checked.error) return err(checked.error,checked.status,env,request);
+
   const proof = await issueProof(env, {
+    identity:'personal',subject:session.userId,sessionHash:await hashRequest(session.token),
+    value:descriptor.value || null,
     executionId,
     // Store email as userId so broadcast.js can look up user:email in KV.
     // session.userId is a UUID — not a valid KV key for user records.

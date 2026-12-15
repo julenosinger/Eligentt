@@ -68,7 +68,8 @@ function makeEnv(over = {}) {
   };
 }
 async function seedSession(env) {
-  await env.AUTH_KV.put('session:' + SESSION_TOKEN, JSON.stringify({ userId: 'USR-1', email: 'a@b.c', walletAddress: WALLET_ADDRESS }));
+  await env.AUTH_KV.put('session:' + SESSION_TOKEN, JSON.stringify({ userId: 'USR-1', email: 'a@b.c', createdAt:Date.now(),walletAddress: WALLET_ADDRESS }));
+  await env.AUTH_KV.put('user:a@b.c',JSON.stringify({id:'USR-1',wallet:{address:WALLET_ADDRESS},circleWalletId:WALLET_ID,circleWalletAddress:WALLET_ADDRESS}));
 }
 function req(body) {
   return new Request('https://example.com/api/agent-signer/status', {
@@ -82,8 +83,12 @@ describe('ARC-STUDIO — /api/agent-signer/status reconciliation', () => {
   beforeEach(() => { delete globalThis.fetch; });
   afterEach(() => { delete globalThis.fetch; });
 
+  // Personal reconciliation has a different owner from the legacy platform
+  // proof used by the separate broadcast replay test below.
+  const personalEnv = () => makeEnv({CIRCLE_WALLET_ID:'platform-only',CIRCLE_WALLET_ADDRESS:'0x'+'ab'.repeat(20)});
+
   it('1. no EVM hash yet (Circle op UUID only) → pending', async () => {
-    const env = makeEnv();
+    const env = personalEnv();
     await seedSession(env);
     await env.AUTH_KV.put('agent:exec:' + EXEC, JSON.stringify({
       executionId: EXEC, chainId: 5042, walletAddress: WALLET_ADDRESS.toLowerCase(),
@@ -103,7 +108,7 @@ describe('ARC-STUDIO — /api/agent-signer/status reconciliation', () => {
   });
 
   it('2. Circle later exposes EVM hash → submitted (then confirmed via receipt)', async () => {
-    const env = makeEnv();
+    const env = personalEnv();
     await seedSession(env);
     await env.AUTH_KV.put('agent:exec:' + EXEC, JSON.stringify({
       executionId: EXEC, chainId: 5042, walletAddress: WALLET_ADDRESS.toLowerCase(),
@@ -122,7 +127,7 @@ describe('ARC-STUDIO — /api/agent-signer/status reconciliation', () => {
   });
 
   it('3. receipt status 1 → confirmed (with the real EVM hash)', async () => {
-    const env = makeEnv();
+    const env = personalEnv();
     await seedSession(env);
     await env.AUTH_KV.put('agent:exec:' + EXEC, JSON.stringify({
       executionId: EXEC, chainId: 5042, walletAddress: WALLET_ADDRESS.toLowerCase(),
@@ -141,7 +146,7 @@ describe('ARC-STUDIO — /api/agent-signer/status reconciliation', () => {
   });
 
   it('4. receipt status 0 → failed (proven revert)', async () => {
-    const env = makeEnv();
+    const env = personalEnv();
     await seedSession(env);
     await env.AUTH_KV.put('agent:exec:' + EXEC, JSON.stringify({
       executionId: EXEC, chainId: 5042, walletAddress: WALLET_ADDRESS.toLowerCase(),
@@ -159,7 +164,7 @@ describe('ARC-STUDIO — /api/agent-signer/status reconciliation', () => {
   });
 
   it('5. RPC unavailable → submitted (NOT failed / dropped)', async () => {
-    const env = makeEnv();
+    const env = personalEnv();
     await seedSession(env);
     await env.AUTH_KV.put('agent:exec:' + EXEC, JSON.stringify({
       executionId: EXEC, chainId: 5042, walletAddress: WALLET_ADDRESS.toLowerCase(),
@@ -176,7 +181,7 @@ describe('ARC-STUDIO — /api/agent-signer/status reconciliation', () => {
     // Production transaction confirmed on Arc Mainnet but stuck "submitted" because
     // Circle nests the tx under data.transaction (not flat data.txHash).
     const REAL_HASH = '0xae96c693a1d479c0f8043665ac47d6fc1a2b8faffad8b80372ec788a0d629514';
-    const env = makeEnv();
+    const env = personalEnv();
     await seedSession(env);
     await env.AUTH_KV.put('agent:exec:' + EXEC, JSON.stringify({
       executionId: EXEC, chainId: 5042, walletAddress: WALLET_ADDRESS.toLowerCase(),

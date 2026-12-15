@@ -30,8 +30,8 @@ function env() {
   return {
     DEEPSEEK_API_KEY: 'dk',
     AUTH_KV: makeKV({
-      ['session:' + TOKEN]: JSON.stringify({ userId: 'u1', email: 'a@b.com' }),
-      'user:a@b.com': JSON.stringify({ circleWalletId: 'wallet-a', circleWalletAddress: '0xAAA' }),
+      ['session:' + TOKEN]: JSON.stringify({ createdAt:Date.now(),userId: 'u1', email: 'a@b.com' }),
+      'user:a@b.com': JSON.stringify({ id:'u1', circleWalletId: 'wallet-a', circleWalletAddress: '0xAAA' }),
     }),
     ALLOWED_ORIGINS: 'https://elligentttest.pages.dev',
   };

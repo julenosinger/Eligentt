@@ -1,3 +1,4 @@
+import {verifySession} from './_session.mjs';
 /**
  * AUTONOMA-6C — POST /api/agent-signer/broadcast (HARDENED)
  * ═══════════════════════════════════════════════════════════════════════
@@ -33,7 +34,7 @@
  * No secret ever leaves the server.
  */
 import {
-  isConfigured, getCredentials, getUserCredentials, json, err,
+  deterministicUUID, isConfigured, getCredentials, getUserCredentials, json, err,
   mapStructuredRequest, createContractExecution, fetchNonce,
 } from './_circle.js';
 import { verifyProof, consumeProof, proofAvailable } from './_proof.mjs';
@@ -55,7 +56,7 @@ function sameAbiParams(a, b) {
 export async function onRequestPost(context) {
   const { request, env } = context;
 
-  if (!isConfigured(env)) return err('Circle signer not configured', 503, env, request);
+  if (!env.CIRCLE_API_KEY || !env.CIRCLE_ENTITY_SECRET) return err('Circle signer not configured', 503, env, request);
   if (!proofAvailable(env)) return err('Authorization proof secret not configured', 503, env, request);
 
   let body;
@@ -101,36 +102,21 @@ export async function onRequestPost(context) {
   }
 
   // Resolve per-user credentials — MUST find the user's personal Circle wallet.
-  // p.userId is email or userId from the authorize step.
-  // Try all known KV key formats to locate the user record.
-  let creds = null;
-  const KV = env && env.AUTH_KV;
-  if (KV && typeof KV.get === 'function' && p.userId) {
-    try {
-      // Try direct user:email key (primary format)
-      let raw = await KV.get('user:' + p.userId);
-      // Try user:userId if the first miss (p.userId may be a UUID userId, not email)
-      if (!raw) raw = await KV.get('user:id:' + p.userId);
-      // Try session lookup to find email, then user record
-      if (!raw) {
-        const sessRaw = await KV.get('session:' + p.userId);
-        if (sessRaw) {
-          const sess = JSON.parse(sessRaw);
-          if (sess && sess.email) raw = await KV.get('user:' + sess.email);
-        }
-      }
-      if (raw) {
-        const user = JSON.parse(raw);
-        const userCreds = getUserCredentials(env, user);
-        // Only use per-user creds when they have a personal wallet
-        if (userCreds && userCreds.walletAddress && userCreds.isPerUser !== false) {
-          creds = userCreds;
-        }
-      }
-    } catch (_) { /* fall through */ }
+  let creds;
+  if (p.identity === 'personal') {
+    const session = await verifySession(env,request,true);
+    if (!session.ok) return err(session.reason,session.status,env,request);
+    if (p.subject !== session.userId || p.userId !== session.email || p.sessionHash !== await hashRequest(session.token))
+      return err('Session changed',403,env,request);
+    creds = getUserCredentials(env,session.user);
+  } else {
+    // During the short legacy proof lifetime, accept only the exact platform
+    // identity already signed by the server. Never infer it from a failed read.
+    const platform = getCredentials(env);
+    if (!p.identity && p.walletId === platform.walletId && p.walletAddress === platform.walletAddress.toLowerCase())
+      creds = platform;
   }
-  // Fall back to global only when user has no personal wallet AND proof was also global
-  if (!creds) creds = getCredentials(env);
+  if (!creds || p.walletId !== creds.walletId) return err('Authorization proof wallet mismatch',403,env,request);
 
   const serverWallet = String(creds.walletAddress || '').toLowerCase();
   if (!serverWallet || p.walletAddress !== serverWallet) {
@@ -153,6 +139,7 @@ export async function onRequestPost(context) {
   if (descriptor.abiFunctionSignature !== p.abiFunctionSignature) {
     return err('Authorization proof abiFunctionSignature mismatch', 403, env, request);
   }
+  if ((p.value || null) !== (descriptor.value || null)) return err('Authorization proof value mismatch',403,env,request);
   if (!sameAbiParams(descriptor.abiParameters, p.abiParameters)) {
     return err('Authorization proof abiParameters mismatch', 403, env, request);
   }
@@ -174,7 +161,13 @@ export async function onRequestPost(context) {
   if (rl.blocked) return err('Rate limit exceeded', 429, env, request);
 
   // ── 10. Idempotency (executionId) ──
+  const requestHash = await hashRequest(descriptor);
   const prior = await getExecution(env, executionId);
+  if (!requestHash) return err('Cannot bind request',503,env,request);
+  if (prior && ((prior.walletAddress && prior.walletAddress.toLowerCase() !== serverWallet) ||
+      (prior.chainId && prior.chainId !== chainId) || (prior.operation && prior.operation !== operation) ||
+      (prior.requestHash && prior.requestHash !== requestHash)))
+    return err('Conflicting execution ID',409,env,request);
   if (prior && (prior.status === 'submitted' || prior.status === 'pending' || prior.status === 'succeeded')) {
     return json({
       ok: true,
@@ -191,6 +184,9 @@ export async function onRequestPost(context) {
   // We attempt a nonce lock to prevent parallel double-sends, but do NOT fail if
   // nonce lookup is unavailable (rate limit, RPC down) — Circle's own idempotency
   // key + single-use proof already prevent replay.
+  const binding = await bindOccurrence(env,{wallet:serverWallet,chainId,executionId,operation,requestHash});
+  if (!binding.ok) return err(binding.reason,binding.status,env,request);
+  const {idempotencyKey} = binding;
   let nonce = null;
   let nonceLocked = false;
   try {
@@ -212,8 +208,7 @@ export async function onRequestPost(context) {
 
   // ── 12. Circle sign + broadcast (guarded) ──
   // idempotencyKey MUST be a valid UUID v4 — Circle rejects any other format
-  const idempotencyKey = crypto.randomUUID();
-  const requestHash = await hashRequest(descriptor);
+
   let circleRes;
   try {
     circleRes = await breakerGuard(env, 'circle', () => createContractExecution(env, {
@@ -248,7 +243,7 @@ export async function onRequestPost(context) {
     // nonce_conflict from Circle means a tx is already in-flight — treat as pending
     const isNonceConflict = errDetail && errDetail.toLowerCase().indexOf('nonce_conflict') !== -1;
     if (isNonceConflict) {
-      return json({ ok: true, idempotent: true, txHash: null, state: 'pending', address: serverWallet, message: 'Transaction already in flight (nonce conflict)' }, 200, env, request);
+      return err('nonce_conflict',409,env,request);
     }
     return err(isOpen ? 'Circle execution blocked: circuit breaker open' : 'Broadcast failed: ' + errDetail, isOpen ? 503 : 502, env, request);
   }
@@ -280,4 +275,32 @@ export async function onRequestPost(context) {
     id: tx.id || null,
     address: serverWallet,
   }, 200, env, request);
+}
+
+// Stable per authorized occurrence, including the step/row, never per retry.
+// The lock binding uses a disjoint object name (Gateway uses bare salts).
+// The provider's UUID remains identical even if the first response is lost.
+export async function bindOccurrence(env,{wallet,chainId,executionId,operation,requestHash}) {
+  const scope = ['aiwallet:v1',wallet.toLowerCase(),chainId,executionId];
+  const idempotencyKey = await deterministicUUID(JSON.stringify(scope));
+  const locks = env.GATEWAY_OP_LOCK;
+  if (locks) {
+    const unavailable = {ok:false,status:503,reason:'Execution ownership unavailable'};
+    if (!env.DO_INTERNAL_SECRET) return unavailable;
+    try {
+      const slot = await hashRequest(scope), digest = await hashRequest([operation,requestHash]);
+      if (!slot || !digest) return unavailable;
+      const salt = '0x'+digest;
+      const stub = locks.get(locks.idFromName('aiwallet:v1:'+slot));
+      const response = await stub.fetch('https://lock/reserve',{
+        method:'POST',headers:{'Content-Type':'application/json','X-DO-Internal-Secret':env.DO_INTERNAL_SECRET},
+        body:JSON.stringify({salt,depositor:wallet})
+      });
+      const body = await response.json();
+      if (!(response.ok && body.reserved === true) && !(response.status === 409 && body.error === 'already_reserved')) return unavailable;
+      if (body.record?.salt !== salt || body.record?.depositor !== wallet)
+        return {ok:false,status:409,reason:'Conflicting execution ID'};
+    } catch (_) { return unavailable; }
+  }
+  return {ok:true,idempotencyKey};
 }

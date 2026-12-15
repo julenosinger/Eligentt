@@ -1,3 +1,5 @@
+import { personalPair } from '../agent-signer/_wallet.mjs';
+import { verifySession } from '../agent-signer/_session.mjs';
 /**
  * POST /api/agent/provision
  * ═══════════════════════════════════════════════════════════════════════
@@ -24,19 +26,15 @@ const CORS = {
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json', ...CORS },
+    headers: { 'Content-Type': 'application/json', 'Cache-Control':'private, no-store', ...CORS },
   });
 }
 
-function extractToken(request) {
-  const authHeader = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
-  if (authHeader && authHeader.length >= 32) return authHeader;
-  const cookie = request.headers.get('Cookie') || '';
-  const m = cookie.match(/elligente_sid=([^;]+)/);
-  return m ? m[1].trim() : '';
+export async function onRequest(context) {
+  try { return await provision(context); }
+  catch (_) { return json({ok:false,error:'identity_storage_unavailable'},503); }
 }
-
-export async function onRequest({ request, env }) {
+async function provision({request,env}) {
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS });
   }
@@ -47,27 +45,23 @@ export async function onRequest({ request, env }) {
   const KV = env.AUTH_KV;
   if (!KV) return json({ ok: false, error: 'AUTH_KV not configured' }, 503);
 
-  const token = extractToken(request);
-  if (!token || token.length < 32) return json({ ok: false, error: 'Unauthorized' }, 401);
-
-  let session;
-  try {
-    const raw = await KV.get('session:' + token);
-    if (!raw) return json({ ok: false, error: 'Session expired or invalid' }, 401);
-    session = JSON.parse(raw);
-  } catch (_) {
-    return json({ ok: false, error: 'Session read error' }, 500);
+  const session = await verifySession(env,request,true);
+  if (session.reason === 'wallet_provisioning') return json({ok:false,error:'Wallet provisioning already in progress',inProgress: true},409);
+  if (!session.ok) return json({ok:false,error:session.reason},session.status);
+  const {user} = session;
+  async function persist(walletId,address) {
+    // Re-read before writing. Do not overwrite profile edits or another link.
+    const live = JSON.parse(await KV.get('user:'+session.email));
+    if (!live || live.id !== user.id || (live.email && live.email !== session.email) ||
+        (live.circleWalletId && live.circleWalletId !== walletId) ||
+        (live.circleWalletAddress && live.circleWalletAddress.toLowerCase() !== address.toLowerCase())) {
+      throw Error('Account association changed');
+    }
+    await KV.put('user:'+session.email,JSON.stringify({...live,circleWalletId:walletId,circleWalletAddress:address}));
   }
-
-  if (!session || !session.email) return json({ ok: false, error: 'Unauthorized' }, 401);
-
-  let user;
-  try {
-    const raw = await KV.get('user:' + session.email);
-    if (!raw) return json({ ok: false, error: 'User not found' }, 404);
-    user = JSON.parse(raw);
-  } catch (_) {
-    return json({ ok: false, error: 'User read error' }, 500);
+  if (session.recovered) {
+    try { await persist(user.circleWalletId,user.circleWalletAddress); }
+    catch (_) { return json({ok:false,error:'wallet_reconciliation_required'},409); }
   }
 
   // Idempotent: already has a Circle wallet
@@ -78,6 +72,10 @@ export async function onRequest({ request, env }) {
       walletId: user.circleWalletId,
       address: user.circleWalletAddress,
     });
+  }
+
+  if (new URL(request.url).searchParams.get('mode') === 'restore') {
+    return json({ok:false,error:'wallet_reconciliation_required'},409);
   }
 
   // Provision new Circle wallet — durable per-user state machine so concurrent
@@ -92,15 +90,22 @@ export async function onRequest({ request, env }) {
   // 1) Reconcile a prior completion whose user-record write failed.
   const stateRaw = await KV.get(stateKey);
   if (stateRaw) {
-    let st = null;
-    try { st = JSON.parse(stateRaw); } catch (_) {}
+    let st;
+    try { st = JSON.parse(stateRaw); } catch (_) { return json({ok:false,error:'wallet_reconciliation_required'},409); }
+    // A concurrent completion can appear between the initial and second read.
+    // Revalidate the owner, session and provider before persisting a repair.
     if (st && st.status === 'done' && st.walletId && st.address) {
-      if (!user.circleWalletId) {
-        user.circleWalletId = st.walletId;
-        user.circleWalletAddress = st.address;
-        try { await KV.put('user:' + session.email, JSON.stringify(user)); } catch (_) {}
+      const latest = await verifySession(env,request,true);
+      if (!latest.ok) return json({ok:false,error:latest.reason},latest.status);
+      if (latest.user.id !== user.id || latest.user.circleWalletId !== st.walletId ||
+          latest.user.circleWalletAddress?.toLowerCase() !== st.address.toLowerCase()) {
+        return json({ok:false,error:'wallet_reconciliation_required'},409);
       }
-      return json({ ok: true, alreadyProvisioned: true, walletId: st.walletId, address: st.address });
+      if (latest.recovered) await persist(st.walletId,st.address);
+      return json({ok:true, alreadyProvisioned: true, walletId: st.walletId,address:st.address});
+    }
+    if (!st || !['provisioning','ambiguous'].includes(st.status)) {
+      return json({ok:false,error:'wallet_reconciliation_required'},409);
     }
     if (st && st.status === 'provisioning' && (Date.now() - (st.startedAt || 0)) < 120000) {
       return json({ ok: false, error: 'Wallet provisioning already in progress', inProgress: true }, 409);
@@ -109,6 +114,7 @@ export async function onRequest({ request, env }) {
     // idempotency key makes the re-create below a get-or-create (no duplicate).
   }
 
+  if (!env.CIRCLE_API_KEY || !env.CIRCLE_ENTITY_SECRET) return json({ok:false,error:'circle_not_configured'},503);
   // 2) Mark provisioning (durable; TTL covers the slowest Circle attempt).
   await KV.put(stateKey, JSON.stringify({ status: 'provisioning', startedAt: Date.now() }), { expirationTtl: 600 });
 
@@ -119,25 +125,25 @@ export async function onRequest({ request, env }) {
     // Ambiguous: Circle may have created the wallet but the response is
     // inconclusive. Record 'ambiguous' — do NOT create a replacement wallet here.
     // A retry reuses the same deterministic idempotency key and reconciles.
-    await KV.put(stateKey, JSON.stringify({ status: 'ambiguous', startedAt: Date.now(), error: String(e && e.message) }), { expirationTtl: 600 }).catch(() => {});
-    console.error('[provision] Circle wallet creation failed:', e && e.message);
-    return json({ ok: false, error: 'Circle wallet provisioning failed: ' + (e && e.message), reconcile: true }, 502);
+    await KV.put(stateKey, JSON.stringify({ status: 'ambiguous', startedAt: Date.now() }), { expirationTtl: 600 });
+    return json({ ok: false, error: 'Circle wallet provisioning failed', reconcile: true }, 502);
   }
 
-  user.circleWalletId = circleWallet.walletId;
-  user.circleWalletAddress = circleWallet.address;
-
-  // 3) Persist the durable 'done' state FIRST so a user-record write failure is
-  //    still reconcilable, then persist the user record.
-  await KV.put(stateKey, JSON.stringify({ status: 'done', walletId: circleWallet.walletId, address: circleWallet.address, doneAt: Date.now() }), { expirationTtl: 86400 }).catch(() => {});
-
+  if (!personalPair(env,circleWallet?.walletId,circleWallet?.address) || circleWallet.blockchain !== 'ARC' ||
+      (circleWallet.refId && circleWallet.refId !== user.id)) {
+    return json({ok:false,error:'wallet_reconciliation_required',reconcile:true},409);
+  }
+  const receipt = JSON.stringify({ status: 'done', walletId: circleWallet.walletId, address: circleWallet.address,
+    userId:user.id,doneAt:Date.now() });
   try {
-    await KV.put('user:' + session.email, JSON.stringify(user));
-  } catch (e) {
-    return json({ ok: false, error: 'Failed to save wallet: ' + (e && e.message) }, 500);
+    await KV.put(stateKey,receipt,{ expirationTtl: 86400 });
+    await persist(circleWallet.walletId,circleWallet.address);
+  } catch (_) {
+    // Keep the reconciliation evidence beyond the normal cache TTL if the
+    // profile write failed. Never retry a creation in this request.
+    await KV.put(stateKey,receipt);
+    return json({ok:false,error:'wallet_persistence_unconfirmed',reconcile:true},503);
   }
-
-  console.log('[provision] Circle wallet provisioned for user:', user.id, circleWallet.walletId);
 
   return json({
     ok: true,

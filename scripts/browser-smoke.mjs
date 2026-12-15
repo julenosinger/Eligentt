@@ -48,7 +48,11 @@ try {
           if (scroll !== 'auto') failures.push({width, theme, scroll});
         }
         if (id === 'autonoma') {
-          await page.locator('#aut-circle-agent-card').getByText('offline fixture', {exact:true}).first().waitFor({state:'attached',timeout:3500});
+          const agentCard = page.locator('#aut-circle-agent-card');
+          await agentCard.getByText('Network unavailable', {exact:true}).waitFor({state:'visible',timeout:3500});
+          assert.doesNotMatch(await agentCard.textContent(),/offline fixture|Online|Create My Wallet/);
+          assert.equal(await page.evaluate(()=>CircleAgent.peekAddress()),null);
+          assert.equal(await agentCard.locator('[data-circle=refresh]').count(),1);
         }
         const key = [width,theme,id].join('-');
         const checks = await panel.evaluate(el => ({
@@ -73,13 +77,13 @@ try {
     assert(await page.locator('#tok-modal-overlay.open').isVisible());
     await page.evaluate(() => closeTokenSelector());
     assert.equal(await page.locator('#tok-modal-overlay.open').count(),0);
-    if (initial.modules !== 147) failures.push({width, modules:initial.modules});
-    if (initial.modules === 147) {
+    if (initial.modules !== 148) failures.push({width, modules:initial.modules});
+    if (initial.modules === 148) {
       const before = scripts.length;
       const loaded = await page.evaluate(async () => {
         const files = window.__ELLIGENTT_BUNDLE.files;
         await window.ModuleLoader.loadList(files.map(name => name.slice(1)));
-        return files.every(name => window.ModuleLoader.isLoaded(name)) && new Set(files).size === files.length;
+        return typeof window.AgentFinance?.atomic === "function" && files.filter(f=>f === "/shared/agentFinance.js").length === 1 && files.every(name => window.ModuleLoader.isLoaded(name)) && new Set(files).size === files.length;
       });
       assert(loaded && scripts.length === before, 'Bundled modules must never reload');
     }
@@ -132,6 +136,59 @@ try {
   assert.deepEqual(errors,[]);
   await chat.close();
   console.log('Autonoma wallet isolation, delayed reply and reload verified');
+  // Exercise both surfaces with a cookie-only session. No network request
+  // can reach a real service, including on an unexpected user action.
+  const agent = await browser.newPage({serviceWorkers:'block',viewport:{width:390,height:900}});
+  const writes = [];
+  const userId='offline-account',walletId='offline-circle',address='0x'+'42'.repeat(20);
+  let signedIn=false;
+  agent.on('pageerror',e=>errors.push(e.name));
+  await agent.routeWebSocket('**/*',ws=>ws.close());
+  await agent.route('**/*',r=>{
+    const request=r.request();
+    const {pathname}=new URL(request.url());
+    if (/^\/api\/(agent|auth)/.test(pathname) && request.method()!=='GET') writes.push(pathname);
+    if (['/api/agent/status','/api/auth/session'].includes(pathname)) {
+      if (!signedIn) return r.fulfill({status:401,json:{ok:false,error:'invalid_session'}});
+      if (pathname==='/api/auth/session') return r.fulfill({json:{ok:true,bearerMatched:false,
+        profile:{id:userId,email:'test@example.invalid',wallet:{address:null,type:'none'},auth:{createdAt:Date.now()}}}});
+      return r.fulfill({json:{ok:true,userId,walletId,walletAddress:address,expiresAt:Date.now()+60000,
+        isPerUser:true,needsProvision:false,signerConfigured:true,ready:true,chainId:5042,
+        wallet:{id:walletId,address,blockchain:'ARC',state:'LIVE'},
+        balances:[{token:{symbol:'cirBTC'},amount:'0.00000001'}]}});
+    }
+    return serveOffline(r,root);
+  });
+  await agent.goto('http://localhost/');
+  await agent.evaluate(()=>{walletAddress='0x'+'ab'.repeat(20);showPage('autonoma');});
+  const welcome=agent.locator('#aut-circle-agent-card');
+  await welcome.locator('[data-circle=signin]').click({timeout:3500});
+  assert(await agent.locator('#auth-modal').isVisible());
+  assert.doesNotMatch(await welcome.innerText(),/invalid_session|Online|Create My Wallet/);
+  signedIn=true;
+  await agent.evaluate(()=>{authClose();return CircleAgent.refreshCard();});
+  await welcome.locator('[data-circle=history]').waitFor({timeout:3500});
+  assert((await welcome.innerText()).includes(address));
+  await agent.evaluate(()=>showPage('aiwallet'));
+  const mission=agent.locator('#aiw-circle-agent-card');
+  await mission.locator('[data-circle=transfer]').waitFor({timeout:3500,state:'attached'});
+  for (const card of [welcome,mission]) {
+    const text=await card.textContent();
+    assert(text.includes(address) && text.includes('0.00000001') && text.includes('Ready'));
+    assert.equal(await card.locator('a').getAttribute('href'),'https://explorer.arc.io/address/'+address);
+    for (const action of ['copy','deposit','withdraw','transfer','history','refresh'])
+      assert.equal(await card.locator('[data-circle='+action+']').count(),1);
+  }
+  signedIn=false;
+  await agent.evaluate(()=>CircleAgent.refreshCard());
+  await mission.locator('[data-circle=signin]').waitFor({state:'attached',timeout:3500});
+  assert.equal(await agent.evaluate(()=>CircleAgent.peekAddress()),null);
+  assert.equal(await agent.locator('[data-circle=transfer]').count(),0);
+  assert.equal(await agent.evaluate(()=>walletAddress),'0x'+'ab'.repeat(20));
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(writes,[]);
+  await agent.close();
+  console.log('Circle sign-in, cookie recovery, personal wallet and expiry verified');
 } finally {
   await browser.close();
 }

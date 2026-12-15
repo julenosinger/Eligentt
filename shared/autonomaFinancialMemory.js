@@ -15,8 +15,9 @@
   var STORAGE_KEY = 'elligentt_finmem_v1';
   var memory = { patterns: [], operations: {}, tokens: {}, chains: {}, workflows: [] };
 
-  function load() { try { var r = localStorage.getItem(STORAGE_KEY); if (r) memory = JSON.parse(r); } catch (_) {} }
-  function save() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(memory)); } catch (_) {} }
+  function scopedKey(k) { return typeof window !== 'undefined' && window.AgentFinance ? window.AgentFinance.key(k) : k; }
+  function load() { try { var r = localStorage.getItem(scopedKey(STORAGE_KEY)); if (r) memory = JSON.parse(r); } catch (_) {} }
+  function save() { try { localStorage.setItem(scopedKey(STORAGE_KEY), JSON.stringify(memory)); } catch (_) {} }
 
   /* ── Pattern Recording ─────────────────────────────────────────────── */
   function recordOperation(op) {
@@ -216,4 +217,10 @@
   };
 
   console.log('[AutonomaFinancialMemory] Initialized — Pattern learning active.');
+  if (typeof window !== 'undefined' && window.AgentFinance && window.AutonomaFinancialMemory) {
+    window.AgentFinance.bind(window.AutonomaFinancialMemory,function () {
+      memory={patterns:[],operations:{},tokens:{},chains:{},workflows:[]};
+      load();
+    });
+  }
 })();

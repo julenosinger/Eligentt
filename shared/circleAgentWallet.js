@@ -1,337 +1,340 @@
 /**
- * Circle AI Smart Wallet — Frontend Client
- *
- * Thin browser-side client for the /api/agent/* Cloudflare Pages Function.
- * All Circle secrets (API key, entity secret) live SERVER-SIDE ONLY.
- * This module never stores or exposes secrets.
- *
- * Used by:
- *   - Autonoma (AI Agent) — status display + intent routing
- *   - AI Smart Wallet     — Mission Control + transfer execution
- *
- * Attached to window.CircleAgent
+ * One personal Circle identity for Autonoma and AI Smart Wallet.
+ * A connected EVM provider does not authenticate a Circle account.
  */
 (function () {
   'use strict';
 
-  var BASE = '/api/agent';
-  var _cache = {};
-  var _cacheMs = 15000; // 15 s cache for status/balance
+  const cacheMs = 15000;
+  let owner, session, generation = 0, cache = {}, expiry, pendingCreate;
+  const auth = () => window.AuthManager;
+  const profileId = () => auth()?.getProfile?.()?.id;
+  const emit = name => window.dispatchEvent?.(new Event(name));
+  const mounts = () => document.querySelectorAll('.caw-mount');
+  const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  })[c]);
 
-  /* ── Internal fetch helper ────────────────────────────── */
-  async function _call(path, options) {
-    var url = BASE + (path ? '/' + path : '');
-    try {
-      var resp = await fetch(url, Object.assign({ headers: { 'Content-Type': 'application/json' } }, options || {}));
-      var data = await resp.json();
-      return { ok: resp.ok, status: resp.status, data: data };
-    } catch (e) {
-      return { ok: false, status: 0, data: { error: e.message || 'Network error' } };
+  function identity() {
+    const key = window.AgentFinance?.identity() || profileId() || '';
+    const token = auth()?.getSessionToken?.();
+    if (owner !== key || session !== token) {
+      owner = key;
+      session = token;
+      reset();
     }
+    return generation;
   }
-
-  /* ── Public API ──────────────────────────────────────── */
-
-  /**
-   * getStatus() → { configured, paused, walletId, walletAddress, wallet, balances, entitySecretSet }
-   * Cached for 15 s.
-   */
-  async function getStatus(forceRefresh) {
-    var now = Date.now();
-    if (!forceRefresh && _cache.status && (now - _cache.statusAt) < _cacheMs) {
-      return _cache.status;
-    }
-    var res = await _call('status');
-    if (res.ok) {
-      _cache.status = res.data;
-      _cache.statusAt = now;
-    }
-    return res.data;
-  }
-
-  /**
-   * getBalance() → Circle wallets balance response
-   */
-  async function getBalance() {
-    var res = await _call('balance');
-    return res.data;
-  }
-
-  /**
-   * getTransactions() → Circle transaction list
-   */
-  async function getTransactions() {
-    var res = await _call('transactions');
-    return res.data;
-  }
-
-  /**
-   * formatBalance(balances) → { USDC: '0.00', EURC: '0.00', ... }
-   * Normalizes Circle's tokenBalances array into a simple symbol→amount map.
-   */
-  function formatBalance(balances) {
-    var result = {};
-    if (!balances || !balances.tokenBalances) return result;
-    balances.tokenBalances.forEach(function (tb) {
-      var sym = (tb.token && tb.token.symbol) ? tb.token.symbol : 'UNKNOWN';
-      result[sym] = parseFloat(tb.amount || 0).toFixed(2);
-    });
-    return result;
-  }
-
-  /**
-   * statusHTML() → renders a compact HTML status card for embedding in
-   * Autonoma's welcome panel and AI Smart Wallet Mission Control.
-   */
-  /**
-   * provision() — calls POST /api/agent/provision to create a per-user
-   * Circle wallet on Arc Mainnet. Idempotent: safe to call multiple times.
-   * Returns { ok, address, walletId, alreadyProvisioned, error }.
-   */
-  async function provision() {
-    try {
-      // Build headers — always include credentials (cookie) and also pass
-      // the session token as Authorization: Bearer so the backend can
-      // authenticate even if the HttpOnly cookie was not forwarded
-      // (e.g. SameSite restrictions, expired cookie, browser quirks).
-      var headers = { 'Content-Type': 'application/json' };
-      try {
-        var tok = null;
-        // AuthManager is the canonical name (auth.js registers as window.AuthManager).
-        // Auth is a legacy alias some pages may also set — try both.
-        if (!tok && typeof AuthManager !== 'undefined' && typeof AuthManager.getSessionToken === 'function') {
-          tok = AuthManager.getSessionToken();
-        }
-        if (!tok && typeof Auth !== 'undefined' && typeof Auth.getSessionToken === 'function') {
-          tok = Auth.getSessionToken();
-        }
-        // Fallback: sessionStorage key used by auth.js (_saveToken stores under 'elligente_st')
-        if (!tok) {
-          try { tok = sessionStorage.getItem('elligente_st') || null; } catch (_) {}
-        }
-        // Fallback: legacy localStorage shape { token: '...' }
-        if (!tok) {
-          try {
-            var raw = localStorage.getItem('elligente_session');
-            if (raw) { var parsed = JSON.parse(raw); if (parsed && parsed.token) tok = parsed.token; }
-          } catch (_) {}
-        }
-        // Last resort: elligente_sid cookie (only visible when not HttpOnly)
-        if (!tok) {
-          try {
-            var cm = document.cookie.match(/elligente_sid=([^;]+)/);
-            if (cm) tok = cm[1];
-          } catch (_) {}
-        }
-        if (tok) headers['Authorization'] = 'Bearer ' + tok;
-      } catch (_e) {}
-      var resp = await fetch('/api/agent/provision', {
-        method: 'POST',
-        credentials: 'include',
-        headers: headers,
+  function reset() {
+    generation++;
+    cache = {};
+    if (expiry) clearTimeout(expiry);
+    if (generation > 1) {
+      mounts().forEach(el=>{ el.textContent = 'Checking Circle wallet…'; });
+      indicators();
+      // Let the caller finish a login/logout or network switch first.
+      const stamp = generation;
+      Promise.resolve().then(()=>{
+        if (stamp !== generation) return;
+        emit('agent:identity');
+        if (mounts().length) getStatus();
       });
-      var data = await resp.json();
-      if (resp.ok && data.ok) {
-        // Bust cache so next mount/refresh picks up the new wallet
-        _cache.status = null;
-      }
+    }
+  }
+  window.addEventListener?.('autonoma:identity',identity);
+
+  async function call(path,method='GET') {
+    const stamp = identity();
+    const headers = {Accept:'application/json'};
+    if (session) headers.Authorization = 'Bearer '+session;
+    try {
+      const options = {headers,method,credentials:'same-origin',cache:'no-store',redirect:'error'};
+      if (method==='GET' && window.AbortSignal?.timeout) options.signal = window.AbortSignal.timeout(35000);
+      const res = await fetch('/api/agent/'+path,options);
+      const data = await res.json();
+      if (stamp !== identity()) return {ok:false,error:'session_changed'};
+      if (!res.ok || data?.ok!==true)
+        return {ok:false,error:res.status===401 ? 'invalid_session' : data?.error || 'network_unavailable'};
       return data;
-    } catch (e) {
-      return { ok: false, error: e.message || 'Network error' };
+    } catch (_) {
+      return {ok:false,error:'network_unavailable'};
     }
   }
 
-  async function statusHTML() {
-    var s = await getStatus();
-    if (!s || s.ok === false || s.error) {
-      var errMsg = (s && s.error) ? s.error : 'Could not reach /api/agent — check Cloudflare secrets';
-      // Distinguish "not configured" (server secrets missing) from "no wallet yet"
-      var noWallet = s && (s.status === 503 || (s.error && s.error.indexOf('not configured') !== -1));
-      if (!noWallet && s && s.error && s.error.indexOf('wallet') !== -1) noWallet = true;
-      return '<div class="caw-card caw-unconfigured">' +
-        '<div class="caw-card-icon"><i class="ti ti-robot-off"></i></div>' +
-        '<div class="caw-card-body">' +
-          '<div class="caw-card-title">Circle AI Smart Wallet</div>' +
-          '<div class="caw-card-sub">' + errMsg + '</div>' +
-        '</div></div>';
-    }
-
-    // User doesn't have a personal wallet yet — show Create My Wallet CTA
-    // (needsProvision comes from the backend; isPerUser === false means using platform fallback)
-    if (s.needsProvision || (!s.isPerUser && s.isPerUser !== undefined)) {
-      // Check if the user has an active session — if not, show login prompt instead
-      var hasSession = false;
-      try {
-        if (typeof AuthManager !== 'undefined' && typeof AuthManager.getSessionToken === 'function') {
-          hasSession = !!AuthManager.getSessionToken();
-        }
-        if (!hasSession && typeof Auth !== 'undefined' && typeof Auth.getSessionToken === 'function') {
-          hasSession = !!Auth.getSessionToken();
-        }
-        if (!hasSession) {
-          try { hasSession = !!(sessionStorage.getItem('elligente_st')); } catch(_) {}
-        }
-      } catch(_) {}
-
-      // Not logged in — prompt to sign in first
-      if (!hasSession) {
-        return '<div class="caw-card" style="flex-direction:column;align-items:flex-start;gap:10px;border-color:rgba(245,158,11,.3);background:rgba(245,158,11,.05)">' +
-          '<div style="display:flex;align-items:center;gap:10px;width:100%">' +
-            '<div class="caw-card-icon" style="color:var(--yellow)"><i class="ti ti-lock" style="font-size:22px"></i></div>' +
-            '<div class="caw-card-body">' +
-              '<div class="caw-card-title">Sign in to activate your AI Wallet</div>' +
-              '<div class="caw-card-sub">Create an account or sign in with your email to get your personal Circle wallet on Arc Mainnet.</div>' +
-            '</div>' +
-          '</div>' +
-          '<button onclick="if(typeof authOpen===\'function\'){authOpen()}else if(typeof showAuthModal===\'function\'){showAuthModal()}else{document.querySelector(\'[data-action=login],#auth-trigger,[onclick*=login],[onclick*=auth]\')?.click()}" ' +
-            'style="background:linear-gradient(135deg,#f59e0b,#d97706);color:#fff;border:none;border-radius:6px;padding:8px 18px;font-size:10.5px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px">' +
-            '<i class="ti ti-login"></i>Sign in / Create Account' +
-          '</button>' +
-        '</div>';
-      }
-
-      // Logged in but no wallet yet — show Create My Wallet button
-      return '<div style="display:flex;flex-direction:column;gap:8px">' +
-        '<div class="caw-card" style="flex-direction:column;align-items:flex-start;gap:10px;border-color:rgba(39,117,202,.35);background:rgba(39,117,202,.07)">' +
-          '<div style="display:flex;align-items:center;gap:10px;width:100%">' +
-            '<div class="caw-card-icon" style="color:#2775ca"><i class="ti ti-wallet-plus" style="font-size:22px"></i></div>' +
-            '<div class="caw-card-body">' +
-              '<div class="caw-card-title">Create Your Personal AI Wallet</div>' +
-              '<div class="caw-card-sub">Get your own Circle wallet on Arc Mainnet for Autonoma operations — no seed phrase, no private key to manage.</div>' +
-            '</div>' +
-          '</div>' +
-          '<div style="width:100%;padding:10px 12px;border-radius:8px;background:rgba(39,117,202,.06);border:1px solid rgba(39,117,202,.15)">' +
-            '<div style="font-size:8.5px;color:var(--muted2);margin-bottom:8px;display:flex;flex-wrap:wrap;gap:12px">' +
-              '<span><i class="ti ti-check" style="color:var(--green)"></i> Arc Mainnet</span>' +
-              '<span><i class="ti ti-check" style="color:var(--green)"></i> Circle Developer-Controlled</span>' +
-              '<span><i class="ti ti-check" style="color:var(--green)"></i> No seed phrase</span>' +
-              '<span><i class="ti ti-check" style="color:var(--green)"></i> Autonoma-ready</span>' +
-            '</div>' +
-            '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
-              '<button id="caw-create-btn" onclick="CircleAgent._handleCreate(this)" ' +
-                'style="background:linear-gradient(135deg,#2775ca,#1a5fa8);color:#fff;border:none;border-radius:6px;padding:8px 18px;font-size:10.5px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px;box-shadow:0 2px 8px rgba(39,117,202,.3)">' +
-                '<i class="ti ti-wallet-plus"></i>Create My Wallet' +
-              '</button>' +
-              '<span style="font-size:8px;color:var(--muted2)">Free · Instant · Arc Mainnet</span>' +
-            '</div>' +
-          '</div>' +
-        '</div>' +
-      '</div>';
-    }
-    if (s.paused) {
-      return '<div class="caw-card caw-paused">' +
-        '<div class="caw-card-icon" style="color:var(--yellow)"><i class="ti ti-pause-circle"></i></div>' +
-        '<div class="caw-card-body">' +
-          '<div class="caw-card-title">Circle AI Smart Wallet <span class="caw-badge paused">Paused</span></div>' +
-          '<div class="caw-card-sub">Kill switch active — transfers are blocked</div>' +
-        '</div></div>';
-    }
-    // s.balances is already the flat array from the server
-    var bals = formatBalance({ tokenBalances: s.balances || [] });
-    var balStr = Object.keys(bals).length
-      ? Object.keys(bals).map(function (k) { return '<span class="caw-bal"><b>' + bals[k] + '</b> ' + k + '</span>'; }).join(' &nbsp; ')
-      : '<span class="caw-bal muted">No balances</span>';
-    var addr = s.walletAddress || (s.wallet && s.wallet.address) || '';
-    var addrShort = addr ? (addr.slice(0,6) + '...' + addr.slice(-4)) : '—';
-    var walletState = s.wallet ? s.wallet.state : 'UNKNOWN';
-    var stateCls = walletState === 'LIVE' ? 'live' : walletState === 'FROZEN' ? 'frozen' : 'pending';
-    return '<div class="caw-card caw-live">' +
-      '<div class="caw-card-icon" style="color:#2775ca"><img src="/assets/tokens/usdc/Symbol/USDC-symbol.png" style="width:28px;height:28px;border-radius:50%" alt="USDC"></div>' +
-      '<div class="caw-card-body">' +
-        '<div class="caw-card-title">Circle AI Smart Wallet <span class="caw-badge ' + stateCls + '">' + walletState + '</span></div>' +
-        '<div class="caw-card-addr" title="' + addr + '">' + addrShort + ' <button onclick="navigator.clipboard.writeText(\'' + addr + '\').then(()=>toast(\'Copied\',\'success\'))" style="background:none;border:none;cursor:pointer;color:var(--muted2);font-size:9px" title="Copy"><i class="ti ti-copy"></i></button></div>' +
-        '<div class="caw-card-bals">' + balStr + '</div>' +
-      '</div>' +
-      '<button class="btn" onclick="CircleAgent.refreshCard()" style="font-size:8px;padding:3px 7px;align-self:flex-start"><i class="ti ti-refresh"></i></button>' +
-    '</div>';
+  function personal(s) {
+    return !!(s?.ok && s.isPerUser===true && !s.needsProvision && s.userId && s.userId===profileId() &&
+      s.expiresAt>Date.now() && s.walletId && s.chainId===5042 && s.wallet?.id===s.walletId &&
+      s.wallet.blockchain==='ARC' && /^0x[0-9a-f]{40}$/i.test(s.walletAddress) &&
+      s.walletAddress.toLowerCase()===s.wallet.address?.toLowerCase());
   }
 
-  /**
-   * _readCachedAddress() → the authenticated user's personal Circle wallet
-   * address from the last status call, or null when:
-   *   - Status has not been fetched yet
-   *   - needsProvision=true (user has no personal wallet)
-   *   - isPerUser=false (would be a platform/fallback wallet — never returned)
-   *
-   * SECURITY: must return null rather than a platform wallet address when the
-   * user has not provisioned their personal wallet.
-   */
   function _readCachedAddress() {
-    var s = _cache.status;
-    if (!s) return null;
-    // Only return an address when it belongs to this specific user.
-    // needsProvision=true or isPerUser=false means no personal wallet yet.
-    if (s.needsProvision || s.isPerUser === false) return null;
-    return s.walletAddress || (s.wallet && s.wallet.address) || null;
+    identity();
+    return personal(cache.status) ? cache.status.walletAddress : null;
   }
 
-  var _addressPromise = null;
-  var _lastResolveAttempt = 0;
+  async function readStatus(current) {
+    const a = auth();
+    // Only retry reads. Never replay a failed creation, proof or transfer.
+    let s = await call('status');
+    if (current !== cache) return {ok:false,error:'session_changed'};
+    if (s.error==='invalid_session' && a?.canRestoreSession?.()) {
+      const restored = await a.validateSession();
+      if (current !== cache) return {ok:false,error:'session_changed'};
+      if (restored) s = await call('status');
+      else if (a.canRestoreSession()) s = {ok:false,error:'identity_storage_unavailable'};
+    } else if (s.ok && !profileId() && a?.restoreAgentSession) {
+      const restored = await a.restoreAgentSession(s.userId);
+      if (!restored) s = {ok:false,error:'invalid_session'};
+    }
+    identity();
+    if (current !== cache) return {ok:false,error:'session_changed'};
+    if (s.ok && (!s.userId || s.userId!==profileId() || !(s.expiresAt>Date.now()))) {
+      s = {ok:false,error:'invalid_session'};
+    }
+    if (s.ok && !personal(s) && !(s.isPerUser===false && s.needsProvision && !s.walletId && !s.walletAddress)) {
+      s = {ok:false,error:'wallet_identity_conflict'};
+    }
+    const previous = current.status?.walletAddress;
+    current.status = s;
+    current.at = Date.now();
+    if (expiry) clearTimeout(expiry);
+    if (s.ok) expiry = setTimeout(()=>{
+      if (current === cache) reset();
+    }, Math.max(1,s.expiresAt-Date.now()));
+    if (previous !== s.walletAddress) emit('agent:identity');
+    indicators();
+    if (mounts().length) paint();
+    emit('circle:status');
+    return s;
+  }
 
-  /**
-   * resolveAddress() → the authenticated user's personal Circle wallet address,
-   * resolving it from the real /api/agent/status when the cache is empty.
-   *
-   * Returns null when:
-   *   - The user has not provisioned a personal wallet (needsProvision=true)
-   *   - Circle API is unreachable
-   *
-   * SECURITY: never returns a platform/fallback address — only the user's own.
-   */
+  function getStatus(force) {
+    identity();
+    if (cache.inflight) return cache.inflight;
+    const s = cache.status;
+    if (!force && s && Date.now()-cache.at<cacheMs && (!s.ok || s.expiresAt>Date.now())) return Promise.resolve(s);
+    const current = cache;
+    current.inflight = readStatus(current).finally(()=>{ delete current.inflight; });
+    return current.inflight;
+  }
   async function resolveAddress() {
-    var cached = _readCachedAddress();
-    if (cached) return cached;
-    if (_addressPromise) return _addressPromise;
-    var now = Date.now();
-    if (now - _lastResolveAttempt < 5000) return null;
-    _lastResolveAttempt = now;
-    _addressPromise = getStatus(true)
-      .then(function (s) {
-        // Only resolve when this is the user's personal wallet.
-        if (!s || s.needsProvision || s.isPerUser === false) return null;
-        return (s.walletAddress || (s.wallet && s.wallet.address)) || null;
-      })
-      .catch(function () { return null; })
-      .finally(function () { _addressPromise = null; });
-    return _addressPromise;
+    await getStatus();
+    return _readCachedAddress();
   }
-
-  /**
-   * getCachedAddress() → the cached Circle wallet address. When the cache is
-   * empty, this kicks off a non-blocking resolution against the real Circle
-   * status so the address becomes available as soon as possible, instead of
-   * treating an empty cache as "wallet does not exist".
-   */
   function getCachedAddress() {
-    var addr = _readCachedAddress();
-    if (addr) return addr;
-    try { resolveAddress(); } catch (_e) {}
-    return null;
+    const addr = _readCachedAddress();
+    if (!cache.status || (!addr && Date.now()-cache.at>=cacheMs)) getStatus();
+    return addr;
   }
 
-  /**
-   * refreshCard() — re-renders all .caw-mount elements on the page
-   */
+  async function walletRead(path) {
+    const s = await getStatus();
+    if (!personal(s)) return s.ok ? {ok:false,error:'wallet_unavailable'} : s;
+    const current = cache;
+    const data = await call(path);
+    if (current !== cache || !personal(s)) return {ok:false,error:'session_changed'};
+    if (!data.ok) {
+      if (data.error==='invalid_session') await getStatus(true);
+      return data;
+    }
+    if (!data.isPerUser || data.userId!==s.userId || data.walletId!==s.walletId ||
+        data.walletAddress!==s.walletAddress || data.chainId!==s.chainId) {
+      await getStatus(true);
+      return {ok:false,error:'wallet_identity_conflict'};
+    }
+    return data;
+  }
+  const getBalance = () => walletRead('balance');
+  const getTransactions = () => walletRead('transactions');
+  function formatBalance(data) {
+    const amounts = Object.create(null);
+    for (const row of data?.tokenBalances || data?.balances || []) {
+      if (row?.token?.symbol && /^\d+(\.\d+)?$/.test(row.amount)) amounts[row.token.symbol] = row.amount;
+    }
+    return amounts;
+  }
+
+  function readiness() {
+    identity();
+    const s = cache.status;
+    let label = 'Checking', ready = false, needsProvision = false, signIn = false;
+    if (s) {
+      if (s.error==='invalid_session' || (s.ok && (!profileId() || s.expiresAt<=Date.now()))) {
+        label = 'Sign in'; signIn = true;
+      } else if (s.error) {
+        label = ({
+          circle_not_configured:'Circle not configured',circle_credentials_rejected:'Circle access unavailable',
+          circle_record_unavailable:'Wallet verification required',wallet_provisioning:'Provisioning',
+          wallet_identity_conflict:'Wallet mismatch',wallet_network_mismatch:'Network mismatch',
+          wallet_reconciliation_required:'Verification required',identity_storage_unavailable:'Session service unavailable',
+          circle_unavailable:'Circle unavailable',circle_response_invalid:'Circle unavailable'
+        })[s.error] || 'Network unavailable';
+      } else if (s.isPerUser === false && s.needsProvision) {
+        label = s.provisioningConfigured ? 'Not provisioned' : 'Provisioning unavailable';
+        needsProvision = true;
+      } else if (!personal(s)) label = 'Verification required';
+      else if (s.paused) label = 'Paused';
+      else if (s.wallet.state!=='LIVE') label = s.wallet.state==='FROZEN' ? 'Frozen' : 'Not active';
+      else if (!Array.isArray(s.balances)) label = 'Balances unavailable';
+      else if (!s.signerConfigured) label = 'Signer unavailable';
+      else if (s.ready===true) { label = 'Ready'; ready = true; }
+      else label = 'Not ready';
+    }
+    return {label,ready,needsProvision,signIn};
+  }
+  function indicators() {
+    const r = readiness();
+    document.querySelectorAll('.aut-agent-label').forEach(el=>{
+      el.textContent = 'Circle Agent · '+r.label;
+      el.parentElement.style.color = r.ready ? 'var(--green)' : 'var(--muted2)';
+      const dot = el.previousElementSibling;
+      if (dot) dot.style.animation = r.ready ? '' : 'none';
+    });
+  }
+  function button(key,label) {
+    return '<button type="button" class="btn" data-circle="'+key+'" onclick="CircleAgent.action(this)">'+label+'</button>';
+  }
+  function card() {
+    const s = cache.status, r = readiness();
+    const addr = _readCachedAddress();
+    const actions = [];
+    let details = '';
+    if (r.signIn) {
+      details = 'Sign in to activate your AI Wallet. Your connected EVM wallet stays connected.';
+      actions.push(button('signin','Sign in / Create Account'));
+    } else if (r.needsProvision) {
+      details = 'No personal Circle wallet is linked to this account.';
+      if (s.provisioningConfigured) actions.push(button('create','Create My Wallet'));
+    } else if (addr) {
+      const balances = s.balances?.map(b=>'<span class="caw-bal"><b>'+esc(b.amount)+'</b> '+esc(b.token.symbol)+'</span>').join('');
+      details = '<div class="caw-card-addr"><span>'+esc(addr)+'</span>'+button('copy','Copy address')+
+        '<a href="https://explorer.arc.io/address/'+addr+'" target="_blank" rel="noopener noreferrer">Explorer ↗</a></div>'+
+        '<div class="caw-card-bals">'+(balances || (s.balances ? 'No balances' : 'Balances unavailable'))+'</div>';
+      actions.push(button('deposit','Deposit'),button('withdraw','Withdraw'),button('transfer','Transfer'),button('history','History'));
+      if (s.associationRecovered) actions.push(button('restore','Restore link'));
+    } else if (s) details = 'Unable to verify your personal wallet. Refresh to check again.';
+    actions.push(button('refresh','Refresh'));
+    return '<div class="caw-card '+(r.ready?'caw-live':'caw-paused')+'"><div class="caw-card-icon"><i class="ti ti-wallet"></i></div>'+
+      '<div class="caw-card-body"><div class="caw-card-title">Circle AI Smart Wallet <span class="caw-badge '+(r.ready?'live':'pending')+'">'+esc(r.label)+'</span></div>'+
+      '<div class="caw-card-sub">Arc Mainnet · 5042</div><div class="caw-card-sub">'+details+'</div>'+
+      '<div class="caw-actions">'+actions.join('')+'</div><div class="caw-history" aria-live="polite"></div></div></div>';
+  }
+  async function statusHTML(force) {
+    await getStatus(force);
+    return card();
+  }
+  function paint() {
+    const html = card();
+    mounts().forEach(el=>{ el.innerHTML = html; });
+  }
   async function refreshCard() {
-    _cache.status = null;
-    var mounts = document.querySelectorAll('.caw-mount');
-    if (!mounts.length) return;
-    var html = await statusHTML();
-    mounts.forEach(function (m) { m.innerHTML = html; });
+    await getStatus(true);
   }
-
-  /**
-   * mount(selector) — renders the status card into a selector
-   */
   async function mount(selector) {
-    var el = typeof selector === 'string' ? document.querySelector(selector) : selector;
+    const el = typeof selector==='string' ? document.querySelector(selector) : selector;
     if (!el) return;
     el.classList.add('caw-mount');
-    el.innerHTML = '<div style="font-size:9px;color:var(--muted2);padding:8px">Loading Circle AI Smart Wallet…</div>';
-    var html = await statusHTML();
-    el.innerHTML = html;
+    el.innerHTML = '<div class="caw-card-sub">Checking Circle wallet…</div>';
+    const stamp = identity();
+    const html = await statusHTML();
+    if (stamp===identity()) el.innerHTML = html;
+  }
+  function openPanel() {
+    let modal = document.getElementById('circle-agent-details');
+    if (!modal) {
+      modal = document.createElement('dialog');
+      modal.id = 'circle-agent-details';
+      modal.setAttribute('aria-label','Circle AI Smart Wallet');
+      modal.innerHTML = '<form method="dialog"><button class="btn" aria-label="Close">×</button></form><div></div>';
+      document.body.appendChild(modal);
+    }
+    modal.showModal();
+    mount(modal.lastElementChild);
+  }
+  async function history(btn) {
+    const target = btn.closest('.caw-card').querySelector('.caw-history');
+    if (target.hasChildNodes()) { target.textContent = ''; return; }
+    btn.disabled = true;
+    target.textContent = 'Loading history…';
+    const s = cache.status;
+    const data = await getTransactions();
+    btn.disabled = false;
+    if (cache.status !== s || !target.isConnected) return;
+    if (!data.ok || !Array.isArray(data.transactions)) {
+      target.textContent = 'History unavailable. Please refresh.';
+      return;
+    }
+    target.textContent = data.transactions.length ? 'Recent transactions' : 'No transactions';
+    for (const t of data.transactions) {
+      const row = document.createElement('div');
+      row.textContent = [t.createDate,t.transactionType,t.state,Array.isArray(t.amounts) && t.amounts.join(', '),t.token?.symbol].filter(Boolean).join(' · ');
+      if (/^0x[a-fA-F0-9]{64}$/.test(t.txHash)) {
+        const link = document.createElement('a');
+        link.href = 'https://explorer.arc.io/tx/'+t.txHash;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = ' Explorer ↗';
+        row.appendChild(link);
+      }
+      target.appendChild(row);
+    }
   }
 
+  // Explicit user gesture only. Both recovery and first-time creation are
+  // reconciled by the server. Never create automatically on lookup failure.
+  function provision(restore=false) {
+    identity();
+    const s = cache.status;
+    if (pendingCreate) return pendingCreate;
+    const eligible = restore ? personal(s) && s.associationRecovered : readiness().needsProvision && s.provisioningConfigured;
+    if (!eligible) return Promise.resolve({ok:false,error:'wallet_verification_required'});
+    pendingCreate = call(restore ? 'provision?mode=restore' : 'provision','POST').finally(()=>{ pendingCreate = null; });
+    return pendingCreate;
+  }
+  async function _handleCreate(btn,restore=false) {
+    const stamp = identity();
+    if (btn) btn.disabled = true;
+    try {
+      const res = await provision(restore);
+      if (stamp!==identity()) return;
+      if (res.ok && !res.alreadyProvisioned) window.AgentAuthorization?.revokeAll?.('circle_wallet_provisioned');
+      await refreshCard();
+      if (stamp!==identity()) return;
+      if (!res.ok || res.address?.toLowerCase()!==_readCachedAddress()?.toLowerCase() || !res.address)
+        window.toast?.('Wallet link could not be confirmed. Refresh to check its status.','error');
+      else window.toast?.('Personal Circle wallet verified','success');
+    } finally { if (btn) btn.disabled = false; }
+  }
+
+  async function action(btn) {
+    const key = btn.dataset.circle;
+    const close = () => btn.closest('dialog')?.close();
+    if (key==='signin') { close(); window.authOpen(true); return; }
+    if (key==='refresh') {
+      btn.disabled = true; btn.textContent = 'Checking…';
+      await refreshCard();
+      return;
+    }
+    if (key==='create' || key==='restore') return _handleCreate(btn,key==='restore');
+    const address = _readCachedAddress();
+    if (!address) return refreshCard();
+    if (key==='history') return history(btn);
+    if (key==='copy') {
+      try { await navigator.clipboard.writeText(address); window.toast?.('Address copied','success'); }
+      catch (_) { window.toast?.('Copy unavailable. Select the wallet address.','error'); }
+    }
+    if (['deposit','withdraw','transfer'].includes(key)) {
+      close();
+      window.showPage('aiwallet');
+      window.AIWallet.showTab('overview');
+      const flow = document.getElementById('aiw-fund-flow');
+      flow.value = key;
+      window.AIWallet.onFundFlowChange();
+      flow.scrollIntoView({block:'center'});
+      flow.focus({preventScroll:true});
+    }
+  }
   /* ── CSS (injected once) ─────────────────────────────── */
   function _injectCSS() {
     if (document.getElementById('caw-styles')) return;
@@ -342,6 +345,10 @@
       '.caw-card.caw-live{border-color:rgba(39,117,202,.3);background:rgba(39,117,202,.06)}',
       '.caw-card.caw-paused{border-color:rgba(245,158,11,.3);background:rgba(245,158,11,.05)}',
       '.caw-card.caw-unconfigured{border-color:var(--border);opacity:.7}',
+      '.caw-card-body,.caw-history{overflow-wrap:anywhere}.caw-card-title,.caw-card-addr,.caw-actions{display:flex;flex-wrap:wrap;gap:5px;align-items:center}',
+      '.caw-actions{margin-top:4px}.caw-card .btn,#circle-agent-details .btn{font-size:9px;padding:4px 7px;display:inline-flex;width:auto}',
+      '.caw-history{font-size:9px;max-height:155px;overflow:auto}.caw-history>div{padding:4px 0;border-top:1px solid var(--border)}',
+      '.caw-card a{color:var(--blue);font-size:9px}#circle-agent-details{background:var(--card);color:var(--text);width:min(440px,90vw);border:1px solid var(--border);border-radius:10px}#circle-agent-details form{text-align:right}#circle-agent-details::backdrop{background:rgba(0,0,0,.65)}',
       '.caw-card-icon{font-size:22px;flex-shrink:0}',
       '.caw-card-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}',
       '.caw-card-title{font-size:10px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:6px}',
@@ -364,62 +371,9 @@
     _injectCSS();
   }
 
-  /**
-   * _handleCreate(btn) — called by the "Create My Wallet" button.
-   * Shows a loading state, calls provision(), then refreshes all cards.
-   */
-  async function _handleCreate(btn) {
-    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="ti ti-loader-2" style="animation:spin 1s linear infinite"></i> Creating…'; }
-    try {
-      var res = await provision();
-      if (res && res.ok) {
-        var msg = res.alreadyProvisioned
-          ? 'Wallet already exists: ' + (res.address ? res.address.slice(0,6) + '…' + res.address.slice(-4) : '')
-          : 'Wallet created on Arc Mainnet: ' + (res.address ? res.address.slice(0,6) + '…' + res.address.slice(-4) : '');
-        // Revoke any stale authorizations that were bound to an old/internal wallet address.
-        // The user now has a Circle wallet; old auths with a different agentWallet would
-        // trigger agent_wallet_mismatch on the first execution attempt.
-        try {
-          if (typeof AgentAuthorization !== 'undefined' && typeof AgentAuthorization.revokeAll === 'function') {
-            AgentAuthorization.revokeAll('circle_wallet_provisioned');
-          }
-        } catch(_e) {}
-        try { if (typeof toast === 'function') toast(msg, 'success'); } catch(_e){}
-        await refreshCard();
-      } else {
-        // Surface the exact backend error so the user (and developer) can see what failed
-        var errMsg = (res && res.error) ? res.error : 'Wallet creation failed';
-        // Add session context to help diagnose auth failures
-        var hasTok = false;
-        try {
-          if (typeof AuthManager !== 'undefined') hasTok = !!AuthManager.getSessionToken();
-          if (!hasTok) { try { hasTok = !!(sessionStorage.getItem('elligente_st')); } catch(_){} }
-        } catch(_) {}
-        var fullErr = errMsg + (errMsg.indexOf('Unauthorized') !== -1 ? (hasTok ? ' (token present but rejected)' : ' (not logged in — sign in first)') : '');
-        try { if (typeof toast === 'function') toast(fullErr, 'error'); } catch(_e){}
-        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="ti ti-wallet-plus"></i>Create My Wallet'; }
-      }
-    } catch(e) {
-      try { if (typeof toast === 'function') toast('Error: ' + (e.message || e), 'error'); } catch(_e){}
-      if (btn) { btn.disabled = false; btn.innerHTML = '<i class="ti ti-wallet-plus"></i>Create My Wallet'; }
-    }
-  }
-
-  /* ── Exports ─────────────────────────────────────────── */
-  var API = {
-    getStatus: getStatus,
-    getBalance: getBalance,
-    getTransactions: getTransactions,
-    formatBalance: formatBalance,
-    statusHTML: statusHTML,
-    getCachedAddress: getCachedAddress,
-    resolveAddress: resolveAddress,
-    refreshCard: refreshCard,
-    mount: mount,
-    provision: provision,
-    _handleCreate: _handleCreate,
+  window.CircleAgent = {
+    getStatus, getBalance, getTransactions, formatBalance, statusHTML,
+    peekAddress:_readCachedAddress, getCachedAddress, resolveAddress,
+    refreshCard, mount, provision, _handleCreate, readiness, action, openPanel
   };
-
-  if (typeof window !== 'undefined') window.CircleAgent = API;
-  else if (typeof globalThis !== 'undefined') globalThis.CircleAgent = API;
 })();
