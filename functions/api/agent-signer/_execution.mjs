@@ -39,7 +39,7 @@ export async function isPaused(env) {
         try { rec = JSON.parse(raw); } catch (_) { rec = { paused: true }; }
         if (rec && rec.paused) return { paused: true, source: 'kv', reason: rec.reason || null };
       }
-    } catch (_) {}
+    } catch (_) { return { paused:true, source:'pause_status_unavailable' }; }
   }
   return { paused: false, source: null };
 }

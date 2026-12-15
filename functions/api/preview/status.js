@@ -1,3 +1,4 @@
+import {capabilities} from '../agent/index.js';
 import {paymentReady} from '../../lib/payment-coordination.mjs';
 import {challenge} from '../../lib/auth-challenge.mjs';
 import {resolveProvider} from '../_ai/orchestrator.js';
@@ -24,6 +25,9 @@ async function diagnostics(env) {
     mailConfigured:!!(env.RESEND_API_KEY && env.MAIL_FROM?.trim()),
     authChallenge:authStatus === 200,
     paymentLockBinding:!!env.PAYMENT_LOCK,
+    // The legacy flag describes the platform wallet only. Personal wallets
+    // never require a global wallet ID or platform address.
+    circlePersonal:capabilities(env),
     circleManagedConfigured:!!(env.CIRCLE_API_KEY && env.CIRCLE_ENTITY_SECRET &&
       env.CIRCLE_WALLET_ID && /^0x[0-9a-f]{40}$/i.test(env.CIRCLE_WALLET_ADDRESS || '')),
     registration:!!(env.AUTH_KV && env.AUTH_SECRET && env.RESEND_API_KEY && env.MAIL_FROM?.trim() &&

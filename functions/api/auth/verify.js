@@ -3,7 +3,7 @@ import { challenge, fingerprint } from '../../lib/auth-challenge.mjs';
 import { ethers } from 'ethers';
 
 import { getAuthCors } from './_cors.mjs';
-import { createUserWallet } from '../agent-signer/_circle.js';
+import { resumeProvisioning } from '../agent/provision.js';
 
 // SECURITY: responses use a per-request CORS allowlist (see _cors.mjs).
 function mkJson(corsHeaders) {
@@ -225,21 +225,9 @@ async function _handleVerify(context) {
     };
   }
 
-  // Provision a per-user Circle developer-controlled wallet on new registration.
-  // Graceful: if Circle is not configured or fails, registration still succeeds.
-  // The wallet can be provisioned later via POST /api/agent/provision.
-  if (!preview && !existingRaw && !user.circleWalletId) {
-    console.log('[AUTH/verify] step:circle_create_start');
-    try {
-      const circleWallet = await createUserWallet(env, user.id);
-      user.circleWalletId = circleWallet.walletId;
-      user.circleWalletAddress = circleWallet.address;
-      console.log('[AUTH/verify] step:circle_create_ok');
-    } catch (circleErr) {
-      // Non-fatal: log and continue. User can provision later via POST /api/agent/provision.
-      console.warn('[AUTH/verify] step:circle_create_skip');
-    }
-  }
+  // Persist the immutable account and session before any external effect.
+  // A subsequent verified login can resume this explicit signup intent.
+  if (!existingRaw) user.circleNeedsProvision = true;
 
   console.log('[AUTH/verify] step:kv_save_start');
   await KV.put(`user:${normalizedEmail}`, JSON.stringify(user));
@@ -257,6 +245,7 @@ async function _handleVerify(context) {
   }), { expirationTtl: 86400 });
   console.log('[AUTH/verify] step:session_ok isNew=' + !existingRaw);
 
+  const provisioning = await resumeProvisioning(context,user,sessionToken);
   const corsH = getAuthCors(request, env);
   const responseHeaders = Object.assign({
     'Content-Type': 'application/json',
@@ -266,6 +255,7 @@ async function _handleVerify(context) {
   return new Response(JSON.stringify({
     ok: true,
     isNewUser: !existingRaw,
+    provisioning,
     sessionToken,
     profile: {
       id: user.id,

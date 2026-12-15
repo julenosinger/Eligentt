@@ -111,18 +111,17 @@ async function fetchEntityPublicKey(env) {
   // Correct endpoint per Circle API docs: GET /v1/w3s/config/entity/publicKey
   // (the legacy /config/entity endpoint returns only appId, not publicKey)
   const resp = await fetch(W3S_BASE + '/config/entity/publicKey', {
-    method: 'GET',
+    method: 'GET', redirect:'error', signal:AbortSignal.timeout(6000),
     headers: { Authorization: 'Bearer ' + creds.apiKey, 'Content-Type': 'application/json' },
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    const msg = (data && (data.message || data.error)) || resp.status;
-    throw new Error('Circle entity publicKey failed (' + msg + ')');
+    throw Error('Circle entity key unavailable ('+resp.status+')');
   }
   // Response shape: { data: { publicKey: "-----BEGIN PUBLIC KEY-----..." } }
   const pub = (data && data.data && data.data.publicKey) || (data && data.publicKey) || null;
   if (!pub) {
-    throw new Error('Circle entity publicKey missing — raw: ' + JSON.stringify(data).slice(0, 300));
+    throw Error('Circle entity key missing');
   }
   return pub;
 }
@@ -130,6 +129,7 @@ async function fetchEntityPublicKey(env) {
 // Encrypt the entity secret with Circle's entity public key (RSA-OAEP/SHA-256).
 async function encryptEntitySecret(env) {
   const creds = getCredentials(env);
+  if (!/^(?:0x)?[a-f0-9]{64}$/i.test(creds.entitySecret)) throw Error('Invalid entity secret format');
   const pubPem = await fetchEntityPublicKey(env);
   const key = await crypto.subtle.importKey(
     'spki',
@@ -453,7 +453,7 @@ function randomUUID() {
   return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20,32)}`;
 }
 
-async function createUserWallet(env, userId, userEmail) {
+async function createUserWallet(env, userId, userEmail, beforeSubmit) {
   const creds = getCredentials(env);
   if (!creds.apiKey || !creds.entitySecret) {
     throw new Error('Circle API key or entity secret not configured');
@@ -478,20 +478,17 @@ async function createUserWallet(env, userId, userEmail) {
       name: 'Elligentt',
     };
     const wsResp = await fetch(W3S_BASE + '/developer/walletSets', {
-      method: 'POST',
+      method: 'POST', redirect:'error', signal:AbortSignal.timeout(8000),
       headers: { Authorization: 'Bearer ' + creds.apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify(wsBody),
     });
     const wsData = await wsResp.json().catch(() => ({}));
     if (!wsResp.ok) {
-      const detail = JSON.stringify(wsData).slice(0, 400);
-      throw new Error('Circle walletSet creation failed: ' +
-        ((wsData && (wsData.message || wsData.error)) || wsResp.status) +
-        ' | circle response: ' + detail);
+      throw Error('Circle wallet set unavailable ('+wsResp.status+')');
     }
     resolvedWalletSetId = wsData && wsData.data && wsData.data.walletSet && wsData.data.walletSet.id;
     if (!resolvedWalletSetId) {
-      throw new Error('Circle walletSet id missing in response: ' + JSON.stringify(wsData).slice(0, 200));
+      throw Error('Circle wallet set ID missing');
     }
   }
 
@@ -511,21 +508,19 @@ async function createUserWallet(env, userId, userEmail) {
     count: 1,
     metadata: [{ name: userEmail || userId, refId: userId }],
   };
+  await beforeSubmit();
   const resp = await fetch(W3S_BASE + '/developer/wallets', {
-    method: 'POST',
+    method: 'POST', redirect:'error', signal:AbortSignal.timeout(10000),
     headers: { Authorization: 'Bearer ' + creds.apiKey, 'Content-Type': 'application/json' },
     body: JSON.stringify(walletBody),
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    const detail = JSON.stringify(data).slice(0, 400);
-    throw new Error('Circle wallet creation failed: ' +
-      ((data && (data.message || data.error)) || resp.status) +
-      ' | circle response: ' + detail);
+    throw Error('Circle wallet request failed ('+resp.status+')');
   }
   const wallets = data && data.data && data.data.wallets;
-  if (!wallets || wallets.length === 0) {
-    throw new Error('Circle wallet creation returned no wallets: ' + JSON.stringify(data).slice(0, 200));
+  if (!Array.isArray(wallets) || wallets.length !== 1) {
+    throw Error('Unexpected wallet count');
   }
   const w = wallets[0];
   return {

@@ -36,11 +36,14 @@ export async function onRequest({request,env,next}) {
       !(url.pathname === '/api/auth/session' && request.method === 'DELETE')) {
     const bearer = request.headers.get('Authorization')?.match(/^Bearer (\S+)$/i)?.[1];
     const cookie = request.headers.get('Cookie')?.match(/(?:^|;\s*)elligente_sid=([^;]+)/)?.[1];
-    if (bearer && cookie && cookie !== bearer) return error(401,'ambiguous_session');
+    // Only the read-only restoration endpoint resolves mixed credentials.
+    // It validates the host cookie and reports bearerMatched for tab cleanup.
+    const restore = url.pathname==='/api/auth/session' && request.method==='GET';
+    if (!restore && bearer && cookie && cookie !== bearer) return error(401,'ambiguous_session');
     if (request.headers.has('Authorization') && !bearer) return error(401,'invalid_authorization');
     if (!cookie && request.headers.get('Cookie')?.includes('elligente_sid=')) return error(401,'invalid_cookie');
-    const sid = bearer || cookie;
-    if (sid) {
+    const sid = restore ? cookie || bearer : bearer || cookie;
+    if (sid) try {
       const raw = await env.AUTH_KV.get('session:'+sid);
       const session = raw && JSON.parse(raw);
       if (!session || !session.userId || !session.email || !Number.isFinite(session.createdAt) ||
@@ -50,7 +53,7 @@ export async function onRequest({request,env,next}) {
       const user = userRaw && JSON.parse(userRaw);
       if (!user || user.id !== session.userId || (session.walletAddress &&
           user.wallet?.address?.toLowerCase() !== session.walletAddress.toLowerCase())) return error(401,'session_identity_changed');
-    }
+    } catch (_) { return error(503,'identity_storage_unavailable'); }
   }
   let response;
   try { response=await next(); }

@@ -41,6 +41,8 @@ function provider(w=wallet,b=balances,transactions=[{walletId,state:'PENDING'}])
     expect(options.method || 'GET').toBe('GET');
     expect(options.redirect).toBe('error');
     const {pathname,searchParams} = new URL(url);
+    if (pathname==='/v1/w3s/wallets' && searchParams.get('refId')===userId)
+      return Response.json({data:{wallets:[]}});
     if (pathname==='/v1/w3s/wallets/'+walletId) return Response.json({data:{wallet:w}});
     if (pathname==='/v1/w3s/wallets/'+walletId+'/balances') return Response.json({data:{tokenBalances:b}});
     if (pathname==='/v1/w3s/transactions' && searchParams.get('walletIds')===walletId)

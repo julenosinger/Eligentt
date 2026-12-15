@@ -20,6 +20,17 @@ assert.equal(production.vars.GATEWAY_ENV, 'production');
 assert.equal(preview.vars.AUTH_MODE, 'strict');
 assert.equal(preview.vars.RATE_LIMIT_MODE, 'enforce');
 assert.equal(preview.vars.TREASURY_COORDINATOR_REQUIRED, 'true');
+assert.equal(preview.vars.AUDIT, 'on');
+assert.equal(preview.vars.CIRCUIT_BREAKER, 'on');
+assert.deepEqual(Object.keys(preview.vars).sort(), [
+  'AUDIT','AUTH_MODE','CIRCUIT_BREAKER','CORE_ALLOWED_ORIGINS','GATEWAY_ENV',
+  'GATEWAY_RPC_URLS','OBSERVABILITY','RATE_LIMIT_MODE','TREASURY_COORDINATOR_REQUIRED'
+], 'Review Pages plain variables and protected remote secrets before deployment');
+assert.deepEqual(Object.fromEntries(preview.kv_namespaces.map(k=>[k.binding,k.id])), {
+  AUTH_KV:'ca3229c1268a4a88a4ca715417203af3',
+  PAYMENT_LINKS:'6f0d0f9d6b4749dba3ee690b26869032',
+  RATE_LIMIT_KV:'8b6f67579b104783808067fe7d4e9751'
+}, 'Unexpected Preview storage replacement or binding swap');
 const productionIds = new Set(production.kv_namespaces.map(k => k.id.toLowerCase()));
 const ids = new Set();
 for (const { id } of [...config.kv_namespaces, ...preview.kv_namespaces]) {

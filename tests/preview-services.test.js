@@ -1,3 +1,4 @@
+import {localCircle} from './circle-provider-fixture.mjs';
 import { AuthChallenge } from '../workers/payment-lock-preview/challenge.js';
 import { beforeAll, afterAll, afterEach, it, expect, vi } from 'vitest';
 import { Miniflare } from 'miniflare';
@@ -366,4 +367,75 @@ it('recovers an existing account only with a fresh accepted code and preserves i
   expect(saved).toMatchObject({id:user.id,wallet:user.wallet,stats:user.stats});
   expect(saved.passwordHash).toMatch(/^v2:[a-f0-9]{64}$/);
   expect((await call(env,login,'auth/login',{email,password})).status).toBe(200);
+});
+
+it('provisions once after a verified registration and reuses the same association on password login',async()=>{
+  const e=fixture(),email='new-wallet@example.invalid',password='isolated-password';
+  const code=await deliver(e,email), circle=await localCircle(e);
+  const finish=()=>call(e,verify,'auth/verify',{email,code,password});
+  const attempts=await Promise.all([finish(),finish()]);
+  expect(attempts.map(r=>r.status).sort()).toEqual([200,401]);
+  const first=attempts.find(r=>r.ok),cookie=first.headers.get('Set-Cookie').split(';')[0];
+  const created=await first.json();
+  expect(created.provisioning).toBe('requested');
+  expect(circle.posts).toHaveLength(1);
+  expect(circle.posts[0].metadata).toEqual([{refId:created.profile.id,name:created.profile.id}]);
+  const reloaded=await (await call(e,session,'auth/session',undefined,cookie)).json();
+  expect(reloaded.profile.circleWallet).toEqual({id:'wallet-0',address:circle.wallets[0].address});
+  expect((await call(e,logout,'auth/session',undefined,cookie,'DELETE')).status).toBe(200);
+  const signedIn=await (await call(e,login,'auth/login',{email,password})).json();
+  expect(signedIn.profile.circleWallet).toEqual(reloaded.profile.circleWallet);
+  expect(circle.posts).toHaveLength(1);
+});
+
+it('resumes the verified signup intent on first login when Circle was unavailable at signup',async()=>{
+  const e=fixture(),email='resume@example.invalid',password='resume-password';
+  const code=await deliver(e,email);
+  const created=await (await call(e,verify,'auth/verify',{email,code,password})).json();
+  expect(created.provisioning).toBe('not_configured');
+  expect(created.profile.circleWallet).toBeNull();
+  const circle=await localCircle(e);
+  const signIn=()=>call(e,login,'auth/login',{email,password});
+  expect((await signIn()).ok).toBe(true);
+  expect((await (await signIn()).json()).profile.circleWallet).toMatchObject({id:'wallet-0'});
+  expect(circle.posts).toHaveLength(1);
+  expect(circle.posts[0].metadata[0].refId).toBe(created.profile.id);
+});
+
+it('personal capabilities require neither global wallet nor a shared wallet set and expose no secret',async()=>{
+  const e=fixture();
+  await localCircle(e);
+  const r=await call(e,status,'preview/status');
+  const body=await r.json();
+  expect(body).toMatchObject({circleManagedConfigured:false,circlePersonal:{
+    configured:true,provisioningConfigured:true,signerConfigured:true}});
+  for (const k of ['CIRCLE_API_KEY','CIRCLE_ENTITY_SECRET','AGENT_SIGNER_PROOF_SECRET'])
+    expect(JSON.stringify(body)).not.toContain(e[k]);
+});
+
+it.each(['MAIL_FROM','RESEND_API_KEY'])('fails registration only for missing %s and keeps existing sessions active',async k=>{
+  const e=fixture();
+  delete e[k];
+  expect((await call(e,register,'auth/register',{email:'mail@example.invalid'})).status).toBe(503);
+  expect((await call(e,session,'auth/session',undefined,owner)).status).toBe(200);
+  const caps=await (await call(e,status,'preview/status')).json();
+  expect(caps).toMatchObject({registration:false,sessions:true,billingStorage:true,paymentLock:true});
+});
+
+it('Preview middleware restores a validated cookie despite a stale bearer and keeps mixed writes forbidden',async()=>{
+  const env=fixture();
+  const headers={Cookie:owner,Authorization:'Bearer '+'b'.repeat(64)};
+  const request=new Request(origin+'/api/auth/session',{headers});
+  const restored=await onRequest({env,request,next:()=>session({env,request})});
+  expect(await restored.json()).toMatchObject({ok:true,bearerMatched:false,profile:{id:'a'}});
+  for(const path of ['payment-links','agent-signer/authorize','autonoma2/chat']){
+    const next=vi.fn();
+    const r=await onRequest({env,request:new Request(origin+'/api/'+path,{headers,method:'POST'}),next});
+    expect(r.status).toBe(401);
+    expect(next).not.toHaveBeenCalled();
+  }
+  env.AUTH_KV.get=async()=>{throw Error('internal identity details');};
+  const r=await onRequest({env,request,next:vi.fn()});
+  expect(r.status).toBe(503);
+  expect(await r.json()).toEqual({ok:false,error:'identity_storage_unavailable'});
 });

@@ -11,7 +11,7 @@ import { verifySession } from './_session.mjs';
 
 export async function onRequestGet(context) {
   const { request, env } = context;
-  if (!env.CIRCLE_API_KEY || !env.CIRCLE_ENTITY_SECRET) {
+  if (!env.CIRCLE_API_KEY?.trim() || !/^(?:0x)?[0-9a-f]{64}$/i.test(env.CIRCLE_ENTITY_SECRET || '')) {
     return json({ ok: true, available: false, address: null, reason: 'circle_not_configured' }, 200, env, request);
   }
 

@@ -4,15 +4,6 @@ function mkJson(headers) {
   return (data, status = 200) => new Response(JSON.stringify(data), { status, headers });
 }
 
-function extractToken(request) {
-  const authHeader = request.headers.get('Authorization') || '';
-  const bearer = authHeader.replace('Bearer ', '').trim();
-  if (bearer && bearer.length >= 32) return bearer;
-  const cookieHeader = request.headers.get('Cookie') || '';
-  const match = cookieHeader.match(/elligente_sid=([^;]+)/);
-  return match ? match[1].trim() : '';
-}
-
 export async function onRequestOptions(context) {
   return new Response(null, { status: 204, headers: getAuthCors(context.request, context.env) });
 }
@@ -107,7 +98,11 @@ export async function onRequestDelete(context) {
   const KV = env.AUTH_KV;
   if (!KV) return json({ error: 'AUTH_KV not configured' }, 503);
 
-  const token = extractToken(request);
+  const cookie = request.headers.get('Cookie')?.match(/(?:^|;\s*)elligente_sid=([^;]+)/)?.[1]?.trim();
+  const bearer = request.headers.get('Authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
+  // A delayed logout from tab A must never revoke tab B's newer login.
+  if (cookie && bearer && cookie !== bearer) return json({error:'Session identity changed'},409);
+  const token = cookie || bearer;
   if (token && token.length >= 32) {
     await KV.delete(`session:${token}`);
     await KV.delete(`unlock:${token}`);
