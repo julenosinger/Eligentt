@@ -43,6 +43,7 @@ export function flags(env) {
  */
 export function resolveProvider(env, requestedId) {
   const f = flags(env);
+  if (requestedId != null && typeof requestedId !== 'string') return {ok:false,code:'invalid_provider',message:'Invalid provider'};
   const req = (requestedId || '').toLowerCase();
 
   // GLOBAL GATE FIRST — AUTONOMA_AI_ENABLED=false blocks ALL provider calls,
@@ -89,6 +90,7 @@ function resolveModel(provider, requestedModel) {
 
 function mapProviderError(status, bodyText) {
   const snippet = (bodyText || '').slice(0, 200);
+  if (status === 402) return { code:'insufficient_credit', status:502, message:'Provider credit unavailable' };
   if (status === 401 || status === 403) return { code: 'auth_error', status: 502, message: 'AI provider auth failed', detail: snippet };
   if (status === 429) return { code: 'rate_limited', status: 502, message: 'AI provider rate limited', detail: snippet };
   if (status >= 500) return { code: 'provider_error', status: 502, message: 'AI provider error', detail: snippet };
@@ -158,7 +160,7 @@ export async function generate(env, opts) {
   let upstream;
   try {
     upstream = await fetch(req.url, {
-      method: 'POST',
+      method: 'POST', redirect: 'manual',
       headers: { 'Content-Type': 'application/json', ...resolution.provider.authHeaders(apiKey) },
       body: JSON.stringify(req.body),
       signal: ctrl.signal,
@@ -239,7 +241,7 @@ async function _fallbackGenerate(env, opts, failedProviderId, requestId) {
   let upstream;
   try {
     upstream = await fetch(req.url, {
-      method: 'POST',
+      method: 'POST', redirect: 'manual',
       headers: { 'Content-Type': 'application/json', ...fb.authHeaders(apiKey) },
       body: JSON.stringify(req.body),
       signal: ctrl.signal,
@@ -310,7 +312,7 @@ export async function stream(env, opts) {
   let upstream;
   try {
     upstream = await fetch(req.url, {
-      method: 'POST',
+      method: 'POST', redirect: 'manual',
       headers: { 'Content-Type': 'application/json', ...resolution.provider.authHeaders(apiKey) },
       body: JSON.stringify(req.body),
       signal: ctrl.signal,

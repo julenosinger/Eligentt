@@ -1,0 +1,121 @@
+// Run against the actual built UI. Every request stays inside the fixture.
+import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+import { serveOffline } from '../offline-assets.mjs';
+
+const started=Date.now();
+const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--disable-gpu']});
+console.log('Chromium launch (ms)',Date.now()-started);
+const errors=[],missing=[],writes=[],messages=[];
+try {
+  const page=await browser.newPage({viewport:{width:360,height:866},locale:'pt-BR',timezoneId:'America/Sao_Paulo',serviceWorkers:'block'});
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.routeWebSocket('**/*',ws=>ws.close());
+  await page.route('**/*',async route=>{
+    const req=route.request(),u=new URL(req.url());
+    if(u.pathname==='/api/autonoma2/chat'){
+      const body=req.postDataJSON();
+      const text=body.messages.at(-1).content;
+      messages.push(body);
+      if(text==='Resposta tardia')await new Promise(resolve=>setTimeout(resolve,500));
+      if(text==='Sessão de teste')return route.fulfill({status:401,json:{error:'invalid_session'}});
+      const content=text==='Resposta tardia'?'STALE_FIXTURE':'Texto de demonstração. '.repeat(140);
+      const data='data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\ndata: [DONE]\n\n';
+      return route.fulfill({contentType:'text/event-stream',body:data}).catch(e=>{
+        if(text!=='Resposta tardia')throw e;
+      });
+    }
+    if(req.method()!=='GET' && /^\/api\/(?:agent\/|agent-signer|auth\/|payments|gateway\/execute)/.test(u.pathname))writes.push(u.pathname);
+    return serveOffline(route,undefined,missing);
+  });
+  await page.addInitScript(()=>localStorage.setItem('elligente_owner_mode','1'));
+  await page.goto('http://localhost/');
+  const firstLineFits=await page.evaluate(()=>{
+    // Slow startup can run the first autosize while a different page is active.
+    window.autGrowComposer();
+    window.fixture={id:'A',submitted:0};
+    walletAddress='0x'+'5'.repeat(40);
+    AuthManager.isAuthenticated=()=>true;
+    AuthManager.getProfile=()=>({id:fixture.id});
+    AgentScheduleExecutor.stop();
+    CircleAgent.peekAddress=CircleAgent.getCachedAddress=()=>'0x'+'4'.repeat(40);
+    CircleAgent.getStatus=async()=>({ok:true,isPerUser:true,ready:true,chainId:5042,walletAddress:CircleAgent.peekAddress()});
+    RecipientRegistry.refresh=()=>{};
+    RecipientRegistry.list=()=>[{name:'João',addr:'0x'+'1'.repeat(40),chainId:'Arc_Mainnet'}];
+    AIWallet.submitIntent=()=>{fixture.submitted++;throw Error('Unexpected submission');};
+    dispatchEvent(new Event('autonoma:identity'));
+    showPage('autonoma');
+    autonomaInit();
+    autonomaNewChat();
+    const input=document.getElementById('aut-input');
+    const css=getComputedStyle(input);
+    return input.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom) >= Math.floor(parseFloat(css.lineHeight)) - 2;
+  });
+  assert.ok(firstLineFits,'The first English prompt should fit before typing');
+  assert.equal(await page.locator('#aut-welcome .aut-cap-chip').count(),7);
+  // A Portuguese browser must not silently change Elligentt's English UI.
+  const welcome=await page.locator('#aut-welcome').innerText();
+  assert.match(welcome,/Hello! I'm Autonoma/);
+  assert.match(welcome,/My Balance/);
+  assert.match(welcome,/History/);
+  assert.equal(await page.locator('#aut-input').getAttribute('placeholder'),'Ask the Agent…');
+  assert.equal(await page.evaluate(()=>AutonomaConversation.language()),'en');
+  const input=page.locator('#aut-input');
+  async function say(text,match) {
+    const count=await page.locator('#aut-messages .aut-msg.ai').count();
+    await input.fill(text);
+    await input.press('Enter');
+    await page.waitForFunction(n=>!document.getElementById('aut-typing') &&
+      document.querySelectorAll('#aut-messages .aut-msg.ai').length>n,count);
+    assert.match(await page.locator('#aut-messages .aut-msg.ai').last().innerText(),match);
+  }
+  await say('Quero enviar 10 USDC.',/Para quem/);
+  await say('Para João.',/João/);
+  assert.equal(await page.locator('.aut-hist-item .aut-rc-badge').count(),0);
+  const old=page.locator('#aut-messages button[onclick*="autReviewDraft"]').first();
+  await say('Altere para 15.',/15 USDC/);
+  assert.equal(await old.innerText(),'Authorize via AI Smart Wallet');
+  await old.evaluate(button=>button.click());
+  assert.match(await page.locator('#aut-messages .aut-msg.ai').last().innerText(),/current draft/);
+  await say('Amanhã às 10 horas.',/10:00/);
+  assert.equal(messages.length,0);
+  await page.evaluate(()=>autonomaNewChat());
+  await say('Send 10 USDC to João.',/Draft/);
+  await say('Make it 15.',/15 USDC/);
+  await say('Schedule this payment for next Friday at 10.',/Authorize schedule/);
+  await page.evaluate(()=>autonomaNewChat());
+  await say('Explique como funcionam as redes.',/demonstração/);
+  await say('Sessão de teste',/Sign in again/);
+  for(const height of [866,495]){
+    await page.setViewportSize({width:360,height});
+    await input.focus();
+    const dims=await page.evaluate(()=>{
+      const rect=document.querySelector('#aut-input').getBoundingClientRect();
+      const chat=document.querySelector('#aut-messages');
+      const nav=document.querySelector('#mobile-bottom-nav').getBoundingClientRect();
+      const controls=[...document.querySelectorAll('#page-autonoma .aut-input-area button, #aut-input')].filter(el=>el.offsetWidth);
+      const reachable=controls.every(el=>{
+        const r=el.getBoundingClientRect();
+        return r.bottom<=nav.top && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      });
+      return {reachable,inside:rect.top>0 && rect.bottom<=innerHeight+1,overflow:chat.scrollWidth-chat.clientWidth,
+        scroll:chat.scrollHeight>chat.clientHeight,attach:!!document.querySelector('button[onclick*="aut-csv-input"]')};
+    });
+    assert.deepEqual(dims,{reachable:true,inside:true,overflow:0,scroll:true,attach:true});
+  }
+  const late=page.waitForRequest(r=>r.url().includes('/api/autonoma2/chat') && r.postData()?.includes('Resposta tardia'));
+  await page.evaluate(()=>{autonomaSendQuick('Resposta tardia');autonomaSendQuick('Resposta tardia');});
+  await late;
+  await page.evaluate(()=>autonomaNewChat());
+  await page.waitForTimeout(650);
+  assert.equal(messages.length,3);
+  assert(messages.every(m=>m.stream && !JSON.stringify(m).includes('João')));
+  assert(!(await page.locator('#aut-messages').innerText()).includes('STALE_FIXTURE'));
+  assert.equal(await page.evaluate(()=>fixture.submitted),0);
+  assert.deepEqual(writes,[]);
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(missing,[]);
+  console.log('Autonoma mobile chat, scoped drafts, expiry and late responses verified');
+} finally {
+  await browser.close();
+}

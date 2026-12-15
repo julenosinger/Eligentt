@@ -31,7 +31,7 @@
     'Personal Circle wallet verified':'Carteira Circle individual verificada','Address copied':'Endereço copiado',
     'Copy unavailable. Select the wallet address.':'Cópia indisponível. Selecione o endereço da carteira.'
   };
-  const tr = text => /^pt\b/i.test(window.navigator?.language || '') ? pt[text] || text : text;
+  const tr = text => /^pt\b/i.test(window.AutonomaConversation?.language?.() || window.document?.documentElement?.lang || window.navigator?.language || '') ? pt[text] || text : text;
   const cacheMs = 15000;
   let owner, session, generation = 0, cache = {}, expiry, pendingCreate;
   const auth = () => window.AuthManager;

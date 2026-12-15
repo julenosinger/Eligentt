@@ -9,7 +9,7 @@ import {verifySession} from '../agent-signer/_session.mjs';
  * the frontend execution gate (Autonoma 2) validates and gates every operation.
  */
 
-import { generate, flags } from '../_ai/orchestrator.js';
+import { generate, flags, stream } from '../_ai/orchestrator.js';
 import { TRUSTED_SYSTEM_PROMPT, resolveAuthorizedTools } from '../_ai/trustedTools.js';
 import { executeReadTool, isServerReadTool } from './readTools.js';
 
@@ -147,7 +147,10 @@ export async function onRequestPost(context) {
   let body;
   try { body = await request.json(); } catch (_) { return errSSE(cors, 400, 'Invalid JSON'); }
 
+  if (!body || typeof body !== 'object') return errSSE(cors,400,'Invalid request');
   const { messages, tools, tool_choice, context: ctx, provider, model } = body;
+  if ((tools != null && !Array.isArray(tools)) || (provider != null && typeof provider !== 'string') ||
+      (model != null && typeof model !== 'string')) return errSSE(cors,400,'Invalid selection');
   if (!Array.isArray(messages) || messages.length === 0) return errSSE(cors, 400, 'messages required');
 
   // Reject invalid / oversized requests BEFORE any provider call (prevents
@@ -187,12 +190,19 @@ export async function onRequestPost(context) {
   if (!toolsResolved.ok) return errSSE(cors, 400, toolsResolved.reason);
   const toolsList = toolsResolved.tools.length ? toolsResolved.tools : undefined;
 
-  const result = await runReadLoop(env, {
+  // The visible chat consumes verified reads locally. Other callers retain
+  // the bounded server read loop. A stream is never replayed after partial I/O.
+  const live = body.stream === true;
+  if (live && (!otherMessages.length || otherMessages.at(-1).role !== 'user' ||
+      otherMessages.some(m=>!['user','assistant'].includes(m.role)))) return errSSE(cors,400,'Invalid turns');
+  const run = live ? stream : runReadLoop;
+  const result = await run(env, {
+    ...(live ? {maxTokens:1024,temperature:0.3,timeoutMs:TIMEOUT_MS,userId:auth.user.userId,operationType:'chat'} : {}),
     provider: provider || undefined,
     model: model || undefined,
     messages: [finalSystem, ...otherMessages.slice(-20)],
     tools: toolsList,
-    toolChoice: tool_choice || 'auto',
+    toolChoice: live ? 'auto' : tool_choice || 'auto',
     user: auth.user,
     request,
     waitUntil: (typeof context.waitUntil === 'function') ? context.waitUntil.bind(context) : undefined,
@@ -222,5 +232,5 @@ export async function onRequestPost(context) {
 
   const headers = { ...cors, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' };
   if (result.provider) headers['X-AI-Provider'] = result.provider;
-  return new Response(result.body, { status: 200, headers });
+  return new Response(live ? result.response.body : result.body, { status: 200, headers });
 }

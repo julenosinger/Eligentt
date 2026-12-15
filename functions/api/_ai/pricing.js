@@ -11,6 +11,9 @@
 
 export const PROVIDER_PRICING = Object.freeze({
   deepseek: Object.freeze({
+    // Conservative peak, cache-miss estimates. Retain historical model rates.
+    'deepseek-flash':     Object.freeze({ input: 0.30, output: 1.20 }),
+    'deepseek-v4-pro':    Object.freeze({ input: 1.32, output: 3.96 }),
     'deepseek-chat':      Object.freeze({ input: 0.27, output: 1.10 }),
     'deepseek-reasoner':  Object.freeze({ input: 0.55, output: 2.19 }),
   }),

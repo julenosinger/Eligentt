@@ -59,125 +59,184 @@
     return out;
   }
 
-  /**
-   * chat(msg, opts) →
-   *   { text } | { toolCalls:[{id,name,arguments}] } | { error, code } | null (fallback)
-   * `opts.history` optionally provides prior turns for conversational context.
-   * An interrupted stream (no [DONE]) returns { error, code:'interrupted' } rather
-   * than a fabricated completed result.
-   */
-  async function chat(msg, opts) {
-    if (!msg || !String(msg).trim()) return null;
-    opts = opts || {};
-    var provider = opts.provider || getProvider();
-    var messages = _buildMessages(msg, opts.history);
-
-    var headers = { 'Content-Type': 'application/json' };
-    var tok = _sessionToken();
-    if (tok) headers['Authorization'] = 'Bearer ' + tok;
-
-    var controller = new AbortController();
-    var timeout = setTimeout(function () { controller.abort(); }, 60000);
-    var resp;
-    try {
-      resp = await fetch(API, {
-        method: 'POST',
-        headers: headers,
-        credentials: 'include',
-        body: JSON.stringify({ messages: messages, provider: provider }),
-        signal: controller.signal,
-      });
-    } catch (e) {
-      clearTimeout(timeout);
-      return { error: (e && e.name === 'AbortError') ? 'timeout' : 'network', code: (e && e.name === 'AbortError') ? 'timeout' : 'network' };
-    }
-    clearTimeout(timeout);
-
-    if (!resp.ok) {
-      var code = resp.status === 401 ? 'unauthorized' : resp.status === 503 ? 'unavailable' : 'provider_error';
-      return { error: 'AI unavailable', code: code };
-    }
-
-    // Incremental SSE parse (fragmentation-safe).
-    var reader = resp.body.getReader();
-    var decoder = new TextDecoder();
-    var buffer = '';
-    var dataLines = [];
-    var fullText = '';
-    var toolMap = {};   // index → { id, name, args }
-    var sawDone = false;
-
-    function finalizeEvent() {
-      if (!dataLines.length) return;
-      var payload = dataLines.join('\n');
-      dataLines = [];
-      if (!payload) return;
-      if (payload === '[DONE]') { sawDone = true; return; }
-      try {
-        var parsed = JSON.parse(payload);
-        var delta = parsed && parsed.choices && parsed.choices[0] && parsed.choices[0].delta;
-        if (!delta) return;
-        if (delta.content) fullText += delta.content;
-        if (delta.tool_calls && delta.tool_calls.length) {
-          for (var j = 0; j < delta.tool_calls.length; j++) {
-            var tc = delta.tool_calls[j];
-            var idx = (tc.index != null) ? tc.index : 0;
-            if (!toolMap[idx]) toolMap[idx] = { id: tc.id || null, name: '', args: '' };
-            if (tc.id) toolMap[idx].id = tc.id;
-            if (tc.function && tc.function.name) toolMap[idx].name = tc.function.name;
-            if (tc.function && tc.function.arguments) toolMap[idx].args += tc.function.arguments;
-          }
-        }
-      } catch (_e) { /* malformed event — skip */ }
-    }
-
-    function handleLine(line) {
-      if (line === '') { finalizeEvent(); return; }
-      if (line[0] === ':') return; // comment
-      var ci = line.indexOf(':');
-      if (ci === -1) return;
-      var field = line.slice(0, ci);
-      var value = line.slice(ci + 1);
-      if (value[0] === ' ') value = value.slice(1);
-      if (field === 'data') dataLines.push(value);
-    }
-
-    try {
-      while (true) {
-        var r = await reader.read();
-        if (r.done) break;
-        buffer += decoder.decode(r.value, { stream: true });
-        if (buffer.length > 256 * 1024) { dataLines = []; buffer = buffer.slice(-256 * 1024); } // bounded
-        var parts = buffer.split(/\r\n|\n|\r/);
-        var remainder = parts.pop();
-        for (var i = 0; i < parts.length; i++) handleLine(parts[i]);
-        buffer = remainder || '';
+  // Keep credential-shaped text out of both the transcript and the API.
+  // Never send pasted files, rendered wallet cards or addresses as history.
+  function sensitive(text) {
+    const words=String(text).trim().toLowerCase().split(/\s+/);
+    if (words.length>=12 && window.ethers?.Mnemonic?.isValidMnemonic) {
+      for (const length of [12,15,18,21,24]) {
+        if (words.length>=length && window.ethers.Mnemonic.isValidMnemonic(words.slice(-length).join(' ')))return true;
       }
-      if (buffer.length) { for (var k = 0; k < buffer.split(/\r\n|\n|\r/).length; k++) handleLine(buffer.split(/\r\n|\n|\r/)[k]); buffer = ''; }
-      finalizeEvent();
-    } catch (_e) {
-      // stream errored — treat as interrupted below
     }
-
-    // Normalize tool calls (parse fragmented arguments JSON).
-    var toolCalls = [];
-    var idxs = Object.keys(toolMap).sort();
-    for (var x = 0; x < idxs.length; x++) {
-      var t = toolMap[idxs[x]];
-      var args = {};
-      try { args = JSON.parse(t.args); } catch (_e) { args = {}; }
-      if (t.name) toolCalls.push({ id: t.id, name: t.name, arguments: args });
-    }
-
-    if (toolCalls.length) {
-      return { toolCalls: toolCalls, completed: sawDone };
-    }
-    if (fullText && fullText.trim()) {
-      return { text: fullText.trim(), completed: sawDone };
-    }
-    if (!sawDone) return { error: 'No content', code: 'interrupted' };
-    return null;
+    return /\b(?:bearer\s+\S+|(?:sk|sk_live|sk_test|re)[_-][\w-]{12,}|(?:0x)?[a-f0-9]{64}|(?:password|senha|private key|chave privada|recovery phrase|seed phrase|frase de recupera[cç][aã]o|api[_ ]?key|session[_ ]?token|otp)\s*[:=]\s*\S+)/i.test(text) ||
+      /^(?:\d{6}|(?:[a-z]+\s+){11,23}[a-z]+)$/i.test(text.trim()) && !/[A-Z]/.test(text) && !/\b(?:o|a|to|and|the|my|de|para|em|me|do|is|eu|por|um|que|no|na|com|how|what|can|please|como)\b/i.test(text);
   }
 
-  window.AutonomaAi = { chat: chat, getProvider: getProvider, setProvider: setProvider };
+  function historyText(text) {
+    return !sensitive(text) && !/ignore (?:all|previous)|ignore (?:as|todas)|\b(?:linha|row) \d+\b|[\n\r]/i.test(text) && !/(?:0x[a-f\d]{40}|\b[\w.+-]+@[\w.-]+|[\r\n].*[,;\t])/i.test(text);
+  }
+
+  function messagesFor(msg, history) {
+    const turns = _buildMessages(msg, history);
+    const latest = turns.pop();
+    const context = [];
+    let remaining = 2400;
+    for (const h of turns.reverse()) {
+      if (!historyText(h.content) || !h.content.trim() || (h.role==='assistant' && !safeAnswer(h.content))) continue;
+      if (h.content.length > remaining || context.length === 8) break;
+      remaining -= h.content.length;
+      context.unshift(h);
+    }
+    return context.concat(latest);
+  }
+
+  const failure = code => ({error:'AI unavailable',code});
+  async function readStream(body, onText) {
+    if (!body?.getReader) return failure('malformed_response');
+    const reader = body.getReader(), decoder = new TextDecoder('utf-8',{fatal:true});
+    let buffer='',lines=[],text='',done=false,total=0;
+    const calls = new Map();
+    function dispatch() {
+      const line = lines.join('\n').trim();
+      lines=[];
+      if (!line) return;
+      if (line==='[DONE]') { done=true;return; }
+      const item=JSON.parse(line);
+      if (!item || item.error) throw Error('invalid event');
+      const choice=item.choices?.[0];
+      if (!choice && item.usage) return;
+      if (!choice || (choice.finish_reason && !['stop','tool_calls'].includes(choice.finish_reason))) throw Error('incomplete');
+      const d=choice.delta;
+      if (!d && choice.finish_reason) return;
+      if (!d || typeof d!=='object') throw Error('missing delta');
+      if (d.content != null) {
+        if (typeof d.content!=='string') throw Error('invalid text');
+        text+=d.content;
+        if (d.content && onText) onText(text);
+      }
+      if (d.tool_calls != null && !Array.isArray(d.tool_calls)) throw Error('invalid calls');
+      for (const tc of d.tool_calls || []) {
+        const index=tc.index ?? 0;
+        if (!Number.isSafeInteger(index) || index<0 || (tc.type && tc.type!=='function')) throw Error('invalid call');
+        const call=calls.get(index) || {id:null,name:'',args:''};
+        if (tc.id) {
+          if (typeof tc.id!=='string' || (call.id && call.id!==tc.id)) throw Error('call changed');
+          call.id=tc.id;
+        }
+        const f=tc.function;
+        if (!f || (f.name && (typeof f.name!=='string' || (call.name && call.name!==f.name)))) throw Error('invalid name');
+        if (f.name) call.name=f.name;
+        if (f.arguments != null && typeof f.arguments!=='string') throw Error('invalid data');
+        call.args+=f.arguments || '';
+        calls.set(index,call);
+      }
+    }
+    function consume(line) {
+      if (!line) dispatch();
+      else if (line.startsWith('data:')) lines.push(line.slice(5).replace(/^ /,''));
+    }
+    try {
+      while (!done) {
+        const part=await reader.read();
+        if (part.done) {
+          buffer+=decoder.decode();
+          if (buffer) consume(buffer.replace(/\r$/,''));
+          dispatch();
+          break;
+        }
+        total+=part.value.length;
+        if (total>1024*1024) throw Error('oversized');
+        buffer+=decoder.decode(part.value,{stream:true});
+        // A CR can be the first half of a split CRLF.
+        const tail=buffer.endsWith('\r');
+        const rows=(tail ? buffer.slice(0,-1) : buffer).split(/\r\n|\r|\n/);
+        buffer=rows.pop()+(tail?'\r':'');
+        for (const line of rows) {consume(line);if(done)break;}
+      }
+      if (!done) return failure('interrupted');
+      const seen=new Map(), toolCalls=[];
+      for (const {id,name,args} of calls.values()) {
+        const data=JSON.parse(args || '{}');
+        if (!name || !data || Array.isArray(data) || typeof data!=='object' ||
+            Object.keys(data).some(k=>k.startsWith('_') || ['constructor','prototype'].includes(k)))
+          return failure('invalid_tool');
+        const signature=JSON.stringify([name,data]);
+        if (id && seen.has(id) && seen.get(id)!==signature) return failure('invalid_tool');
+        if ([...seen.values()].includes(signature)) continue;
+        seen.set(id || Symbol(),signature);
+        toolCalls.push({id,name,arguments:data});
+      }
+      if (toolCalls.length) return {toolCalls,completed:true};
+      return text.trim() ? {text:text.trim(),completed:true} : failure('empty_response');
+    } catch (e) {
+      return failure(e.name==='AbortError'?'timeout':e.name==='SyntaxError'?'malformed_response':'interrupted');
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  async function chat(msg, opts={}) {
+    if (!msg || !String(msg).trim()) return null;
+    if (sensitive(msg) || String(msg).length>4000) return failure('private_input');
+    const headers = {'Content-Type':'application/json'};
+    const token=_sessionToken();
+    if (token) headers.Authorization='Bearer '+token;
+    const ctrl=new AbortController(), abort=()=>ctrl.abort();
+    if (opts.signal?.aborted) return failure('cancelled');
+    opts.signal?.addEventListener('abort',abort,{once:true});
+    const timer=setTimeout(abort,60000);
+    try {
+      const resp=await fetch(API,{
+        method:'POST', headers,credentials:'include',signal:ctrl.signal,
+        body:JSON.stringify({messages:messagesFor(msg,opts.history),provider:opts.provider || getProvider(),stream:true})
+      });
+      if (!resp.ok) {
+        const code=({401:'unauthorized',429:'rate_limited',503:'unavailable',504:'timeout'})[resp.status];
+        return failure(code || 'provider_error');
+      }
+      const result=await readStream(resp.body,opts.onText);
+      return ctrl.signal.aborted ? failure('timeout') : result;
+    } catch (err) {
+      return failure(err.name==='AbortError'?'timeout':'network');
+    } finally {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener('abort',abort);
+    }
+  }
+
+  // Model prose is not a receipt or an authoritative financial data source.
+  function safeAnswer(value) {
+    const s=String(value).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+    return !/(?:0x[\da-f]{40}|(?:\d[\d,.]*\s*(?:usdc|eurc|cirbtc|eth|usd|%))|(?:usdc|eurc|cirbtc|usd|eth|[$€])\s*[:=]?\s*\d|(?:your balance|seu saldo|available funds|taxa|price|preco|saldo disponivel).{0,60}\d)/.test(s)
+      && !/\b(?:enviei|transferi|executei|agendei|efetuei|paguei|i (?:have )?(?:sent|paid|scheduled|executed|transferred)|successfully (?:sent|executed|scheduled)|(?:transaction|payment|transfer|swap|bridge|schedule|pagamento|operacao|transferencia|transacao|agendamento)\b.{0,36}\b(?:sent|completed?|paid|scheduled|succeeded|confirmed|successful|processed|approved|enviad[ao]|realizad[ao]|concluid[ao]|aprovad[ao]|confirmad[ao]|efetuad[ao]))\b/.test(s);
+  }
+  function matchesRequest(message,call) {
+    const F=window.AgentFinance, a=call.arguments;
+    if(!F || !a || Object.keys(a).some(k=>k.startsWith('_') || /^(constructor|prototype|calldata|signature|execToken|approved)$/i.test(k)))return false;
+    const input=String(message);
+    if (['balance','wallet_info','schedules'].includes(call.name))return !Object.keys(a).length;
+    if (call.name==='history')return Object.keys(a).every(k=>k==='limit' && Number.isSafeInteger(a.limit) && a.limit>0);
+    if (call.name==='routes')return Object.keys(a).every(k=>['fromToken','toToken','fromChain','toChain','amount'].includes(k) && typeof a[k]==='string');
+    if (/\?|^(?:how|what|quanto|qual|simul|explain|como|cancel|nao|não|do not|don't)\b/i.test(input))return false;
+    const verbs={send:/\b(send|pay|envi\w*|pague)\b/i,swap:/\b(swap|troque|troca\w*)\b/i,bridge:/\b(bridge|ponte)\b/i,
+      create_invoice:/\b(invoice|fatura)\b/i,create_schedule:/\b(agend\w*|schedule)\b/i,create_payment_link:/\b(link)\b/i};
+    if (!Object.hasOwn(verbs,call.name) || !verbs[call.name].test(input))return false;
+    try {
+      const {amounts,names}=F.parts(input);
+      const token=F.token(a.token||a.fromToken||a.currency);
+      if(!token || token!==names[0] || amounts.length!==1 ||
+         F.decimal(a.amount,F.units[token])!==F.decimal(amounts[0],F.units[token]))return false;
+      if(call.name==='send'||call.name==='create_schedule'){
+        const addr=a.to || a.recipient;
+        if(!/^0x[a-f\d]{40}$/i.test(addr)||!input.toLowerCase().includes(addr.toLowerCase()))return false;
+        F.normalize({addr,amount:a.amount,token,chainId:a.chainId,tokenAddress:a.tokenAddress});
+      }
+      if(call.name==='swap' && (!names[1] || names[1]!==F.token(a.toToken)))return false;
+      if(call.name==='bridge' && ![a.fromChain,a.toChain].every(n=>n && input.toLowerCase().includes(String(n).toLowerCase())))return false;
+      return true;
+    }catch{return false;}
+  }
+
+
+  window.AutonomaAi = {matchesRequest,safeAnswer,chat,getProvider,setProvider,sensitive,historyText,messagesFor};
 })();

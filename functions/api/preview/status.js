@@ -41,6 +41,8 @@ async function diagnostics(env,checkProviders) {
     billingStorage:!!env.PAYMENT_LINKS,
     rateLimitStorage:!!env.RATE_LIMIT_KV,
     paymentLock,
+    deepseek:{configured:!!env.DEEPSEEK_API_KEY?.trim(), flagPresent:!!env.AUTONOMA_AI_ENABLED,
+      enabled:resolveProvider(env,'deepseek').ok,model:resolveProvider(env,'deepseek').model || null},
     aiProvider:ai.ok ? 'configured' : ai.code,
     chatConfigured:!!(ai.ok && env.AUTH_KV),
     gatewayBinding:!!env.GATEWAY_OP_LOCK,
