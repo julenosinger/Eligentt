@@ -86,9 +86,18 @@ async function reconcileOrCreate(request,env,session) {
 
   // Idempotent: already has a Circle wallet
   if (user.circleWalletId && user.circleWalletAddress) {
+    // Plain retries report a saved link even during provider outages.
+    // Explicit repairs and the separate status endpoint require live evidence.
+    const restore = new URL(request.url).searchParams.get('mode') === 'restore';
+    if (restore && !session.verifiedWallet) {
+      const checked = await verifyWallet(env,{userId:user.id,walletId:user.circleWalletId,
+        walletAddress:user.circleWalletAddress});
+      if (checked.error) return json({ok:false,error:checked.error,reconcile:true},checked.status);
+    }
     return json({
       ok: true,
       alreadyProvisioned: true,
+      ownershipVerified: restore || !!session.verifiedWallet,
       walletId: user.circleWalletId,
       address: user.circleWalletAddress,
     });
@@ -144,7 +153,7 @@ async function reconcileOrCreate(request,env,session) {
   if (prior.wallet) return reconcile();
   const attemptKey = 'circle_attempt:'+user.id;
   const linkKey = 'circle_link:'+user.id;
-  if (await KV.get(attemptKey) || await KV.get(linkKey)) return reconcile();
+  if (await KV.get(attemptKey) || await KV.get(linkKey) || await KV.get('circle_failure:'+user.id)) return reconcile();
 
   // Recheck the session after the external lookup. An account change, a
   // completed write or a delayed provider response cannot authorize another POST.
@@ -190,7 +199,7 @@ async function reconcileOrCreate(request,env,session) {
     // Compatibility cache only. The verified profile and the recovery link
     // survive expiry. Never publish "done" before both have been persisted.
     const receipt = JSON.stringify({ status: 'done', walletId: circleWallet.walletId, address,
-      userId:user.id,doneAt:Date.now() });
+      ...owner,doneAt:Date.now() });
     await KV.put(stateKey,receipt,{ expirationTtl: 86400 });
   } catch (_) {
     return json({ok:false,error:'wallet_persistence_unconfirmed',reconcile:true},503);

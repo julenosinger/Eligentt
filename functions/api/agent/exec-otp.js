@@ -22,10 +22,15 @@
  *   - execToken expires in 5 minutes and is single-use (consumed on verify)
  */
 
+import { verifySession } from '../agent-signer/_session.mjs';
+import { timingSafeEqualHex } from '../core/application-secret.mjs';
+import { challenge, fingerprint } from '../../lib/auth-challenge.mjs';
+import { sendCode } from '../../lib/otp-mail.mjs';
+
 function mkJson(corsH) {
   return (data, status = 200) => new Response(JSON.stringify(data), {
     status,
-    headers: Object.assign({ 'Content-Type': 'application/json',
+    headers: Object.assign({ 'Content-Type': 'application/json', 'Cache-Control':'private, no-store',
       'Access-Control-Allow-Origin': '*' }, corsH),
   });
 }
@@ -33,8 +38,15 @@ function mkJson(corsH) {
 // ── Crypto helpers ──────────────────────────────────────────────────────────
 
 function randomDigits(n) {
-  const arr = crypto.getRandomValues(new Uint8Array(n * 2));
-  return Array.from(arr).map(b => b % 10).join('').slice(0, n);
+  // Rejection sampling avoids modulo bias in six-digit codes.
+  let digits = '';
+  while (digits.length < n) {
+    for (const b of crypto.getRandomValues(new Uint8Array(n * 2))) {
+      if (b < 250) digits += b % 10;
+      if (digits.length === n) break;
+    }
+  }
+  return digits;
 }
 
 function randomHex(bytes = 16) {
@@ -58,31 +70,13 @@ async function hmacSign(secret, message) {
   return Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function hmacVerify(secret, message, expectedSig) {
-  const actual = await hmacSign(secret, message);
-  // Constant-time compare
-  if (actual.length !== expectedSig.length) return false;
-  let diff = 0;
-  for (let i = 0; i < actual.length; i++) diff |= actual.charCodeAt(i) ^ expectedSig.charCodeAt(i);
-  return diff === 0;
+// Use an independent one-time gate per accepted code in Preview. Stale KV
+// reads cannot turn an already consumed code into a second authorization.
+async function redeem(env, key, salt, valid) {
+  return challenge(env, key + ':' + salt, {action:'attempt',salt,valid});
 }
-
-// ── Session extraction (same pattern as agent [[path]].js) ─────────────────
-
-function extractSessionToken(req) {
-  const auth = req.headers.get('Authorization') || '';
-  if (auth.startsWith('Bearer ')) return auth.slice(7).trim();
-  const cookie = req.headers.get('Cookie') || '';
-  const m = cookie.match(/(?:^|;\s*)elligente_sid=([^;]+)/);
-  return m ? m[1].trim() : null;
-}
-
-import {verifySession} from '../agent-signer/_session.mjs';
 
 async function deliverExecOTP(env, email, code, operation, amount, asset) {
-  const apiKey = env && env.RESEND_API_KEY;
-  if (!apiKey) return; // no-op without key
-  const from = (env && env.MAIL_FROM) || 'Elligentt <noreply@elligentt.xyz>';
   const opLabel = operation ? operation.charAt(0).toUpperCase() + operation.slice(1) : 'Operation';
   const amtLabel = amount ? ` ${amount} ${asset || 'USDC'}` : '';
   const subject = `Elligentt — confirm your ${opLabel}`;
@@ -97,13 +91,7 @@ async function deliverExecOTP(env, email, code, operation, amount, asset) {
     `<div style="font-size:30px;font-weight:800;letter-spacing:8px;background:#0f1117;color:#06F7E9;padding:16px;border-radius:10px;text-align:center">${code}</div>` +
     `<div style="font-size:12px;color:#94a3b8;margin-top:16px">Expires in 5 minutes. If you did not request this, ignore this email.</div>` +
     `</div>`;
-  try {
-    await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { 'Authorization': 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from, to: [email], subject, text, html }),
-    });
-  } catch (_) {}
+  return sendCode(env, email, {subject,text,html});
 }
 
 // ── Main handler ─────────────────────────────────────────────────────────────
@@ -132,12 +120,9 @@ export async function onRequestPost(context) {
 
   try {
     return await handleExecOTP(context, json, correlationId);
-  } catch (e) {
-    // Preserve the real server-side error in the logs (redacted, correlation-tagged)
-    // while returning consistent JSON to the client — never a raw HTML error page.
-    const msg = (e && e.message) ? String(e.message) : String(e);
-    console.error(JSON.stringify({ event: 'exec_otp_error', correlationId, error: msg.slice(0, 300), ts: Date.now() }));
-    return json({ error: msg.slice(0, 300) || 'Internal server error', correlationId }, 500);
+  } catch {
+    console.error(JSON.stringify({event:'exec_otp_error',correlationId,ts:Date.now()}));
+    return json({error:'Authorization unavailable',correlationId},500);
   }
 }
 
@@ -160,13 +145,23 @@ async function handleExecOTP(context, json, correlationId) {
     return json({ error: 'Invalid intentId', correlationId }, 400);
   }
 
+  const otpKey = `execotp:${sess.userId}:${intentId}`;
+  const preview = env.GATEWAY_ENV === 'preview';
+  if ((action === 'request' || action === 'verify') && (!sess.circleWalletId || !sess.circleWalletAddress))
+    return json({error:'Personal wallet verification required',correlationId},409);
+  const subjectId = await fingerprint(JSON.stringify([sess.token,sess.userId,sess.circleWalletId,sess.circleWalletAddress]));
   // ── Phase 1: request OTP ──────────────────────────────────────────────────
   if (action === 'request') {
+    if ((operation != null && typeof operation !== 'string') || intentId.includes(':') || [operation, amount, asset, destination].some(v => v != null &&
+        (!['string','number'].includes(typeof v) || /[:<>&\r\n]/.test(String(v))))) {
+      return json({error:'Invalid authorization details',correlationId},400);
+    }
     // Rate limit: max 3 requests per intentId per user per 5 min
     const rlKey = `execotp:rl:${sess.userId}:${intentId}`;
     const rlRaw = await KV.get(rlKey);
-    const rl = rlRaw ? JSON.parse(rlRaw) : { count: 0, firstAt: Date.now() };
-    if (rl.count >= 3 && (Date.now() - rl.firstAt) < 5 * 60 * 1000) {
+    const previous = rlRaw && JSON.parse(rlRaw);
+    const rl = previous && Date.now() - previous.firstAt < 300000 ? previous : {count:0,firstAt:Date.now()};
+    if (rl.count >= 3) {
       return json({ error: 'Too many OTP requests. Please wait a few minutes.', correlationId }, 429);
     }
 
@@ -174,24 +169,28 @@ async function handleExecOTP(context, json, correlationId) {
     const salt = randomHex(16);
     const hashed = await hashOTP(rawCode, salt);
 
-    const otpKey = `execotp:${sess.userId}:${intentId}`;
+    await KV.put(rlKey, JSON.stringify({count:rl.count+1,firstAt:rl.firstAt}), {expirationTtl:300});
+    const last = JSON.parse((await KV.get(otpKey)) ?? 'null');
+    const scope = otpKey + ':' + salt;
+    if (preview && await challenge(env,scope,{action:'start',salt}) !== 200)
+      return json({error:'Authorization unavailable',correlationId},503);
+
+    if (!await deliverExecOTP(env,sess.email,rawCode,operation,amount,asset)) {
+      return json({error:'Authorization email unavailable',correlationId},503);
+    }
+    if (preview) {
+      // Invalidate the previous accepted code on resend. An already spent
+      // challenge is harmless. A coordination outage must fail closed.
+      if (last?.coordinated && ![200,401].includes(await redeem(env,otpKey,last.salt,true)))
+        return json({error:'Authorization unavailable',correlationId},503);
+      if (await challenge(env,scope,{action:'accepted',salt}) !== 200)
+        return json({error:'Authorization unavailable',correlationId},503);
+    }
     await KV.put(otpKey, JSON.stringify({
-      hash: hashed, salt, attempts: 0,
+      hash: hashed, salt, attempts: 0, subjectId, coordinated:preview,
       operation: operation || '', amount: amount || 0, asset: asset || 'USDC',
-      destination: destination || '',
-      createdAt: Date.now(),
-    }), { expirationTtl: 300 }); // 5 min
-
-    // Update rate limit counter
-    await KV.put(rlKey, JSON.stringify({
-      count: rl.count + 1, firstAt: rl.count === 0 ? Date.now() : rl.firstAt
+      destination: destination || '', createdAt: Date.now(),
     }), { expirationTtl: 300 });
-
-    await deliverExecOTP(env, sess.email, rawCode, operation, amount, asset);
-
-    console.log(JSON.stringify({ event: 'exec_otp_sent', correlationId, userId: sess.userId,
-      intentId, operation, ts: Date.now() }));
-
     return json({ ok: true, sent: true, email: sess.email, expiresIn: 300, correlationId });
   }
 
@@ -201,7 +200,6 @@ async function handleExecOTP(context, json, correlationId) {
       return json({ error: 'Invalid code format', correlationId }, 400);
     }
 
-    const otpKey = `execotp:${sess.userId}:${intentId}`;
     const otpRaw = await KV.get(otpKey);
     if (!otpRaw) return json({ error: 'Code expired or not found', correlationId }, 400);
 
@@ -210,24 +208,41 @@ async function handleExecOTP(context, json, correlationId) {
       return json({ error: 'Invalid OTP state', correlationId }, 500);
     }
 
+    const expires = otp.createdAt + 300000;
+    if (!Number.isFinite(otp.createdAt) || otp.createdAt > Date.now() || Date.now() >= expires ||
+        (otp.subjectId && otp.subjectId !== subjectId)) {
+      return json({error:'Invalid or expired code',correlationId},401);
+    }
     if (otp.attempts >= 3) {
       await KV.delete(otpKey);
       return json({ error: 'Too many failed attempts. Request a new code.', correlationId }, 429);
     }
 
     const hashed = await hashOTP(code, otp.salt);
-    if (hashed !== otp.hash) {
+    const valid = timingSafeEqualHex(hashed,otp.hash);
+    if (Date.now() >= expires) return json({error:'Code expired',correlationId},401);
+    if (otp.coordinated) {
+      const status = await redeem(env,otpKey,otp.salt,valid);
+      if (status !== (valid ? 200 : 401))
+        return json({error:'Invalid, expired or unavailable code',correlationId},status === 200 ? 401 : status);
+    }
+    if (!valid) {
       otp.attempts = (otp.attempts || 0) + 1;
       if (otp.attempts >= 3) {
         await KV.delete(otpKey);
       } else {
-        await KV.put(otpKey, JSON.stringify(otp), { expirationTtl: 300 });
+        const ttl = Math.max(60,Math.ceil((expires-Date.now())/1000));
+        await KV.put(otpKey, JSON.stringify(otp), { expirationTtl:ttl });
       }
       const remaining = 3 - otp.attempts;
       return json({ error: `Invalid code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`, correlationId }, 401);
     }
 
-    // OTP valid — consume it (single-use)
+    // Recheck the authenticated subject after asynchronous verification.
+    const live = await verifySession(env,request,true);
+    if (!live.ok || live.userId !== sess.userId || live.user.circleWalletId !== sess.circleWalletId ||
+        live.user.circleWalletAddress !== sess.circleWalletAddress || Date.now() >= expires)
+      return json({error:'Authorization expired',correlationId},401);
     await KV.delete(otpKey);
 
     // Build execToken: HMAC-signed claim.
@@ -239,9 +254,6 @@ async function handleExecOTP(context, json, correlationId) {
     ].join(':');
     const sig = await hmacSign(env.AUTH_SECRET, payload);
     const execToken = btoa(JSON.stringify({ payload, sig }));
-
-    console.log(JSON.stringify({ event: 'exec_otp_verified', correlationId, userId: sess.userId,
-      intentId, operation: otp.operation, ts: Date.now() }));
 
     return json({
       ok: true,

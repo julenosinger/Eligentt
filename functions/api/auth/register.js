@@ -1,3 +1,4 @@
+import { mailbox, mailStatus, sendCode } from '../../lib/otp-mail.mjs';
 import { challenge } from '../../lib/auth-challenge.mjs';
 
 import { getAuthCors } from './_cors.mjs';
@@ -32,9 +33,6 @@ async function hashOTP(code, salt) {
 // only to the email transport — never logged, stored in plaintext, or returned.
 // Delivery failures do not activate a challenge. Only an accepted delivery can create a new verification record.
 async function deliverVerificationCode(env, email, code) {
-  const apiKey = env && env.RESEND_API_KEY;
-  if (!apiKey) return false;
-  const from = (env && env.MAIL_FROM) || 'Elligentt <noreply@elligentt.xyz>';
   const subject = 'Your Elligentt verification code';
   const text = 'Your Elligentt verification code is ' + code +
     '. It expires in 10 minutes. If you did not request this, ignore this email.';
@@ -46,24 +44,7 @@ async function deliverVerificationCode(env, email, code) {
     code + '</div>' +
     '<div style="font-size:12px;color:#94a3b8;margin-top:16px">This code expires in 10 minutes. If you did not request it, you can safely ignore this email.</div>' +
     '</div>';
-  try {
-    const resp = await fetch('https://api.resend.com/emails', {
-      method: 'POST', signal: AbortSignal.timeout(8000),
-      headers: { 'Authorization': 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from, to: [email], subject, text, html }),
-    });
-    // OBSERVABILITY: log only transport status — never the code, email, or key.
-    if (resp.ok) {
-      const accepted = await resp.json();
-      return typeof accepted?.id === 'string' && accepted.id.trim().length > 0;
-    }
-    if (!resp.ok) {
-      console.log(JSON.stringify({ event: 'email_send_failed', status: resp.status, ts: Date.now() }));
-    }
-  } catch (_) {
-    // Never return successful delivery for transport failures.
-    console.log(JSON.stringify({ event: 'email_send_error', ts: Date.now() }));
-  }
+  return sendCode(env, email, {subject, text, html});
 }
 
 export async function onRequestOptions(context) {
@@ -94,7 +75,7 @@ async function _handleRegister(context) {
   }
 
   const { email } = body;
-  if (!email || typeof email !== 'string' || !email.includes('@') || email.length > 320) {
+  if (typeof email !== 'string' || !mailbox(email.trim())) {
     return json({ error: 'Invalid email address' }, 400);
   }
 
@@ -116,14 +97,16 @@ async function _handleRegister(context) {
   const otpHash = await hashOTP(code, otpSalt);
 
   if (env.GATEWAY_ENV === 'preview') {
-    if (!env.AUTH_SECRET || !env.RESEND_API_KEY || !env.MAIL_FROM?.trim()) return json({error:'Mail unavailable'},503);
+    if (!env.AUTH_SECRET || !mailStatus(env).configured) return json({error:'Mail unavailable'},503);
     const status = await challenge(env,normalizedEmail,{action:'start',salt:otpSalt});
     if (status !== 200) return json({error:status === 429 ? 'Wait 60 seconds before retrying.' : 'Verification unavailable'},status);
   }
   await KV.put(rateLimitKey, '1', { expirationTtl: 60 });
 
   const existingUser = await KV.get(`user:${normalizedEmail}`);
-  const isNewUser = !existingUser;
+  const isNewUser = existingUser == null;
+  const accountId = isNewUser ? null : JSON.parse(existingUser)?.id;
+  if (!isNewUser && !accountId) return json({error:'Account verification unavailable'},503);
 
   // SECURITY: hand the raw code to the email transport only; do not log or return it.
   if (!await deliverVerificationCode(env, normalizedEmail, code)) {
@@ -134,7 +117,7 @@ async function _handleRegister(context) {
       await challenge(env,normalizedEmail,{action:'accepted',salt:otpSalt}) !== 200)
     return json({error:'Verification unavailable'},503);
   await KV.put(`verify:${normalizedEmail}`, JSON.stringify({
-    otpHash,
+    otpHash, accountId,
     salt: otpSalt,
     expiresAt: Date.now() + TTL_SECONDS * 1000,
     attempts: 0,

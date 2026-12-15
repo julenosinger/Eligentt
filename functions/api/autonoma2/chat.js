@@ -115,9 +115,10 @@ async function runReadLoop(env, opts) {
       })),
     };
     msgs = msgs.concat([assistant]);
+    const reads = new Map();
     for (let i = 0; i < serverCalls.length; i++) {
       const tc = serverCalls[i];
-      const r = await executeReadTool(tc.name, tc.arguments || {}, user, env);
+      const r = await executeReadTool(tc.name, tc.arguments || {}, user, env, opts.request, reads);
       const content = r.clientSide
         ? JSON.stringify({ clientSide: true, tool: r.tool })
         : r.ok ? JSON.stringify(r.data) : JSON.stringify({ ok: false, error: r.error });
@@ -193,6 +194,7 @@ export async function onRequestPost(context) {
     tools: toolsList,
     toolChoice: tool_choice || 'auto',
     user: auth.user,
+    request,
     waitUntil: (typeof context.waitUntil === 'function') ? context.waitUntil.bind(context) : undefined,
   });
 

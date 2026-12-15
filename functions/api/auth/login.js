@@ -120,7 +120,8 @@ export async function onRequestPost(context) {
     return json({ error: 'Invalid credentials' }, 401);
   }
 
-  const user = JSON.parse(userRaw);
+  let user = JSON.parse(userRaw);
+  const originalHash = user.passwordHash;
 
   if (!user.passwordHash || !user.passwordSalt) {
     await recordLoginFailure(KV, normalizedEmail);
@@ -133,11 +134,17 @@ export async function onRequestPost(context) {
     return json({ error: 'Invalid credentials' }, 401);
   }
 
-  // SECURITY: successful login clears the failure counter.
-  await clearLoginAttempts(KV, normalizedEmail);
-
+  // Password derivation can overlap a reset, profile edit or Circle link.
+  // Never restore the old password or wallet from the initial KV snapshot.
+  const current = JSON.parse(await KV.get(`user:${normalizedEmail}`));
+  if (!current?.id || current.id !== user.id || (current.email && current.email !== normalizedEmail) ||
+      current.passwordHash !== originalHash || current.passwordSalt !== user.passwordSalt) {
+    return json({ error: 'Invalid credentials' }, 401);
+  }
+  user = {...current,passwordHash:user.passwordHash};
   user.auth.lastLogin = Date.now();
   await KV.put(`user:${normalizedEmail}`, JSON.stringify(user));
+  await clearLoginAttempts(KV, normalizedEmail);
 
   const sessionToken = generateSessionToken();
   await KV.put(`session:${sessionToken}`, JSON.stringify({

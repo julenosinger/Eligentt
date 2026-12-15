@@ -16,29 +16,8 @@
 
 import { SERVER_READ_TOOLS, CLIENT_READ_TOOLS } from '../_ai/capabilities.js';
 
-const CIRCLE_BASE = 'https://api.circle.com/v1/w3s';
-
-/** Resolve the authenticated user's KV record (server-authoritative ownership). */
-async function resolveUser(env, user) {
-  if (!env || !env.AUTH_KV || !user || !user.email) return null;
-  try {
-    const raw = await env.AUTH_KV.get('user:' + user.email);
-    const record = raw ? JSON.parse(raw) : null;
-    return record && (!user.userId || record.id === user.userId) ? record : null;
-  } catch (_) { return null; }
-}
-
-async function circleGet(env, path) {
-  const key = env && env.CIRCLE_API_KEY;
-  if (!key) return null;
-  try {
-    const r = await fetch(CIRCLE_BASE + path, {
-      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-    });
-    if (!r.ok) return null;
-    return r.json().catch(() => null);
-  } catch (_) { return null; }
-}
+import { agentRead } from '../agent/index.js';
+import { verifySession } from '../agent-signer/_session.mjs';
 
 export function isServerReadTool(name) { return SERVER_READ_TOOLS.indexOf(name) !== -1; }
 export function isClientReadTool(name) { return CLIENT_READ_TOOLS.indexOf(name) !== -1; }
@@ -49,38 +28,36 @@ export function isClientReadTool(name) { return CLIENT_READ_TOOLS.indexOf(name) 
  *   { ok:true, data }             for server-resolved tools;
  *   { ok:false, error }           for unknown tools.
  */
-export async function executeReadTool(name, args, user, env) {
+export async function executeReadTool(name, args, user, env, request, reads = new Map()) {
   if (isClientReadTool(name)) {
     return { clientSide: true, tool: name, args: args || {} };
   }
 
-  switch (name) {
-    case 'balance': {
-      const u = await resolveUser(env, user);
-      const walletId = u && u.circleWalletId;
-      if (!walletId) return { ok: true, data: { needsProvision: true, balances: [] } };
-      const bal = await circleGet(env, '/wallets/' + walletId + '/balances');
-      return { ok: true, data: { needsProvision: false, balances: (bal && bal.data && bal.data.tokenBalances) || [] } };
-    }
-    case 'history': {
-      const u = await resolveUser(env, user);
-      const walletId = u && u.circleWalletId;
-      if (!walletId) return { ok: true, data: { needsProvision: true, transactions: [] } };
-      const txs = await circleGet(env, '/transactions?walletIds=' + walletId + '&pageSize=20');
-      return { ok: true, data: { needsProvision: false, transactions: (txs && txs.data && txs.data.transactions) || [] } };
-    }
-    case 'wallet_info': {
-      const u = await resolveUser(env, user);
-      return {
-        ok: true,
-        data: {
-          walletId: (u && u.circleWalletId) || null,
-          address: (u && u.circleWalletAddress) || null,
-          needsProvision: !(u && u.circleWalletId),
-        },
-      };
-    }
-    default:
-      return { ok: false, error: 'unknown_read_tool: ' + name };
+  if (!isServerReadTool(name)) return {ok:false,error:'unknown_read_tool: ' + name};
+  if (!request || !user?.userId) return {ok:false,error:'invalid_session'};
+
+  // Only the original authenticated request selects an account. The cache is
+  // local to this tool batch, never shared across turns, users or requests.
+  const action = name === 'history' ? 'transactions' : 'status';
+  if (!reads.has(action)) {
+    reads.set(action, agentRead(env, request, action, {needsProvision:true}).then(r=>r.json()));
   }
+  const result = await reads.get(action);
+  if (!result.ok) return {ok:false,error:result.error};
+  const current = await verifySession(env,request,true);
+  if (!current.ok) return {ok:false,error:current.reason};
+  if (result.userId !== user.userId || current.userId !== user.userId || current.email !== user.email ||
+      (result.walletId || null) !== (current.user.circleWalletId || null) ||
+      result.walletAddress?.toLowerCase() !== current.user.circleWalletAddress?.toLowerCase()) {
+    return {ok:false,error:'wallet_identity_conflict'};
+  }
+  const needsProvision = result.needsProvision;
+  if (name === 'wallet_info') {
+    return {ok:true,data:{walletId:result.walletId || null,address:result.address,needsProvision}};
+  }
+  if (name === 'history') return {ok:true,data:{needsProvision,transactions:result.transactions}};
+  if (!needsProvision && !result.balancesAvailable) {
+    return {ok:false,error:result.balanceError || 'wallet_balances_unverified'};
+  }
+  return {ok:true,data:{needsProvision,balances:result.balances}};
 }

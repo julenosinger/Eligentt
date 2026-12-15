@@ -126,18 +126,17 @@ async function fetchEntityPublicKey(env) {
   return pub;
 }
 
+export function importEntityKey(pem) {
+  return crypto.subtle.importKey('spki', pemToArrayBuffer(pem),
+    { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+}
+
 // Encrypt the entity secret with Circle's entity public key (RSA-OAEP/SHA-256).
 async function encryptEntitySecret(env) {
   const creds = getCredentials(env);
   if (!/^(?:0x)?[a-f0-9]{64}$/i.test(creds.entitySecret)) throw Error('Invalid entity secret format');
   const pubPem = await fetchEntityPublicKey(env);
-  const key = await crypto.subtle.importKey(
-    'spki',
-    pemToArrayBuffer(pubPem),
-    { name: 'RSA-OAEP', hash: 'SHA-256' },
-    false,
-    ['encrypt'],
-  );
+  const key = await importEntityKey(pubPem);
   const secretBytes = hexToBytes(creds.entitySecret);
   const encrypted = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, key, secretBytes);
   return bytesToBase64(new Uint8Array(encrypted));

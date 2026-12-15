@@ -1,3 +1,4 @@
+import { hmacSha256Hex } from '../core/application-secret.mjs';
 import { hashPassword } from '../../lib/password-kdf.mjs';
 import { challenge, fingerprint } from '../../lib/auth-challenge.mjs';
 import { ethers } from 'ethers';
@@ -117,8 +118,14 @@ async function _handleVerify(context) {
       const status = await challenge(env,normalizedEmail,{action:'password',session:await fingerprint(sid)});
       if (status !== 200) return json({error:'Password setup unavailable'},status);
     }
-    user.passwordHash = HASH_PREFIX_V2 + rawHash;
-    await KV.put('user:'+normalizedEmail,JSON.stringify(user));
+    // Automatic provisioning can finish while the password is derived.
+    // Keep the latest verified association, or stop on a changed account.
+    const current = JSON.parse(await KV.get('user:'+normalizedEmail));
+    if (!current?.auth?.verified || current.id !== user.id || current.passwordHash ||
+        current.passwordSalt !== user.passwordSalt || current.email !== normalizedEmail)
+      return json({error:'Password setup expired'},403);
+    current.passwordHash = HASH_PREFIX_V2 + rawHash;
+    await KV.put('user:'+normalizedEmail,JSON.stringify(current));
     return json({ok:true});
   }
   if (typeof code !== 'string' || !/^\d{6}$/.test(code))
@@ -172,8 +179,24 @@ async function _handleVerify(context) {
   const existingRaw = await KV.get(`user:${normalizedEmail}`);
   console.log('[AUTH/verify] step:kv_user_read existing=' + !!existingRaw);
 
-  if (existingRaw) {
-    user = JSON.parse(existingRaw);
+  // A transient miss or account replacement after the challenge was issued
+  // must not turn recovery into a fresh registration and a second wallet.
+  const existing = existingRaw == null ? null : JSON.parse(existingRaw);
+  if (('accountId' in verifyData && verifyData.accountId !== (existing?.id ?? null)) ||
+      (existingRaw != null && (!existing?.id || (existing.email && existing.email !== normalizedEmail)))) {
+    return json({error:'Account changed. Request a fresh verification code.'},409);
+  }
+
+  // One-way continuity evidence for verified Preview accounts. It can only
+  // veto accidental re-registration after loss of a profile, never identify
+  // a wallet, restore an account by email or import another environment.
+  const anchor = preview ? 'circle_account:' + await hmacSha256Hex(serverSecret,'preview:account:' + normalizedEmail) : null;
+  const known = preview ? await KV.get(anchor) : null;
+  if (known != null && (!existing || known !== await fingerprint(existing.id)))
+    return json({error:'Account reconciliation required'},409);
+
+  if (existing) {
+    user = existing;
     user.auth.lastLogin = Date.now();
     user.auth.verified = true;
 
@@ -229,8 +252,20 @@ async function _handleVerify(context) {
   // A subsequent verified login can resume this explicit signup intent.
   if (!existingRaw) user.circleNeedsProvision = true;
 
+  // A password reset can also overlap a completed Circle association.
+  const currentRaw = await KV.get('user:'+normalizedEmail);
+  if (currentRaw !== existingRaw) {
+    const current = currentRaw == null ? null : JSON.parse(currentRaw);
+    const prior = existingRaw == null ? null : JSON.parse(existingRaw);
+    if (!prior || current?.id !== prior.id || current.email !== prior.email ||
+        current.passwordSalt !== prior.passwordSalt || current.passwordHash !== prior.passwordHash)
+      return json({error:'Account changed. Request a fresh verification code.'},409);
+    user = {...current,passwordHash:user.passwordHash,
+      auth:{...current.auth,lastLogin:user.auth.lastLogin,verified:true}};
+  }
   console.log('[AUTH/verify] step:kv_save_start');
   await KV.put(`user:${normalizedEmail}`, JSON.stringify(user));
+  if (preview && known == null) await KV.put(anchor,await fingerprint(user.id));
   console.log('[AUTH/verify] step:kv_save_ok');
 
 
