@@ -75,7 +75,7 @@ function corsHeaders(env, request) {
 function json(data, status, env, request) {
   return new Response(JSON.stringify(data), {
     status: status || 200,
-    headers: Object.assign({ 'Content-Type': 'application/json' }, corsHeaders(env, request)),
+    headers: Object.assign({ 'Content-Type': 'application/json', 'Cache-Control':'private, no-store' }, corsHeaders(env, request)),
   });
 }
 
@@ -531,6 +531,7 @@ async function createUserWallet(env, userId, userEmail) {
   return {
     walletId: w.id,
     address: w.address,
+    refId: w.refId,
     blockchain: w.blockchain,
     accountType: w.accountType,
   };

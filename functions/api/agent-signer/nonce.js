@@ -19,7 +19,7 @@ export async function onRequestPost(context) {
   }
   const chainId = Number(body.chainId) || 5042;
   try {
-    const session = await verifySession(env,request);
+    const session = await verifySession(env,request,true);
     if (!session.ok) return err(session.reason,session.status,env,request);
     const creds = getUserCredentials(env,session.user);
     if (!creds || (body.address && body.address.toLowerCase() !== creds.walletAddress.toLowerCase()))

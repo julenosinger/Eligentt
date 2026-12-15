@@ -28,7 +28,7 @@ function isEVMHash(s) {
 export async function onRequestPost(context) {
   const { request, env } = context;
 
-  const session = await verifySession(env, request);
+  const session = await verifySession(env,request,true);
   if (!session.ok) return err('Unauthorized', session.status || 401, env, request);
 
   let body;

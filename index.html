@@ -7409,6 +7409,8 @@ select.cinput option { background: #161a24; color: #dde2f0; }
 /* ── Agent Workspace chrome ────────────────────────────────── */
 .aut-workspace-bar{display:flex;align-items:center;justify-content:space-between;padding:9px 20px;border-bottom:1px solid var(--border);background:var(--surface);flex-shrink:0;gap:8px}
 .aut-workspace-title{font-size:13px;font-weight:800;color:#06F7E9;letter-spacing:-.3px}
+.aut-circle-access{display:none;background:none;border:none;color:var(--muted2);cursor:pointer}
+@media(max-width:768px){.aut-main:not(:has(#aut-welcome:not([style*="display: none"]))) .aut-circle-access{display:inline-flex}}
 .aut-workspace-status{display:flex;align-items:center;gap:6px;font-size:9px;color:var(--muted2);font-weight:600}
 .aut-online-dot{width:7px;height:7px;border-radius:50%;background:#22c55e;animation:pulse 1.5s ease-in-out infinite;flex-shrink:0}
 .aut-agent-status{display:flex;align-items:center;gap:6px;padding:6px 12px 0;font-size:9px;font-weight:700;color:#22c55e}
@@ -14119,11 +14121,11 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
               <span class="aut-desc">Agent-first financial workspace</span>
             </div>
           </div>
-          <!-- Circle Agent Online status -->
-          <div class="aut-agent-status">
-            <span class="aut-agent-dot"></span>
-            <span class="aut-agent-label">Circle Agent Online</span>
-          </div>
+          <!-- Personal wallet status is confirmed by /api/agent/status. -->
+          <button type="button" class="aut-agent-status" style="background:none;border:none;color:var(--muted2);cursor:pointer" onclick="CircleAgent.openPanel()">
+            <span class="aut-agent-dot" style="background:currentColor;animation:none"></span>
+            <span class="aut-agent-label">Circle Agent · Checking</span>
+          </button>
           <button class="aut-new-btn" onclick="autonomaNewChat()"><i class="ti ti-plus"></i> New Chat</button>
           <div class="aut-history" id="aut-history-list"></div>
         </div>
@@ -14131,8 +14133,9 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
           <!-- Agent workspace top bar -->
           <div class="aut-workspace-bar" data-ph>
             <span class="aut-workspace-title">✦ Autonoma</span>
-            <span class="aut-workspace-status"><span class="aut-online-dot"></span> Circle Agent · Arc Mainnet</span>
+            <button type="button" class="aut-workspace-status" style="background:none;border:0;cursor:pointer;color:var(--muted2)" onclick="CircleAgent.openPanel()"><span class="aut-online-dot" style="background:currentColor;animation:none"></span> <span class="aut-agent-label">Circle Agent · Checking</span></button>
             <span class="ph-actions">
+              <button type="button" class="aut-circle-access" aria-label="Circle AI Smart Wallet" onclick="CircleAgent.openPanel()"><i class="ti ti-wallet"></i></button>
               <i class="ti ti-brain" style="font-size:12px;color:var(--muted2)"></i>
               <select id="aut-ai-provider" onchange="autSetAiProvider(this.value)" title="AI provider"
                 style="background:var(--card);border:1px solid var(--border2);border-radius:6px;color:var(--text);font-size:9.5px;padding:4px 8px;cursor:pointer;outline:none;font-family:inherit">
@@ -51422,7 +51425,9 @@ function prfRenderActivity() {
 let _authEmail = '';
 let _authIsNewUser = false;
 
-function authOpen() {
+let _agentLogin = false;
+function authOpen(forAgent) {
+  _agentLogin = forAgent === true;
   _authEmail = '';
   _authIsNewUser = false;
   _authShowStep('auth-step-email');
@@ -51566,11 +51571,14 @@ function _authCompleteLogin(profile) {
   if (typeof ProfileManager !== 'undefined') {
     ProfileManager.signInFromAuth(profile);
   }
-  if (typeof WalletManager !== 'undefined') {
-    WalletManager.activateFromAuth();
+  // Signing into the Agent card authenticates the account independently
+  // of the EVM provider the owner is already using.
+  const keepPersonal = _agentLogin && (window.__App?.walletAddress || window.walletAddress ||
+    (typeof walletAddress !== 'undefined' && walletAddress));
+  if (!keepPersonal) {
+    if (typeof WalletManager !== 'undefined') WalletManager.activateFromAuth();
+    _adoptInternalWalletGlobals();
   }
-  // Make the internal wallet recognized app-wide, then load balances.
-  _adoptInternalWalletGlobals();
   if (typeof refreshBalance === 'function') refreshBalance().catch(() => {});
   if (typeof _refreshAllSurfaceBalances === 'function') _refreshAllSurfaceBalances();
 
@@ -51578,26 +51586,23 @@ function _authCompleteLogin(profile) {
   const emailEl = document.getElementById('auth-success-email');
   const titleEl = document.getElementById('auth-success-title');
   const subEl = document.getElementById('auth-success-sub');
-  // Authoritative Circle identity: prefer the backend profile's circleWallet,
-  // then the CircleAgent cache. The legacy profile.wallet.address is historical
-  // only and must NOT be presented as the active wallet identity.
-  const _circleAddrForModal =
-    (profile && profile.circleWallet && profile.circleWallet.address)
-      ? profile.circleWallet.address
-      : ((typeof CircleAgent !== 'undefined' && CircleAgent.getCachedAddress) ? CircleAgent.getCachedAddress() : null);
+  // An account profile alone cannot establish provider readiness.
+  const linked = profile.circleWallet && profile.circleWallet.address;
+  const verified = window.CircleAgent?.getCachedAddress();
+  const _circleAddrForModal = !linked || linked.toLowerCase() === verified?.toLowerCase() ? verified : null;
   const _displayAddr = _circleAddrForModal || null;
   if (addrEl) addrEl.textContent = _displayAddr ? _displayAddr.slice(0, 8) + '...' + _displayAddr.slice(-6) : '—';
   if (emailEl) emailEl.textContent = profile.email || '—';
   if (titleEl) titleEl.textContent = _authIsNewUser ? 'Account Created' : 'Welcome Back';
   if (subEl) subEl.textContent = _authIsNewUser
-    ? (_circleAddrForModal ? 'Your Circle AI Wallet is ready' : 'Account ready — create your AI Wallet')
+    ? (_circleAddrForModal ? 'Circle wallet linked' : 'Account ready — check your Circle wallet')
     : 'Session restored successfully';
   // Update wallet type label in modal — Circle is the sole agent identity;
   // never fall back to an "Internal Smart Wallet" label.
   const _walletTypeEl = document.querySelector('#auth-step-success .auth-wallet-row .value.purple');
   if (_walletTypeEl) _walletTypeEl.textContent = _circleAddrForModal
     ? 'Circle Developer-Controlled'
-    : 'Not provisioned';
+    : (window.CircleAgent?.readiness?.().needsProvision ? 'Not provisioned' : 'Check Circle wallet status');
 
   _authShowStep('auth-step-success');
   try { toast(_circleAddrForModal ? ('Circle AI Wallet: ' + _displayAddr.slice(0, 8) + '...') : 'Account ready', 'success'); } catch (_) {}
@@ -53538,7 +53543,8 @@ async function ubFetchAgentBalances(agentAddr) {
   try {
     if (typeof CircleAgent === 'undefined' || typeof CircleAgent.getBalance !== 'function') return [];
     var res = await CircleAgent.getBalance();
-    if (!res || !Array.isArray(res.balances)) return [];
+    if (!res?.isPerUser || !agentAddr || res.walletAddress?.toLowerCase() !== agentAddr.toLowerCase() ||
+        !Array.isArray(res.balances)) return [];
     var results = [];
     for (var i = 0; i < res.balances.length; i++) {
       var tb = res.balances[i];
@@ -61123,6 +61129,12 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   function mkWelcome() {
     const d=document.createElement('div');d.className='aut-welcome';d.id='aut-welcome';
     d.innerHTML='<svg class="aut-welcome-avatar" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" fill="none"><defs><linearGradient id="autGW2" x1="0" y1="0" x2="120" y2="120" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#06F7E9"/><stop offset="50%" stop-color="#4f8ef7"/><stop offset="100%" stop-color="#a78bfa"/></linearGradient></defs><circle cx="60" cy="60" r="56" fill="#0c1222" stroke="url(#autGW2)" stroke-opacity=".14" stroke-width="1.5"/><circle cx="60" cy="60" r="10" fill="#06F7E9" opacity=".9"/><ellipse cx="60" cy="60" rx="36" ry="14" fill="none" stroke="url(#autGW2)" stroke-width="2" opacity=".5"/><ellipse cx="60" cy="60" rx="36" ry="14" fill="none" stroke="url(#autGW2)" stroke-width="2" opacity=".5" transform="rotate(60 60 60)"/><ellipse cx="60" cy="60" rx="36" ry="14" fill="none" stroke="url(#autGW2)" stroke-width="2" opacity=".5" transform="rotate(120 60 60)"/></svg><h2>Hello! I\'m Autonoma v4</h2><p>Your AI agent for all operations on Elligentt — English &amp; Portuguese.</p><p style="color:var(--muted);font-size:10px">How can I help you today?</p>';
+    // Login, session expiry and a new chat all rebuild the welcome screen.
+    const card = document.createElement('div');
+    card.id='aut-circle-agent-card';
+    card.style.cssText='margin-top:12px;width:100%;max-width:420px;text-align:left';
+    d.appendChild(card);
+    window.CircleAgent?.mount(card);
     return d;
   }
 
@@ -63330,34 +63342,25 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     var circleAddr = null;
     try {
       if (typeof CircleAgent !== 'undefined') {
-        var _caStatus = await CircleAgent.getStatus();
-        circleAddr = _caStatus
-          ? (_caStatus.walletAddress || (_caStatus.wallet && _caStatus.wallet.address) || null)
-          : CircleAgent.getCachedAddress();
-        var _balData = await CircleAgent.getBalance();
-        var _fmtd = CircleAgent.formatBalance(_balData);
-        // Also fall back to status.balances
-        if (!Object.keys(_fmtd).length && _caStatus && _caStatus.balances) {
-          _fmtd = CircleAgent.formatBalance({ tokenBalances: _caStatus.balances });
-        }
-        var _circleRows = '', _circleTotal = 0;
-        Object.keys(_fmtd).forEach(function(sym) {
-          var v = parseFloat(_fmtd[sym] || 0);
-          _circleTotal += v;
-          _circleRows += R.token(sym, sym, null, '#2775ca', v.toLocaleString('en-US',{maximumFractionDigits:4}), '≈ $'+v.toFixed(2));
-        });
-        if (!_circleRows) _circleRows = '<div style="font-size:9px;color:var(--muted2);padding:4px 0">No token balances — Circle Wallet is ready.</div>';
+        var _caStatus = await CircleAgent.getStatus(true);
+        circleAddr = CircleAgent.peekAddress();
+        var _caReady = CircleAgent.readiness();
+        var _circleRows = '';
+        if (circleAddr && Array.isArray(_caStatus.balances)) {
+          _caStatus.balances.forEach(function(row) {
+            var sym = String(row.token.symbol).replace(/[^a-zA-Z0-9._-]/g,'');
+            _circleRows += R.token(sym, sym, null, '#2775ca', row.amount, '');
+          });
+          if (!_circleRows) _circleRows = R.row('Balances','No token balances','muted');
+        } else _circleRows = R.row('Balances','Unavailable','muted');
         var _caShort = circleAddr ? circleAddr.substring(0,8)+'…'+circleAddr.slice(-6) : '—';
-        var _walletState = _caStatus && _caStatus.wallet ? _caStatus.wallet.state : ((_caStatus && _caStatus.walletAddress) ? 'LIVE' : 'UNKNOWN');
-        var _stateCls = _walletState === 'LIVE' ? 'live' : _walletState === 'FROZEN' ? 'pending' : 'pending';
         circleSection =
           R.sep() +
           R.section('✦ Circle AI Smart Wallet <span style="font-size:7.5px;padding:1px 5px;border-radius:3px;background:rgba(39,117,202,.14);color:#2775ca;margin-left:4px;font-weight:600">CANONICAL</span>') +
-          R.row('Address', '<span style="cursor:pointer;font-family:monospace;font-size:9px" onclick="autCopyText(\''+(circleAddr||'')+'\')">' +
-            _caShort + ' <i class="ti ti-copy" style="font-size:9px;color:var(--muted)"></i></span>', 'blue') +
-          R.row('State', '<span style="color:' + (_walletState==='LIVE'?'var(--green)':'var(--yellow)') + '">' + _walletState + '</span>', '') +
+          (circleAddr ? R.row('Address', '<span style="cursor:pointer;font-family:monospace;font-size:9px" onclick="autCopyText(\''+circleAddr+'\')">' +
+            _caShort + ' <i class="ti ti-copy" style="font-size:9px;color:var(--muted)"></i></span>', 'blue') : '') +
+          R.row('State', _caReady.label, _caReady.ready ? 'green' : 'yellow') +
           R.row('Network', 'Arc Mainnet · Circle Developer Wallet', 'muted') +
-          (_circleTotal > 0 ? R.row('Balance', '$'+_circleTotal.toFixed(2), 'green') : '') +
           R.sep() + R.section('Circle Agent Assets') + _circleRows;
       }
     } catch (_e) {
@@ -63374,7 +63377,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
             R.actions({icon:'plug',label:'Connect',cls:'primary',action:"document.getElementById('wchip')?.click()"}));
       }
       return R.intro('Here\'s your <strong style="color:#2775ca">Circle Agent</strong> wallet:') +
-        R.card(R.head('building-bank','Circle Agent',{text:'Active',cls:'live'}), circleSection.replace(R.sep(),''),
+        R.card(R.head('building-bank','Circle Agent',{text:_caReady?.label || 'Unavailable',cls:_caReady?.ready?'live':'pending'}), circleSection.replace(R.sep(),''),
           R.actions(
             {icon:'refresh',label:'Refresh',cls:'',action:"autonomaSendQuick('balance')"},
             {icon:'user-circle',label:'Unified Balance',cls:'',action:"showPage('unified-balance')"}
@@ -63399,7 +63402,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
 
     return R.intro('Here\'s your <strong style="color:#2775ca">Circle Agent</strong> wallet and connected wallet:') +
       R.card(
-        R.head('building-bank','Wallet Summary',{text:'Active',cls:'live'}),
+        R.head('building-bank','Wallet Summary',{text:_caReady?.label || 'Unavailable',cls:_caReady?.ready?'live':'pending'}),
         circleSection +
         R.sep()+R.section('Connected Personal Wallet')+
         R.row('Address','<span style="cursor:pointer" onclick="autCopyText(\''+walletAddress+'\')">'+short+' <i class="ti ti-copy" style="font-size:9px;color:var(--muted)"></i></span>','teal') +
@@ -63407,7 +63410,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         R.row('Portfolio','$'+totalUsd.toFixed(2),'green') +
         R.sep()+R.section('Personal Assets')+tokenRows,
         R.actions(
-          {icon:'copy',label:'Copy Circle Address',cls:'primary',action:"autCopyText('"+(circleAddr||walletAddress)+"')"},
+          circleAddr ? {icon:'copy',label:'Copy Circle Address',cls:'primary',action:"autCopyText('"+circleAddr+"')"} :
+            {icon:'wallet',label:'Circle Wallet',cls:'primary',action:"CircleAgent.openPanel()"},
           {icon:'refresh',label:'Refresh',cls:'',action:"autonomaSendQuick('balance')"},
           {icon:'user-circle',label:'Unified Balance',cls:'',action:"showPage('unified-balance')"}
         )

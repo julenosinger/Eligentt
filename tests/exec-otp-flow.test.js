@@ -11,7 +11,7 @@
  *      and any tampering is rejected.
  *   4. A valid OTP confirmation proceeds to authorization (proof issued).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { onRequestPost as execOtpPost } from '../functions/api/agent/exec-otp.js';
 import { onRequestPost as authorizePost } from '../functions/api/agent-signer/authorize.js';
 import { hmacSha256Hex } from '../functions/api/core/application-secret.mjs';
@@ -204,6 +204,11 @@ describe('exec-otp OTP verify flow', () => {
 });
 
 describe('authorize execToken re-validation', () => {
+  beforeEach(()=>vi.stubGlobal('fetch',vi.fn(async url=>{
+    expect(String(url)).toBe('https://api.circle.com/v1/w3s/wallets/'+WALLET_ID);
+    return Response.json({data:{wallet:{id:WALLET_ID,address:WALLET_ADDR,refId:USER_ID,blockchain:'ARC',state:'LIVE'}}});
+  })));
+  afterEach(()=>vi.unstubAllGlobals());
   const EXEC = 'exec_test_123456';
   const baseClaim = () => ({
     userId: USER_ID,

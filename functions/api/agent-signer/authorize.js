@@ -14,6 +14,7 @@ import {hashRequest} from './_execution.mjs';
  */
 import { isConfigured, getCredentials, getUserCredentials, json, err, mapStructuredRequest, CHAIN_RPC } from './_circle.js';
 import { issueProof, proofAvailable } from './_proof.mjs';
+import { checkSignerWallet } from './_wallet.mjs';
 import { verifySession } from './_session.mjs';
 import { hmacSha256Hex, timingSafeEqualHex } from '../core/application-secret.mjs';
 
@@ -131,7 +132,7 @@ export async function onRequestPost(context) {
   if (!env.CIRCLE_API_KEY || !env.CIRCLE_ENTITY_SECRET) return err('Circle signer not configured', 503, env, request);
   if (!proofAvailable(env)) return err('Authorization proof secret not configured', 503, env, request);
 
-  const session = await verifySession(env, request);
+  const session = await verifySession(env,request,true);
   if (!session.ok) return err('Unauthorized: ' + session.reason, session.status || 401, env, request);
 
   let body;
@@ -173,6 +174,9 @@ export async function onRequestPost(context) {
       return err('OTP authorization invalid: ' + otpCheck.reason, otpCheck.status || 403, env, request);
     }
   }
+
+  const checked = await checkSignerWallet(env,session);
+  if (checked.error) return err(checked.error,checked.status,env,request);
 
   const proof = await issueProof(env, {
     identity:'personal',subject:session.userId,sessionHash:await hashRequest(session.token),

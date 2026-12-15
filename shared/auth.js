@@ -11,6 +11,8 @@ const AuthManager = (() => {
   let _sessionToken = null;   // kept in memory; also persisted to sessionStorage for same-tab reloads
   let generation = 0;
   let restoreId = null;
+  let validation = null;
+  let disallowCookieDiscovery = false;
   let loggingOut = null;
   const TAB_ACCOUNT = 'elligente_session_owner';
   const TOKEN_KEY = 'elligente_st';
@@ -38,11 +40,12 @@ const AuthManager = (() => {
       const profile = JSON.parse(localStorage.getItem(PROFILE_KEY) || 'null');
       const owner = sessionStorage.getItem(TAB_ACCOUNT);
       if (owner && owner !== profile?.id) {
+        disallowCookieDiscovery = true;
         _clearToken();
         sessionStorage.removeItem(TAB_ACCOUNT);
         return;
       }
-      if (profile?.id && (_loadToken() || localStorage.getItem(SESSION_KEY)))
+      if (profile?.id)
         restoreId = profile.id;
     } catch (_) { /* No usable restore hint */ }
   }
@@ -79,13 +82,14 @@ const AuthManager = (() => {
     restoreId = null;
     _session = null;
     _profile = null;
-    window.dispatchEvent?.(new Event('autonoma:identity'));
+    disallowCookieDiscovery = true;
     _sessionToken = null;
     _remoteSigner = null;
     _remoteProvider = null;
     _custodialUnlocked = false;
     _clearToken();
     try { sessionStorage.removeItem(TAB_ACCOUNT); } catch (_) {}
+    window.dispatchEvent?.(new Event('autonoma:identity'));
     if (!clearShared) return;
     try {
       localStorage.removeItem(SESSION_KEY);
@@ -96,6 +100,15 @@ const AuthManager = (() => {
   async function _api(endpoint, body, method = 'POST') {
     const headers = { 'Content-Type': 'application/json' };
     const opts = { method, headers, credentials: 'same-origin' };
+    if (endpoint === '/session' && method === 'GET' && restoreId) {
+      // Only use a bearer saved for this tab's own account. The server
+      // prioritizes the HttpOnly cookie and tells us if the token matched.
+      let bearer = _sessionToken;
+      try {
+        if (!bearer && sessionStorage.getItem(TAB_ACCOUNT) === restoreId) bearer = _loadToken();
+      } catch (_) { /* Cookie-only session */ }
+      if (bearer) headers.Authorization = 'Bearer ' + bearer;
+    }
     if (body && method !== 'GET') opts.body = JSON.stringify(body);
 
     // Never retry a submission or impose a new timeout on a signing call.
@@ -145,6 +158,7 @@ const AuthManager = (() => {
     if (current !== generation) throw Error('Sign-in changed');
     if (!data.ok || !data.sessionToken || !data.profile?.id) throw Error('Incomplete login response');
     _session = { ts: Date.now() };
+    disallowCookieDiscovery = false;
     _sessionToken = data.sessionToken;
     _saveToken(_sessionToken);
     _custodialUnlocked = false;
@@ -163,9 +177,29 @@ const AuthManager = (() => {
     return authenticate('/login', { email, password });
   }
 
-  async function validateSession() {
-    if (!restoreId) return false;
+  function validateSession() {
+    if (!restoreId || loggingOut) return Promise.resolve(false);
+    if (validation?.generation === generation) return validation.pending;
     const current = generation;
+    const pending = checkSession(current).finally(() => {
+      if (validation?.pending === pending) validation = null;
+    });
+    validation = {generation:current,pending};
+    return pending;
+  }
+
+  // A valid /agent/status response can reveal a cookie-only login after a
+  // reload. Confirm its owner independently before exposing account data.
+  function restoreAgentSession(userId) {
+    if (!userId || loggingOut || (restoreId && restoreId !== userId)) return Promise.resolve(false);
+    if (!restoreId) {
+      if (disallowCookieDiscovery) return Promise.resolve(false);
+      restoreId = userId;
+    }
+    return validateSession();
+  }
+
+  async function checkSession(current) {
     try {
       const data = await _api('/session', null, 'GET');
       if (current !== generation) return false;
@@ -174,6 +208,7 @@ const AuthManager = (() => {
         return false;
       }
       _session = { ts: Date.now() };
+      if (data.bearerMatched === false) _clearToken();
       _sessionToken = data.sessionToken || _loadToken();
       _saveToken(_sessionToken);
       _custodialUnlocked = !!data.custodialUnlocked;
@@ -354,6 +389,7 @@ const AuthManager = (() => {
     loginWithPassword,
     canRestoreSession: () => !!restoreId,
     validateSession,
+    restoreAgentSession,
     logout,
     signOnServer,
     isAuthenticated,

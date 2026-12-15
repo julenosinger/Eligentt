@@ -191,7 +191,7 @@ describe('AUTONOMA-6C — /broadcast Circle-side 502 + idempotency', () => {
   });
 
   it('authorize requires operation + executionId (Smart Wallet regression guard)', async () => {
-    const env = makeEnv();
+    const env = makeEnv({CIRCLE_WALLET_ID:'platform-only',CIRCLE_WALLET_ADDRESS:'0x'+'ab'.repeat(20)});
     const SESSION_TOKEN = 'abcdef'.repeat(6);
     await env.AUTH_KV.put('session:' + SESSION_TOKEN, JSON.stringify({ userId: 'USR-1', email: 'a@b.c', createdAt: Date.now(), walletAddress: WALLET_ADDRESS }));
     await env.AUTH_KV.put('user:a@b.c', JSON.stringify({id:'USR-1',wallet:{address:WALLET_ADDRESS},circleWalletAddress:WALLET_ADDRESS,circleWalletId:WALLET_ID}));

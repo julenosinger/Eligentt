@@ -229,7 +229,7 @@ describe('Signer identity and distributed occurrence binding',()=>{
   const user={id:'test',circleWalletId:'personal',circleWalletAddress:addr(2)};
   const request=()=>new Request('https://test.invalid/',{headers:{Authorization:'Bearer '+token}});
   const env=(sess,profile)=>({CIRCLE_WALLET_ID:'other',CIRCLE_WALLET_ADDRESS:addr(6),
-    AUTH_KV:{get:async k=>JSON.stringify(k.startsWith('session:')?sess:profile)}});
+    AUTH_KV:{get:async k=>k.startsWith('session:')?JSON.stringify(sess):k.startsWith('user:')?JSON.stringify(profile):null}});
   it('personal wallet and signer agree and do not use a global fallback',async()=>{
     const e=env(session,user);
     expect((await resolveUserWallet(e,request())).walletAddress).toBe(getUserCredentials(e,user).walletAddress);

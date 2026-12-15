@@ -30,12 +30,11 @@
 
     // Circle wallet
     try {
-      var cr = await fetch('/api/agent/status', { credentials: 'same-origin' });
-      if (cr.ok) {
-        var cs = await cr.json();
-        ctx.circleWalletAddress = cs.walletAddress || cs.address || null;
-        ctx.circleWalletId = cs.walletId || null;
-        ctx.needsProvision = cs.needsProvision || false;
+      const cs = await window.CircleAgent?.getStatus();
+      if (cs?.ok) {
+        ctx.circleWalletAddress = window.CircleAgent.peekAddress();
+        ctx.circleWalletId = ctx.circleWalletAddress ? cs.walletId : null;
+        ctx.needsProvision = !!cs.needsProvision;
       }
     } catch (e) { /* non-fatal */ }
 

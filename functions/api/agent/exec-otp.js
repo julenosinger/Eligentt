@@ -145,7 +145,7 @@ async function handleExecOTP(context, json, correlationId) {
   const { request, env } = context;
   const KV = env.AUTH_KV;
 
-  const auth = await verifySession(env,request);
+  const auth = await verifySession(env,request,true);
   if (!auth.ok) return json({ error:auth.reason,correlationId },auth.status);
   const sess = {...auth,circleWalletId:auth.user.circleWalletId,circleWalletAddress:auth.user.circleWalletAddress};
 

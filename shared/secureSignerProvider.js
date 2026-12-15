@@ -92,14 +92,14 @@
   }
 
   /* ── Circle config (public info only; fails closed) ── */
-  let configScope,configSession;
+  let configScope,configSession,configAt;
   function _ensureCircleConfig() {
     const scope = window.AgentFinance?.scope(), session = window.AuthManager?.getSessionToken?.();
     if (scope !== configScope || session !== configSession) {
       _circleConfig = null; _configPromise = null;
       configScope = scope; configSession = session;
     }
-    if (_circleConfig) return Promise.resolve(_circleConfig);
+    if (_circleConfig && Date.now()-configAt < 15000) return Promise.resolve(_circleConfig);
     if (_configPromise) return _configPromise;
     _configPromise = fetch('/api/agent-signer/config', {
       method: 'GET',
@@ -114,6 +114,11 @@
           throw new Error('Circle signer not configured');
         }
         if (scope !== window.AgentFinance?.scope() || session !== window.AuthManager?.getSessionToken?.()) throw Error('Session changed');
+        if (window.CircleAgent?.peekAddress && (!cfg.isPerUser || cfg.chainId!==5042 ||
+            cfg.address.toLowerCase() !== window.CircleAgent.peekAddress()?.toLowerCase())) {
+          throw Error('Personal Circle wallet changed');
+        }
+        configAt = Date.now();
         _circleConfig = cfg;
         return cfg;
       })

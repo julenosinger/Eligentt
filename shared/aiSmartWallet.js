@@ -1227,7 +1227,7 @@
       if (!aSigner) { notify('Agent signer unavailable — configure Circle Agent or enable browser wallet signing', 'error'); return; }
 
       // Circle mode: aSigner is a remote stub — use SecureSignerProvider.broadcast with a structured transfer request
-      if (!current(stamp) || (aSigner.isRemote && aSigner.address?.toLowerCase() !== agentAddr()?.toLowerCase())) {
+      if (!current(stamp) || !agentAddr() || aSigner.address?.toLowerCase() !== agentAddr().toLowerCase()) {
         notify('Wallet changed','error'); return;
       }
       if (aSigner.isRemote) {
@@ -1354,13 +1354,18 @@
      RECEIVE ASSETS — address, copy, QR, supported chains
      ══════════════════════════════════════════════════════════════════ */
   let qrRenderedFor = null;
+  function circleStatus() {
+    return window.CircleAgent?.readiness?.() || {label:'Checking',ready:false};
+  }
+
   function renderReceive() {
     const box = $id('aiw-receive-body');
     if (!box) return;
     const addr = circleWalletAddr();
     const addrEl = $id('aiw-receive-addr');
-    if (addrEl) addrEl.textContent = addr || 'Circle AI Smart Wallet not created yet';
+    if (addrEl) addrEl.textContent = addr || ('Circle AI Smart Wallet · ' + circleStatus().label);
     const qrEl = $id('aiw-receive-qr');
+    if (qrEl && !addr) { qrEl.textContent = ''; qrRenderedFor = null; }
     if (qrEl && addr && qrRenderedFor !== addr) {
       qrEl.innerHTML = '';
       try {
@@ -1416,9 +1421,9 @@
     }
     box.innerHTML =
       wRow('Personal Wallet', !!p, p ? short(p) + wtype : 'Use the Connect button in the top bar') +
-      wRow('AI Smart Wallet', !!a && !paused,
-        a ? short(a) + (paused ? ' · paused' : ' · Circle AI Smart Wallet on Arc') : 'Not created yet',
-        !paused ? '<button onclick="CircleAgent&&CircleAgent._handleCreate(this)" style="font-size:8px;padding:2px 8px;border-radius:4px;background:linear-gradient(135deg,#2775ca,#1a5fa8);color:#fff;border:none;cursor:pointer;white-space:nowrap" title="Create your personal Circle wallet on Arc Mainnet"><i class="ti ti-wallet-plus"></i> ' + (a ? 'Re-provision' : 'Create My Wallet') + '</button>' : '') +
+      wRow('AI Smart Wallet', !!a && !paused && circleStatus().ready,
+        (a ? short(a) + ' · ' : '') + (paused ? 'Paused' : circleStatus().label),
+        '<button class="btn" style="font-size:9px" onclick="CircleAgent.openPanel()">Wallet</button>') +
       '<div class="swap-label" style="margin-top:6px">Default Executor (AI operations)</div>' +
       '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px">' +
       ['personal', 'ai', 'hybrid'].map(function (m) {
@@ -2507,7 +2512,7 @@
       tile('Schedules', activeScheds.length + ' active / ' + scheds.length, 'var(--yellow)', 'scheduled') +
       tile('Pending Approvals', String(pendAppr), pendAppr ? 'var(--yellow)' : 'var(--text)', 'approvals') +
       tile('Tasks P / R / C', pending + ' / ' + running + ' / ' + done, 'var(--purple)', 'executions') +
-      tile('AI Wallet', emergencyStop ? 'EMERGENCY STOP' : paused ? 'Paused' : 'Operational', emergencyStop ? 'var(--red)' : paused ? 'var(--yellow)' : 'var(--green)', 'security') +
+      tile('AI Wallet', emergencyStop ? 'EMERGENCY STOP' : paused ? 'Paused' : circleStatus().label, emergencyStop ? 'var(--red)' : paused || !circleStatus().ready ? 'var(--yellow)' : 'var(--green)', 'security') +
       tile('Profile', esc(PROFILES[activeProfile] ? PROFILES[activeProfile].label : 'Custom'), 'var(--purple)', 'profiles') +
       '</div>';
     html += '<div class="aiw-grid2" style="margin-top:10px">';
@@ -3125,8 +3130,8 @@
     } catch (_e) { /* ignore */ }
     el.innerHTML =
       chip('Mode: ' + mode.toUpperCase(), mode === 'personal' ? 'var(--muted2)' : 'var(--purple)') +
-      chip(emergencyStop ? 'EMERGENCY STOP' : 'Operational', emergencyStop ? 'var(--red)' : 'var(--green)') +
-      chip(agentOk ? 'Circle Agent ' + short(agentAddr()) + (paused ? ' (paused)' : ' active') : 'Circle Agent not configured', agentOk && !paused ? 'var(--green)' : 'var(--yellow)') +
+      chip(emergencyStop ? 'EMERGENCY STOP' : paused ? 'Paused' : circleStatus().label, emergencyStop ? 'var(--red)' : paused || !circleStatus().ready ? 'var(--yellow)' : 'var(--green)') +
+      chip('Circle Agent' + (agentOk ? ' ' + short(agentAddr()) : ''), agentOk && circleStatus().ready && !paused ? 'var(--green)' : 'var(--yellow)') +
       chip('v' + VERSION, 'var(--muted2)');
     const modeSel = $id('aiw-mode');
     if (modeSel && modeSel.value !== mode) modeSel.value = mode;
@@ -3712,6 +3717,11 @@
   if (window.addEventListener) {
     window.addEventListener('autonoma:identity',()=>syncOwner(true));
     window.addEventListener('agent:identity',()=>syncOwner());
+    window.addEventListener('circle:status',()=>{
+      if ($id('page-aiwallet')?.classList?.contains('active')) {
+        renderStatus(); renderWalletManager(); renderReceive(); renderMission();
+      }
+    });
     window.addEventListener('storage',e=>{
       if (e.key === keyOf(K.estop)) emergencyStop = lsLoad(K.estop,false);
       if ([K.limits,K.gas,K.vault,K.settings,K.mode].some(k=>e.key===keyOf(k))) syncOwner(true);

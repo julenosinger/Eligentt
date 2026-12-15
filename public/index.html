@@ -4543,13 +4543,13 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
 <!-- Fixes z-index, overflow clipping on cards, dark dropdowns, portals    -->
 <!-- Does NOT affect any other page or component (Send/Swap/Bridge/etc)    -->
 
-<link rel="stylesheet" href="/app.css?h=09b16156">
+<link rel="stylesheet" href="/app.css?h=7286b7c2">
 <!-- Bridge Kit vendor bundle (Circle CCTP) -->
 <script defer src="/vendor/bridge-kit.js"></script>
 <!-- Core Bundle: 25 modules (synchronous) -->
-<script src="/bundles/core.3936d1cf.js"></script>
+<script src="/bundles/core.07478ac3.js"></script>
 <!-- App Bundle: 123 modules (deferred) -->
-<script defer src="/bundles/app.2e4b8435.js"></script>
+<script defer src="/bundles/app.37bc3c3b.js"></script>
 <!-- Dormant modules skipped: 10 (oracle + unused) -->
 <!-- Inline scripts extracted: 8 files -->
 </head>
@@ -10153,11 +10153,11 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
               <span class="aut-desc">Agent-first financial workspace</span>
             </div>
           </div>
-          <!-- Circle Agent Online status -->
-          <div class="aut-agent-status">
-            <span class="aut-agent-dot"></span>
-            <span class="aut-agent-label">Circle Agent Online</span>
-          </div>
+          <!-- Personal wallet status is confirmed by /api/agent/status. -->
+          <button type="button" class="aut-agent-status" style="background:none;border:none;color:var(--muted2);cursor:pointer" onclick="CircleAgent.openPanel()">
+            <span class="aut-agent-dot" style="background:currentColor;animation:none"></span>
+            <span class="aut-agent-label">Circle Agent · Checking</span>
+          </button>
           <button class="aut-new-btn" onclick="autonomaNewChat()"><i class="ti ti-plus"></i> New Chat</button>
           <div class="aut-history" id="aut-history-list"></div>
         </div>
@@ -10165,8 +10165,9 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
           <!-- Agent workspace top bar -->
           <div class="aut-workspace-bar" data-ph>
             <span class="aut-workspace-title">✦ Autonoma</span>
-            <span class="aut-workspace-status"><span class="aut-online-dot"></span> Circle Agent · Arc Mainnet</span>
+            <button type="button" class="aut-workspace-status" style="background:none;border:0;cursor:pointer;color:var(--muted2)" onclick="CircleAgent.openPanel()"><span class="aut-online-dot" style="background:currentColor;animation:none"></span> <span class="aut-agent-label">Circle Agent · Checking</span></button>
             <span class="ph-actions">
+              <button type="button" class="aut-circle-access" aria-label="Circle AI Smart Wallet" onclick="CircleAgent.openPanel()"><i class="ti ti-wallet"></i></button>
               <i class="ti ti-brain" style="font-size:12px;color:var(--muted2)"></i>
               <select id="aut-ai-provider" onchange="autSetAiProvider(this.value)" title="AI provider"
                 style="background:var(--card);border:1px solid var(--border2);border-radius:6px;color:var(--text);font-size:9.5px;padding:4px 8px;cursor:pointer;outline:none;font-family:inherit">
@@ -11437,7 +11438,7 @@ window.__ARC_PAY_CONFIG__ = window.__ARC_PAY_CONFIG__ || {
 };
 </script>
 
-<script defer src="/bundles/inline-1.32664d61.js"></script>
+<script defer src="/bundles/inline-1.25bc11ba.js"></script>
 
   <!-- ═══ SMART PAYMENT LANDING MODAL ═══ -->
   <div class="pay-modal-overlay" id="pay-landing-overlay" style="display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important;">

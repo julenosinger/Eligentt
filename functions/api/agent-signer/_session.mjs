@@ -1,3 +1,4 @@
+import {resolveAssociation} from './_wallet.mjs';
 // Follow the login / restore contract. A public wallet address is only a
 // consistency check, never a bearer credential or an account selector.
 export function extractToken(request) {
@@ -6,11 +7,12 @@ export function extractToken(request) {
   return (request.headers.get('Cookie') || '').match(/(?:^|;\s*)elligente_sid=([^;]+)/)?.[1]?.trim() || '';
 }
 
-export async function verifySession(env, request) {
+export async function verifySession(env, request, forAgent = false) {
   const token = extractToken(request);
   const invalid = {ok:false,reason:'invalid_session',status:401};
   const unavailable = {ok:false,reason:'identity_storage_unavailable',status:503};
-  if (token.length < 32) return invalid;
+  const cookie = (request.headers.get('Cookie') || '').match(/(?:^|;\s*)elligente_sid=([^;]+)/)?.[1]?.trim();
+  if (token.length < 32 || (cookie && token !== cookie)) return invalid;
   if (!env.AUTH_KV?.get) return unavailable;
   try {
     const session = JSON.parse(await env.AUTH_KV.get('session:' + token));
@@ -19,8 +21,13 @@ export async function verifySession(env, request) {
         Number(session.createdAt) > now || (session.expiresAt != null && !(Number(session.expiresAt) > now))) return invalid;
     const user = JSON.parse(await env.AUTH_KV.get('user:' + session.email));
     if (!user || user.id !== session.userId || (user.email && user.email !== session.email) ||
-        (session.walletAddress && session.walletAddress.toLowerCase() !== user.wallet?.address?.toLowerCase()) ||
-        (session.circleWalletId && session.circleWalletId !== user.circleWalletId) ||
+        (session.walletAddress && session.walletAddress.toLowerCase() !== user.wallet?.address?.toLowerCase())) return invalid;
+    if (forAgent) {
+      const linked = await resolveAssociation(env,user,session);
+      if (!linked.ok) return linked;
+      return {...session,...linked,token};
+    }
+    if ((session.circleWalletId && session.circleWalletId !== user.circleWalletId) ||
         (session.circleWalletAddress && session.circleWalletAddress.toLowerCase() !== user.circleWalletAddress?.toLowerCase())) return invalid;
     return {...session,ok:true,user,token};
   } catch (_) {
@@ -29,7 +36,7 @@ export async function verifySession(env, request) {
 }
 
 export async function resolveUserWallet(env, request) {
-  const session = await verifySession(env,request);
+  const session = await verifySession(env,request,true);
   if (!session.ok) return {error:session.reason,status:session.status};
   const {user} = session;
   const personal = !!(user.circleWalletId && user.circleWalletAddress);
@@ -37,6 +44,7 @@ export async function resolveUserWallet(env, request) {
     apiKey: env.CIRCLE_API_KEY, email:session.email, userId:user.id,
     walletAddress:personal ? user.circleWalletAddress : '',
     walletId:personal ? user.circleWalletId : '',
-    isPerUser:personal, needsProvision:!personal
+    isPerUser:personal, needsProvision:!personal, verifiedWallet:session.verifiedWallet, recovered:!!session.recovered,
+    expiresAt:Math.min(Number(session.createdAt)+86400000,session.expiresAt ?? Infinity)
   };
 }

@@ -104,7 +104,7 @@ export async function onRequestPost(context) {
   // Resolve per-user credentials — MUST find the user's personal Circle wallet.
   let creds;
   if (p.identity === 'personal') {
-    const session = await verifySession(env, request);
+    const session = await verifySession(env,request,true);
     if (!session.ok) return err(session.reason,session.status,env,request);
     if (p.subject !== session.userId || p.userId !== session.email || p.sessionHash !== await hashRequest(session.token))
       return err('Session changed',403,env,request);

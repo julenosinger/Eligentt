@@ -957,7 +957,12 @@
         _saveLedger();
         return { status: 'retry_pending' };
       }
-      // Use Circle Wallet address as the canonical agentAddr (not signer.address which may be the EOA)
+      // A provider or browser signer cannot replace a personal Circle identity.
+      if (_agentIdentityAddr() !== _identityAddr || signer.address?.toLowerCase() !== _identityAddr.toLowerCase()) {
+        ledger[key] = {status:'retry_pending',reason:'Circle signer identity mismatch',ts:Date.now(),attempts:attempts,lastAttempt:Date.now()};
+        _saveLedger();
+        return {status:'retry_pending'};
+      }
       var agentAddr = _identityAddr;
 
       var v = await _validateIntent(sched, provider, agentAddr);
