@@ -39,7 +39,7 @@ function fixture(user=linked,opts={}) {
 function provider(w=wallet,b=balances,transactions=[{walletId,state:'PENDING'}]) {
   return vi.fn(async (url,options)=>{
     expect(options.method || 'GET').toBe('GET');
-    expect(options.redirect).toBe('error');
+    expect(options.redirect).toBe('manual');
     const {pathname,searchParams} = new URL(url);
     if (pathname==='/v1/w3s/wallets' && searchParams.get('refId')===userId)
       return Response.json({data:{wallets:[]}});

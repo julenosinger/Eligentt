@@ -470,7 +470,7 @@ it('checks all five server bindings without disclosing them or using a platform 
   expect(transport).toHaveBeenCalledTimes(2);
   for(const [,opts] of transport.mock.calls) {
     expect(opts.method || 'GET').toBe('GET');
-    expect(opts.redirect).toBe('error');
+    expect(opts.redirect).toBe('manual');
     expect(opts.signal).toBeDefined();
     expect(opts.body).toBeUndefined();
   }
@@ -612,7 +612,7 @@ it('requires an actual receipt and consumes one accepted financial OTP across co
   expect(res.status).toBe(200);
   const {url,opts,data,code}=f.messages[0];
   expect(url).toBe('https://api.resend.com/emails');
-  expect(opts).toMatchObject({method:'POST',redirect:'error',signal:expect.anything()});
+  expect(opts).toMatchObject({method:'POST',redirect:'manual',signal:expect.anything()});
   expect(data).toMatchObject({from:f.e.MAIL_FROM,to:[f.profile.email]});
   expect(data.text).toContain('0.000001 USDC');
   expect(data.html).toContain(code);

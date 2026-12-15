@@ -106,12 +106,14 @@ function bytesToBase64(bytes) {
 }
 
 /* ── Circle Wallets API ── */
+// workerd supports manual and follow only. Use manual so no authenticated
+// request can be redirected. A 3xx response fails the HTTP success check.
 async function fetchEntityPublicKey(env) {
   const creds = getCredentials(env);
   // Correct endpoint per Circle API docs: GET /v1/w3s/config/entity/publicKey
   // (the legacy /config/entity endpoint returns only appId, not publicKey)
   const resp = await fetch(W3S_BASE + '/config/entity/publicKey', {
-    method: 'GET', redirect:'error', signal:AbortSignal.timeout(6000),
+    method: 'GET', redirect:'manual', signal:AbortSignal.timeout(6000),
     headers: { Authorization: 'Bearer ' + creds.apiKey, 'Content-Type': 'application/json' },
   });
   const data = await resp.json().catch(() => ({}));
@@ -161,17 +163,13 @@ async function createContractExecution(env, req) {
   if (req.value && req.value !== '0x0' && req.value !== '0') body.value = req.value;
 
   const resp = await fetch(W3S_BASE + '/developer/transactions/contractExecution', {
-    method: 'POST',
+    method: 'POST', redirect:'manual',
     headers: { Authorization: 'Bearer ' + creds.apiKey, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    // Surface full Circle error for debugging
-    const circleMsg = (data && data.message) || (data && data.error) || JSON.stringify(data).slice(0, 300);
-    const circleCode = (data && data.code) || resp.status;
-    const circleErrors = (data && data.errors) ? JSON.stringify(data.errors).slice(0, 300) : '';
-    throw new Error('Circle contractExecution failed (' + resp.status + '): ' + circleMsg + (circleErrors ? ' errors=' + circleErrors : '') + ' code=' + circleCode);
+    throw new Error('Circle contractExecution failed (' + resp.status + ')');
   }
   return data;
 }
@@ -187,13 +185,13 @@ async function fetchNonce(env, chainId, address, walletIdOverride) {
   if (creds.apiKey && resolvedWalletId) {
     try {
       const wResp = await fetch(W3S_BASE + '/wallets/' + resolvedWalletId, {
-        method: 'GET',
+        method: 'GET', redirect:'manual',
         headers: {
           'Authorization': 'Bearer ' + creds.apiKey,
           'Content-Type': 'application/json',
         },
       });
-      const wData = await wResp.json().catch(() => ({}));
+      const wData = wResp.ok ? await wResp.json().catch(() => ({})) : null;
       // Circle returns { data: { wallet: { accountType, nonce, ... } } }
       const nonce = wData && wData.data && wData.data.wallet && wData.data.wallet.nonce;
       if (nonce != null) return '0x' + Number(nonce).toString(16);
@@ -248,7 +246,7 @@ async function fetchNonce(env, chainId, address, walletIdOverride) {
 async function getTransaction(env, txId) {
   const creds = getCredentials(env);
   const resp = await fetch(W3S_BASE + '/transactions/' + txId, {
-    method: 'GET',
+    method: 'GET', redirect:'manual',
     headers: { Authorization: 'Bearer ' + creds.apiKey, 'Content-Type': 'application/json' },
   });
   const data = await resp.json().catch(() => ({}));
@@ -477,7 +475,7 @@ async function createUserWallet(env, userId, userEmail, beforeSubmit) {
       name: 'Elligentt',
     };
     const wsResp = await fetch(W3S_BASE + '/developer/walletSets', {
-      method: 'POST', redirect:'error', signal:AbortSignal.timeout(8000),
+      method: 'POST', redirect:'manual', signal:AbortSignal.timeout(8000),
       headers: { Authorization: 'Bearer ' + creds.apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify(wsBody),
     });
@@ -509,7 +507,7 @@ async function createUserWallet(env, userId, userEmail, beforeSubmit) {
   };
   await beforeSubmit();
   const resp = await fetch(W3S_BASE + '/developer/wallets', {
-    method: 'POST', redirect:'error', signal:AbortSignal.timeout(10000),
+    method: 'POST', redirect:'manual', signal:AbortSignal.timeout(10000),
     headers: { Authorization: 'Bearer ' + creds.apiKey, 'Content-Type': 'application/json' },
     body: JSON.stringify(walletBody),
   });

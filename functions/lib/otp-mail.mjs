@@ -28,7 +28,7 @@ export async function sendCode(env, email, { subject, text, html }) {
   if (!mailStatus(env).configured || !mailbox(email) || /[\r\n]/.test(subject)) return false;
   try {
     const response = await fetch('https://api.resend.com/emails', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000),
       headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY, 'Content-Type': 'application/json' },
       body: JSON.stringify({from:sender(env), to:[email], subject, text, html}),
     });

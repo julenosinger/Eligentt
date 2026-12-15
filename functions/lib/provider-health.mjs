@@ -19,7 +19,7 @@ async function mailHealth(env) {
   if (!env.RESEND_API_KEY?.trim()) return 'unavailable';
   try {
     const res = await fetch('https://api.resend.com/domains', {
-      method:'GET', redirect:'error', signal:AbortSignal.timeout(6000),
+      method:'GET', redirect:'manual', signal:AbortSignal.timeout(6000),
       headers:{Authorization:'Bearer '+env.RESEND_API_KEY, Accept:'application/json'}
     });
     const data = await res.json();

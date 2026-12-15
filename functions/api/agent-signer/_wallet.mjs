@@ -16,7 +16,7 @@ export async function readCircle(env,path) {
   try {
     const response = await fetch(W3S_BASE + path, {
       headers:{Authorization:'Bearer '+env.CIRCLE_API_KEY,Accept:'application/json'},
-      redirect:'error',signal:AbortSignal.timeout(10000)
+      redirect:'manual',signal:AbortSignal.timeout(10000)
     });
     if (!response.ok) {
       const error = [401,403].includes(response.status) ? 'circle_credentials_rejected' :
