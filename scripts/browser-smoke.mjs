@@ -77,13 +77,13 @@ try {
     assert(await page.locator('#tok-modal-overlay.open').isVisible());
     await page.evaluate(() => closeTokenSelector());
     assert.equal(await page.locator('#tok-modal-overlay.open').count(),0);
-    if (initial.modules !== 148) failures.push({width, modules:initial.modules});
-    if (initial.modules === 148) {
+    if (initial.modules !== 149) failures.push({width, modules:initial.modules});
+    if (initial.modules === 149) {
       const before = scripts.length;
       const loaded = await page.evaluate(async () => {
         const files = window.__ELLIGENTT_BUNDLE.files;
         await window.ModuleLoader.loadList(files.map(name => name.slice(1)));
-        return typeof window.AgentFinance?.atomic === "function" && files.filter(f=>f === "/shared/agentFinance.js").length === 1 && files.every(name => window.ModuleLoader.isLoaded(name)) && new Set(files).size === files.length;
+        return typeof window.AutonomaConversation?.respond === "function" && files.filter(f=>f === "/shared/autonomaConversation.js").length === 1 && typeof window.AgentFinance?.atomic === "function" && files.filter(f=>f === "/shared/agentFinance.js").length === 1 && files.every(name => window.ModuleLoader.isLoaded(name)) && new Set(files).size === files.length;
       });
       assert(loaded && scripts.length === before, 'Bundled modules must never reload');
     }

@@ -18,8 +18,9 @@
     "check:preview": "node scripts/check-preview.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --maxWorkers=2 --exclude tests/rwa-terminal-layout.test.js --exclude tests/attacks/ratelimit-stress.test.js && vitest run --no-file-parallelism tests/attacks/ratelimit-stress.test.js tests/rwa-terminal-layout.test.js",
+    "test:conversation": "node scripts/ui-verify/autonoma-conversation.mjs",
     "test:browser": "node scripts/runtime-resilience.mjs && node scripts/browser-smoke.mjs && node scripts/ui-verify/swap-routes-scroll.mjs && node scripts/treasury-browser.mjs",
-    "verify": "npm run check:dependencies && npm run check:syntax && npm run typecheck && npm test && npm run check:artifacts && npm run test:browser && npm run check:artifacts",
+    "verify": "npm run check:dependencies && npm run check:syntax && npm run typecheck && npm run build && npm run test:conversation && npm test && npm run check:artifacts && npm run test:browser && npm run check:artifacts",
     "pretest": "npm run build"
   },
   "devDependencies": {

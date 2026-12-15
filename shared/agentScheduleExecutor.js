@@ -242,10 +242,24 @@
       chainId: ARC_CHAIN_ID
     });
     if (history.length > 50) history.length = 50;
-    var next = sched.freq === 'once' ? null : _nextRunAfter(sched.freq, sched.nextRun || new Date().toISOString());
+    let calendarError=false;
+    const advance = from => {
+      if(!sched.calendar)return _nextRunAfter(sched.freq,from);
+      try {
+        const value=window.AutonomaConversation.nextOccurrence(sched.calendar,from);
+        if(!(Date.parse(value)>Date.parse(from)))throw Error('calendar');
+        return value;
+      } catch {
+        // Keep the receipt. The next local time can be missing or ambiguous.
+        calendarError=true;
+        return null;
+      }
+    };
+    var next = sched.freq === 'once' ? null : advance(sched.nextRun || new Date().toISOString());
     while (next && (Date.now() - new Date(next).getTime()) > MISS_WINDOW_MS) {
-      next = _nextRunAfter(sched.freq, next);
+      next = advance(next);
     }
+    if (sched.calendar?.endAt && next && Date.parse(next)>=Date.parse(sched.calendar.endAt)) next=null;
     var newStatus = sched.status;
     // Only terminal states (executed / skipped) may complete the schedule.
     // A failed execution must NOT be marked "Completed" nor lose its nextRun —
@@ -260,6 +274,11 @@
       // terminal FAILED state — never remain "Active" with nextRun=null (H3).
       newStatus = 'Failed';
       next = null;
+    }
+    if(calendarError){
+      eng.update(sched.id,{execCount,executionHistory:history,nextRun:null,status:'Paused',pauseReason:'Check calendar time zone'});
+      _notify(sched,'blocked','Check calendar time zone before resuming','warning');
+      return;
     }
     eng.update(sched.id, { execCount: execCount, executionHistory: history, nextRun: next, status: newStatus });
   }
@@ -1609,7 +1628,38 @@
     }
   }
 
+  // Only an explicit review of this exact, future occurrence may change it.
+  // Re-read under the same cross-tab claim as the ordinary executor.
+  async function changeFutureOccurrence(ref,skip,current) {
+    const eng=_engine(),owner='autonoma_schedule_review';
+    const matches=s=>s && current() && s.scope===window.AgentFinance.scope() && s.scope===ref.scope &&
+      s.status==='Active' && s.nextRun===ref.when && Date.parse(s.nextRun)>Date.now() &&
+      s.amount===ref.amount && s.token===ref.token && s.name===ref.name;
+    if(!eng || !matches(eng.getById(ref.id)))return false;
+    const key=_execKey(eng.getById(ref.id));
+    if(_inFlight[key] || ledger[key])return false;
+    const claim=await eng.claimExecution(key,owner,{scheduleId:ref.id,occurrenceId:key});
+    if(!claim?.acquired)return false;
+    try{
+      eng.reload();
+      const row=eng.getById(ref.id);
+      if(!matches(row) || _inFlight[key] || ledger[key])return false;
+      if(!skip)eng.update(ref.id,{status:'Paused'});
+      else{
+        const next=row.freq==='once'?null:row.calendar?window.AutonomaConversation.nextOccurrence(row.calendar,row.nextRun):_nextRunAfter(row.freq,row.nextRun);
+        if(row.freq!=='once' && !(Date.parse(next)>Date.parse(ref.when)))return false;
+        const nextRun=next && row.calendar?.endAt && Date.parse(next)>=Date.parse(row.calendar.endAt)?null:next;
+        const record={occurrence:key,status:'cancelled',note:'Occurrence cancelled by user',ts:Date.now()};
+        eng.update(ref.id,{nextRun,status:nextRun?'Active':'Cancelled',executionHistory:[record,...(row.executionHistory||[])]});
+      }
+      eng.reload();
+      const after=eng.getById(ref.id);
+      return !!after && (skip?after.executionHistory?.[0]?.occurrence===key && after.nextRun!==ref.when:after.status==='Paused');
+    }finally{eng.releaseExecutionClaim(key,owner);}
+  }
+
   var API = {
+    changeFutureOccurrence,
     start: start,
     stop: stop,
     isRunning: isRunning,

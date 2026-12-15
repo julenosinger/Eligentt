@@ -5,10 +5,8 @@ import {hashRequest} from './_execution.mjs';
  * Issues a short-lived, single-use, request-bound authorization proof that
  * /api/agent-signer/broadcast requires before it will touch the Circle wallet.
  *
- * Per-user wallet: reads the session from AUTH_KV and uses the user's own
- * circleWalletId/circleWalletAddress if present; falls back to global env
- * secrets (CIRCLE_WALLET_ID / CIRCLE_WALLET_ADDRESS) for users without a
- * per-user wallet yet.
+ * The verified session and the individual Circle wallet must match.
+ * No global wallet participates in authorization.
  *
  * FAIL-CLOSED: no valid session → 401; misconfigured → 503.
  */
@@ -33,14 +31,31 @@ const ADDR_TO_ASSET = {
   '0x171a4217b86a807a64eb94757db6849fb4bdbaa0': 'CIRBTC',
 };
 
-function amountMatches(a, b) {
-  if (a == null || b == null) return false;
-  const sa = String(a).trim();
-  const sb = String(b).trim();
-  if (sa === sb) return true;
-  const na = Number(sa);
-  const nb = Number(sb);
-  return Number.isFinite(na) && Number.isFinite(nb) && na === nb;
+function exactDecimal(input) {
+  if(typeof input==='number' && (!Number.isFinite(input) || Math.abs(input)>Number.MAX_SAFE_INTEGER))return null;
+  if(!['string','number'].includes(typeof input))return null;
+  const match=String(input).trim().match(/^(\d+)(?:\.(\d+))?(?:e([-+]?\d+))?$/i);
+  if(!match)return null;
+  const shift=Number(match[3]||0), fraction=match[2]||'';
+  if(Math.abs(shift)>77 || match[1].length+fraction.length>155)return null;
+  const digits=match[1]+fraction,point=match[1].length+shift;
+  const whole=point<=0?'0':digits.padEnd(point,'0').slice(0,point);
+  const parts=('0'.repeat(Math.max(0,-point))+digits.slice(Math.max(0,point))).replace(/0+$/,'');
+  return [whole.replace(/^0+(?=\d)/,''),parts];
+}
+
+function amountMatches(a,b){
+  const left=exactDecimal(a),right=exactDecimal(b);
+  return !!left && !!right && left[0]===right[0] && left[1]===right[1];
+}
+
+function transferMatches(claim,req,asset) {
+  const value=exactDecimal(claim.amount);
+  const decimals=asset==='CIRBTC'?8:6;
+  if(!value || value[1].length>decimals || !claim.destination ||
+     String(req.to).toLowerCase()!==claim.destination.toLowerCase())return false;
+  const atoms=BigInt(value[0]+value[1].padEnd(decimals,'0'));
+  return atoms>0n && atoms<2n**256n && String(atoms)===String(req.amount);
 }
 
 async function verifyExecToken(env, body, session, creds) {
@@ -118,8 +133,11 @@ async function verifyExecToken(env, body, session, creds) {
   const req = body && body.request;
   if (req && (req.type === 'transfer' || req.type === 'send') && claim.asset) {
     const assetFromToken = ADDR_TO_ASSET[String(req.tokenAddress || '').toLowerCase()];
-    if (assetFromToken && assetFromToken !== String(claim.asset).toUpperCase()) {
+    if (!assetFromToken || assetFromToken !== String(claim.asset).toUpperCase()) {
       return { ok: false, reason: 'exec_token_asset_mismatch', status: 403 };
+    }
+    if (!transferMatches(claim,req,assetFromToken)) {
+      return { ok:false, reason:'exec_token_transfer_mismatch', status:403 };
     }
   }
 

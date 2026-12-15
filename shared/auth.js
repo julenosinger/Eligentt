@@ -147,7 +147,7 @@ const AuthManager = (() => {
     }
 
     if (!resp.ok) {
-      const pt = /^pt\b/i.test(window.navigator?.language || '');
+      const pt = /^pt\b/i.test(window.AutonomaConversation?.language?.() || window.document?.documentElement?.lang || window.navigator?.language || '');
       const messages = {
         'Mail unavailable':['Email verification is unavailable. Try again later.','Verificação por e-mail indisponível. Tente novamente mais tarde.'],
         'Verification unavailable':['Verification is temporarily unavailable.','Verificação temporariamente indisponível.'],

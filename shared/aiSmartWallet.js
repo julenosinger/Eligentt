@@ -773,7 +773,7 @@
     try { exact = F.decimal(raw.amount,F.units[sym]); }
     catch (e) { notify(e.message,'error'); return null; }
     const callId = raw.idempotencyKey || raw.toolCallId;
-    const descriptor = JSON.stringify([raw.op || 'payment',exact,sym,raw.to,raw.recipients,raw.network,raw.toNetwork,raw.swapToToken,raw.freq,raw.startAt]);
+    const descriptor = JSON.stringify([raw.op || 'payment',exact,sym,raw.to,raw.recipients,raw.network,raw.toNetwork,raw.swapToToken,raw.freq,raw.startAt,...(raw.calendar?[raw.calendar]:[])]);
     if (callId) {
       const previous = lsLoad(K.intents,[]).find(it=>it.callId === callId);
       if (previous) {
@@ -807,6 +807,7 @@
       swapToToken: raw.swapToToken || undefined,
       freq: String(raw.freq || 'once'),
       startAt: raw.startAt || null,
+      ...(raw.calendar?{calendar:{...raw.calendar}}:{}),
       executionMode: execMode,
       source: String(raw.source || 'user'),
       nonce,
@@ -914,6 +915,8 @@
 
     /* Hand off to the EXISTING Agent Wallet execution layer via ScheduleEngine */
     try {
+      if (it.calendar && (!(Date.parse(it.startAt)>Date.now()) || it.startAt!==it.calendar.startAt || it.calendar.freq!==it.freq))
+        throw Error('Verify schedule time');
       const schedType = OP_TO_SCHED[it.op] || 'payment';
       const sched = ScheduleEngine.create({
         id:'SCH-'+it.id, intentId:it.id, scope:owner, agentAddress:agentAddr(),
@@ -930,6 +933,7 @@
         address: it.to || '',
         freq: it.freq === 'once' ? 'once' : it.freq,
         nextRun: new Date(it.startAt || it.createdAt).toISOString(),
+        ...(it.calendar?{calendar:it.calendar}:{}),
         createdBy: 'aiwallet',
         status: 'Active'
       });
@@ -3688,6 +3692,23 @@
     _portfolioData: function() {
       return { totalUsd: portfolioTotal(), wallets: portfolioCache.rows.slice(), cacheAge: Date.now() - portfolioCache.at };
     },
+    // Read-only projection of the same exact reserves used by validateIntent.
+    async readOperational(token) {
+      const addr=agentAddr(), stamp=epoch, digits=F.units[token];
+      if (!addr || !digits || F.chain()!==5042) return null;
+      const [raw,gas]=await Promise.all([readAtoms(addr,token,true),readAtoms(addr,'native',true)]);
+      if(raw===null || gas===null || !current(stamp) || agentAddr()!==addr)return null;
+      const reserve=F.atomic(gasCfg.minReserve,18);
+      const v=vault[token]||{};
+      const allocated=['locked','automation','treasury'].reduce((sum,k)=>sum+F.atomic(v[k]||0,digits),0n);
+      if(gas<reserve || raw<allocated)return {available:0n,reserve,allocated};
+      // Native and ERC-20 views overlap. A discrepancy cannot increase
+      // operational liquidity, even across two adjacent RPC blocks.
+      const nativeLimit=(gas-reserve)/10n**12n;
+      const limit=token==='USDC' && nativeLimit<raw?nativeLimit:raw;
+      return {available:limit<allocated?0n:limit-allocated,reserve,allocated};
+    },
+
     _vaultView: function(token) { return vaultView(token || 'USDC'); },
     _getGasCfg: function() { return gasCfg; },
     _getGasStatus: function() { return gasStatus(false); },

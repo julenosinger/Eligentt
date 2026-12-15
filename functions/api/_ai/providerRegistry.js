@@ -13,7 +13,7 @@
 
 export const AI_PROVIDER_IDS = ['deepseek', 'openai', 'anthropic'];
 
-const DEFAULT_MODEL = 'deepseek-chat';
+const DEFAULT_MODEL = 'deepseek-flash';
 
 // ── OpenAI-compatible adapter factory (DeepSeek + OpenAI share the chat/completions shape) ──
 function openAiCompatibleAdapter(cfg) {
@@ -38,6 +38,11 @@ function openAiCompatibleAdapter(cfg) {
         max_tokens: maxTokens || 1024,
         stream: !!stream,
       };
+      // Use the non-thinking chat protocol for Flash. The existing tool
+      // loop replays only public messages, never hidden reasoning.
+      if (cfg.id === 'deepseek' && [DEFAULT_MODEL,'deepseek-v4-pro'].includes(body.model)) {
+        body.thinking = {type:'disabled'};
+      }
       if (tools && tools.length) {
         body.tools = tools;
         body.tool_choice = _normalizeToolChoice(toolChoice);
@@ -213,8 +218,8 @@ function _anthropicToolChoice(tc) {
 
 const REGISTRY = {
   deepseek: openAiCompatibleAdapter({
-    id: 'deepseek', displayName: 'DeepSeek', defaultModel: 'deepseek-chat',
-    models: ['deepseek-chat', 'deepseek-reasoner'], apiKeyEnv: 'DEEPSEEK_API_KEY',
+    id: 'deepseek', displayName: 'DeepSeek', defaultModel: DEFAULT_MODEL,
+    models: [DEFAULT_MODEL, 'deepseek-v4-pro', 'deepseek-chat', 'deepseek-reasoner'], apiKeyEnv: 'DEEPSEEK_API_KEY',
     baseUrl: 'https://api.deepseek.com/v1',
   }),
   openai: openAiCompatibleAdapter({
@@ -225,7 +230,7 @@ const REGISTRY = {
   anthropic: anthropicAdapter,
 };
 
-export function getProvider(id) { return REGISTRY[id] || null; }
+export function getProvider(id) { return Object.hasOwn(REGISTRY,id) ? REGISTRY[id] : null; }
 
 export function listProviders() { return Object.values(REGISTRY); }
 
