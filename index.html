@@ -59878,7 +59878,7 @@ function _ubDirectExec(intent, params, mode) {
       if (typeof AIWallet !== 'undefined'){
         if (AIWallet._portfolioData){
           var pd = AIWallet._portfolioData();
-          fi.portfolioUsd = pd.totalUsd || 0;
+          fi.portfolioUsd = pd.totalUsd ?? null;
         }
         fi.emergencyStop = AIWallet.isEmergencyStopped ? AIWallet.isEmergencyStopped() : false;
         var cap = AIWallet._getSpendingCapacity ? AIWallet._getSpendingCapacity() : null;
@@ -60021,7 +60021,7 @@ function _ubDirectExec(intent, params, mode) {
     try {
       if (typeof AIWallet !== 'undefined' && AIWallet._portfolioData){
         var pd = AIWallet._portfolioData();
-        ctx.portfolio.totalUsd = pd.totalUsd || 0;
+        ctx.portfolio.totalUsd = pd.totalUsd ?? null;
       }
     } catch(_e){}
     // Vault

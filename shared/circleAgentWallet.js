@@ -22,6 +22,7 @@
     if (owner !== key || session !== token) {
       owner = key; session = token; _cache = {}; generation++;
       _lastResolveAttempt = 0; _addressPromise = null;
+      if (generation > 1) document.querySelectorAll('.caw-mount').forEach(el=>{ el.textContent = '—'; });
     }
     return generation;
   }
@@ -56,9 +57,15 @@
     if (!forceRefresh && _cache.status && (now - _cache.statusAt) < _cacheMs) {
       return _cache.status;
     }
-    const ticket = _cache.ticket = (_cache.ticket || 0)+1;
+    // All cards for this session share one lookup, including during mount.
+    const cache = _cache;
+    if (cache.inflight) return cache.inflight;
+    cache.inflight = readStatus(stamp,cache,now).finally(()=>{ delete cache.inflight; });
+    return cache.inflight;
+  }
+  async function readStatus(stamp,cache,now) {
     var res = await _call('status');
-    if (stamp !== identity() || ticket !== _cache.ticket) return {error:'Stale wallet status'};
+    if (stamp !== identity() || cache !== _cache) return {error:'Stale wallet status'};
     const previous = _readCachedAddress();
     if (res.ok) {
       _cache.status = res.data;
@@ -109,6 +116,7 @@
    * Returns { ok, address, walletId, alreadyProvisioned, error }.
    */
   async function provision() {
+    const stamp = identity();
     try {
       // Build headers — always include credentials (cookie) and also pass
       // the session token as Authorization: Bearer so the backend can
@@ -151,9 +159,9 @@
         headers: headers,
       });
       var data = await resp.json();
+      if (stamp !== identity()) return {ok:false,error:'Session changed'};
       if (resp.ok && data.ok) {
-        // Bust cache so next mount/refresh picks up the new wallet
-        _cache.status = null;
+        _cache = {}; _addressPromise = null; _lastResolveAttempt = 0; generation++;
       }
       return data;
     } catch (e) {
@@ -161,8 +169,8 @@
     }
   }
 
-  async function statusHTML() {
-    var s = await getStatus();
+  async function statusHTML(force) {
+    var s = await getStatus(force);
     if (!s || s.ok === false || s.error) {
       var errMsg = (s && s.error) ? s.error : 'Could not reach /api/agent — check Cloudflare secrets';
       // Distinguish "not configured" (server secrets missing) from "no wallet yet"
@@ -335,11 +343,10 @@
    * refreshCard() — re-renders all .caw-mount elements on the page
    */
   async function refreshCard() {
-    _cache.status = null;
     var mounts = document.querySelectorAll('.caw-mount');
     if (!mounts.length) return;
     const stamp = identity();
-    var html = await statusHTML();
+    var html = await statusHTML(true);
     if (stamp !== identity()) return;
     mounts.forEach(function (m) { m.innerHTML = html; });
   }
@@ -352,8 +359,9 @@
     if (!el) return;
     el.classList.add('caw-mount');
     el.innerHTML = '<div style="font-size:9px;color:var(--muted2);padding:8px">Loading Circle AI Smart Wallet…</div>';
+    const stamp = identity();
     var html = await statusHTML();
-    el.innerHTML = html;
+    if (stamp === identity()) el.innerHTML = html;
   }
 
   /* ── CSS (injected once) ─────────────────────────────── */

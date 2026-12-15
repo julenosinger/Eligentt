@@ -265,3 +265,63 @@ describe('Signer identity and distributed occurrence binding',()=>{
     expect(effects.size).toBe(2);
   });
 });
+
+describe('Preview dashboard, assistant and internal approvals',()=>{
+  function screen(){
+    const b=browser(),input={value:''},box={innerHTML:''};
+    b.s.document.getElementById=k=>k==='aiw-asst-input'?input:k==='aiw-portfolio-body'?box:null;
+    return {...b,box,list:()=>JSON.parse([...b.store].find(([k])=>k.includes('aiw_approvals_v1:v2'))?.[1]||'[]')};
+  }
+  it('simultaneous wallet cards share the same status and network error',async()=>{
+    const b=browser();b.load('circleAgentWallet');
+    b.s.fetch=vi.fn(async()=>({ok:false,status:503,json:async()=>({error:'Network unavailable'})}));
+    const cards=await Promise.all([b.s.CircleAgent.statusHTML(),b.s.CircleAgent.statusHTML()]);
+    expect(cards[0]).toContain('Network unavailable');
+    expect(cards[0]).toBe(cards[1]);expect(b.s.fetch).toHaveBeenCalledTimes(1);
+  });
+  it('does not report an empty, wrong-chain or partial portfolio as $0',async()=>{
+    const b=screen();
+    expect(b.w._portfolioData().totalUsd).toBeNull();
+    b.provider.getNetwork=async()=>({chainId:1n});b.provider.send=async()=>'0x1';
+    await b.w.refreshPortfolio();
+    expect(b.w._portfolioData().totalUsd).toBeNull();
+    expect(b.box.innerHTML).not.toContain('$0');
+    b.provider.getNetwork=async()=>({chainId:5042n});b.provider.send=async()=>'0x13b2';
+    b.s.Multicall={batchBalances:async(_provider,_addr,ts)=>ts.map((t,i)=>({...t,balance:0n,formatted:0,error:i===1}))};
+    await b.w.refreshPortfolio(); expect(b.w._portfolioData().totalUsd).toBeNull();
+    b.s.Multicall.batchBalances=async(_provider,_addr,ts)=>ts.map(t=>({...t,balance:0n,formatted:0,error:false}));
+    await b.w.refreshPortfolio();expect(b.w._portfolioData().totalUsd).toBe(0);
+  });
+  it('counts a wallet with both roles only once and discards a superseded read',async()=>{
+    const b=screen();let finish;
+    const response=(ts,n)=>ts.map((t,i)=>({...t,balance:i?0n:BigInt(n)*1000000n,formatted:i?0:n,error:false}));
+    b.s.Multicall={batchBalances:vi.fn(async(p,a,ts)=>response(ts,4)).mockImplementationOnce((p,a,ts)=>new Promise(r=>{finish=()=>r(response(ts,9));}))};
+    const delayed=b.w.refreshPortfolio();await tick();await b.w.refreshPortfolio();finish();await delayed;
+    expect(b.w._portfolioData().totalUsd).toBe(4);
+    expect(b.s.Multicall.batchBalances).toHaveBeenCalledTimes(2);
+  });
+  it('parses a destination before the amount in AI Wallet and requires the asset',async()=>{
+    const b=screen();
+    b.w.asstQuick('pagar '+addr(2)+' 0,25 EURC');await tick();
+    b.w.asstQuick('pay 12 '+addr(3));await tick();
+    expect(b.w.getIntents().map(({amount,token})=>[amount,token])).toEqual([['0.25','EURC']]);
+  });
+  it('never dispatches an intent from a simulation',async()=>{
+    const b=screen();b.w.asstQuick('simulate payment 1 USDC to '+addr(2));await tick();
+    expect(b.w.getIntents()).toEqual([]);expect(b.records).toEqual([]);
+  });
+  it('waits for the allocation check, preserves fractions and rejects an unverified change',async()=>{
+    const b=screen();
+    for(const amount of ['0,25','0,05']){
+      b.w.asstQuick('move '+amount+' USDC to locked');
+      const id=b.list()[0].id;
+      await Promise.all([b.w.approveRequest(id),b.w.approveRequest(id)]);
+      expect(b.list()[0].status).toBe('approved');
+    }
+    expect(b.w._vaultView('USDC').locked).toBe(0.3);
+    b.provider.send=async()=>'0x1';
+    b.w.asstQuick('move 1 USDC to locked');await b.w.approveRequest(b.list()[0].id);
+    expect(b.list()[0].status).toBe('pending');
+    expect(b.w._vaultView('USDC').locked).toBe(0.3);
+  });
+});

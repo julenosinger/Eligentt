@@ -633,13 +633,13 @@
     var addr = agentAddr();
     const provider = getProvider();
     const dedup = addr && provider && balanceDedup[balanceKey(provider,addr,token)];
-    if (dedup?.raw !== undefined && Date.now() - dedup.at < 15000) return dedup.val;
-    if (!addr || portfolioCache.scope !== owner || Date.now()-portfolioCache.at > 30000) return null;
+    if (dedup?.raw !== undefined && Date.now() - dedup.at < 15000) return dedup.raw;
+    if (!addr || portfolioCache.provider !== provider || portfolioCache.scope !== owner || Date.now()-portfolioCache.at > 30000) return null;
     // Fallback to portfolio cache
     var row = portfolioCache.rows.find(function (r) { return r.tag === 'agent'; });
     if (!row) return null;
     var t = row.tokens.find(function (x) { return x.sym === token; });
-    return t ? t.bal : null;
+    return t ? F.atomic(t.exact,F.units[token]) : null;
   }
 
   function vaultView(token) {
@@ -647,14 +647,14 @@
     const real = agentRealBal(token);
     const digits = F.units[token];
     const buckets = ['locked','automation','treasury'].reduce((sum,k)=>sum+F.atomic(v[k] || 0,digits),0n);
-    const allocated = Number(F.format(buckets,digits));
+
     return {
-      real: real,
+      real: real === null ? null : Number(F.format(real,digits)),
       locked: Number(v.locked || 0),
       automation: Number(v.automation || 0),
       treasury: Number(v.treasury || 0),
-      operational: real === null ? null : Math.max(0, real - allocated),
-      overAllocated: real !== null && allocated > real + 1e-9
+      operational: real === null ? null : Number(F.format(real < buckets ? 0n : real-buckets,digits)),
+      overAllocated: real !== null && buckets > real
     };
   }
 
@@ -1650,11 +1650,24 @@
   /* ══════════════════════════════════════════════════════════════════
      PORTFOLIO (read-only)
      ══════════════════════════════════════════════════════════════════ */
+  let portfolioRequest = 0;
+  function portfolioTotal() {
+    if (portfolioCache.scope !== owner || Date.now()-portfolioCache.at >= 30000 ||
+        portfolioCache.provider !== getProvider()) return null;
+    const connected = portfolioCache.rows.filter(r=>r.addr);
+    if (!connected.length || connected.some(r=>!r.complete)) return null;
+    const byAddress = new Map(connected.map(r=>[r.addr.toLowerCase(),r.totalUsd]));
+    return [...byAddress.values()].reduce((total,n)=>total+n,0);
+  }
+  function portfolioLabel() {
+    const usd = portfolioTotal();
+    return usd === null ? '—' : fmtUsd(usd);
+  }
   async function refreshPortfolio(force) {
-    const stamp = epoch;
+    const stamp = epoch, rpc = getProvider();
     var box = $id('aiw-portfolio-body');
     if (!box) return;
-    if (!force && Date.now() - portfolioCache.at < 30000 && portfolioCache.rows.length) { renderPortfolio(); return; }
+    if (!force && portfolioTotal() !== null) { renderPortfolio(); return; }
     if (portfolioCache.rows.length) renderPortfolio();
     else if (box) box.innerHTML = '<div style="font-size:9.5px;color:var(--muted2)">Loading portfolio data…</div>';
     var rows = [];
@@ -1663,57 +1676,56 @@
       { label: 'Circle AI Smart Wallet', addr: agentAddr(), tag: 'agent' }
     ];
 
-    // Use multicall for batch reads when available (avoids sequential RPC trips)
+    const ticket = ++portfolioRequest;
+    const activeRead = ()=>current(stamp) && ticket === portfolioRequest && rpc === getProvider();
+    // Reuse a read when one address fills both roles.
     for (var w = 0; w < wallets.length; w++) {
       var entry = { label: wallets[w].label, tag: wallets[w].tag, addr: wallets[w].addr, tokens: [], totalUsd: 0 };
       if (entry.addr) {
-        var symbols = Object.keys(arcTokens());
-        var tokenMetas = symbols.map(function(s) { return arcTokens()[s]; });
-        var batchResults = null;
-        try {
-          if (typeof Multicall !== 'undefined' && tokenMetas.length > 1) {
-            var provider = getProvider();
-            if (provider && F.chain() === 5042 && Number((await provider.getNetwork()).chainId) === F.chain()) {
-              batchResults = await Multicall.batchBalances(provider, entry.addr, tokenMetas);
-            }
-          }
-        } catch (_e) { /* fall back to sequential */ }
-        if (batchResults && batchResults.length) {
-          for (var t = 0; t < batchResults.length; t++) {
-            var sym = symbols[t];
-            var bal = batchResults[t].error ? null : batchResults[t].formatted;
-            if (bal !== null) {
-              entry.tokens.push({ sym: sym, bal: bal, usd: bal * usdRate(sym) });
-              entry.totalUsd += bal * usdRate(sym);
-            }
-          }
-        } else {
-          for (var t2 = 0; t2 < symbols.length; t2++) {
-            var bal2 = await tokenBalance(entry.addr, symbols[t2]);
-            if (bal2 !== null) {
-              entry.tokens.push({ sym: symbols[t2], bal: bal2, usd: bal2 * usdRate(symbols[t2]) });
-              entry.totalUsd += bal2 * usdRate(symbols[t2]);
-            }
-          }
+        const shared = rows.find(r=>r.addr?.toLowerCase() === entry.addr.toLowerCase());
+        if (shared) {
+          rows.push({...entry,tokens:shared.tokens,totalUsd:shared.totalUsd,complete:shared.complete});
+          continue;
         }
+        const tokens = arcTokens();
+        const symbols = Object.keys(tokens);
+        let batch;
+        if (typeof Multicall !== 'undefined' && rpc && F.chain() === 5042 && symbols.length > 1) {
+          try {
+            const network = rpc.send ? await rpc.send('eth_chainId',[]) : (await rpc.getNetwork()).chainId;
+            if (!activeRead()) return;
+            if (Number(network) === 5042) batch = await Multicall.batchBalances(rpc,entry.addr,symbols.map(s=>tokens[s]));
+          } catch (_) { /* readAtoms below independently verifies the provider */ }
+        }
+        for (const [i,sym] of symbols.entries()) {
+          if (!activeRead()) return;
+          const digits = Number(tokens[sym].decimals);
+          const raw = batch?.length ? (batch[i]?.error ? null : batch[i]?.balance) : await readAtoms(entry.addr,sym,!!force);
+          if (typeof raw !== 'bigint' || raw < 0n || !Number.isInteger(digits) || digits < 0 || digits > 77) continue;
+          const exact = F.format(raw,digits), bal = Number(exact);
+          const usd = bal * usdRate(sym);
+          entry.tokens.push({sym,exact,bal,usd});
+          entry.totalUsd += usd;
+        }
+        entry.complete = symbols.length > 0 && entry.tokens.length === symbols.length;
+        if (!entry.complete) entry.totalUsd = null;
       }
       rows.push(entry);
     }
-    if (!current(stamp)) return;
-    portfolioCache = { at: Date.now(), rows: rows, scope:owner };
+    if (!activeRead()) return;
+    portfolioCache = { at: Date.now(), rows, scope:owner, provider:rpc };
     // Update FinancialContext bridge for Autonoma to read
     try {
-      var snap = { personal: {}, agent: {}, totalUsd: 0, at: Date.now() };
+      var snap = { personal: {}, agent: {}, totalUsd: portfolioTotal(), at: Date.now() };
       rows.forEach(function(r) {
         var target = r.tag === 'agent' ? snap.agent : snap.personal;
         r.tokens.forEach(function(tok) { target[tok.sym] = tok.bal; });
-        snap.totalUsd += r.totalUsd;
       });
       if (typeof FinancialContext !== 'undefined' && FinancialContext.updatePortfolioSnapshot) {
         FinancialContext.updatePortfolioSnapshot(snap);
       }
     } catch (_e) {}
-    renderPortfolio();
+    renderPortfolio(); renderMission(); renderPortfolioIntelligence();
   }
 
   /* ══════════════════════════════════════════════════════════════════
@@ -1902,8 +1914,6 @@
   function renderPortfolioIntelligence() {
     const box = $id('aiw-pi-body');
     if (!box) return;
-    let total = 0;
-    portfolioCache.rows.forEach(function (r) { total += r.totalUsd; });
     const vUS = vaultView('USDC');
     const vEU = vaultView('EURC');
     const aiAvail = (vUS.operational === null ? 0 : vUS.operational * usdRate('USDC')) + (vEU.operational === null ? 0 : vEU.operational * usdRate('EURC'));
@@ -1935,8 +1945,8 @@
       return '<div style="flex:1;min-width:105px;background:rgba(0,0,0,.18);border:1px solid var(--border);border-radius:6px;padding:8px"><div class="st-lbl">' + esc(label) + '</div><div style="font-size:12.5px;font-weight:700;color:' + (color || 'var(--text)') + '">' + esc(String(value)) + '</div></div>';
     }
     box.innerHTML =
-      pi('Total Portfolio', fmtUsd(total), 'var(--green)') +
-      pi('AI Available', fmtUsd(aiAvail), 'var(--blue)') +
+      pi('Total Portfolio', portfolioLabel(), 'var(--green)') +
+      pi('AI Available', vUS.operational === null || vEU.operational === null ? '—' : fmtUsd(aiAvail), 'var(--blue)') +
       pi('Locked', fmtUsd(lockedUsd), 'var(--red)') +
       pi('Gas Balance', nativeCache.bal === null ? '—' : nativeCache.bal.toFixed(4) + ' USDC', 'var(--teal)') +
       pi('Upcoming 7d', fmtUsd(upcomingUsd) + ' · ' + week.length + ' ops', 'var(--yellow)') +
@@ -2063,7 +2073,18 @@
     return a.id;
   }
 
-  function approveRequest(id) {
+  const deciding = new Set();
+  async function approveRequest(id) {
+    if (deciding.has(id)) return;
+    deciding.add(id);
+    try {
+      const stamp = epoch;
+      const run = ()=>current(stamp) && applyRequest(id,stamp);
+      return await (window.navigator?.locks ? navigator.locks.request('aiw-approval:'+owner+':'+id,run) : run());
+    } finally { deciding.delete(id); }
+  }
+  async function applyRequest(id,stamp) {
+    if (lsLoad(K.approvals,[]).find(x=>x.id===id)?.status !== 'pending') return;
     const a = approvals.find(function (x) { return x.id === id; });
     if (!a || a.status !== 'pending') return;
     if (emergencyStop) { notify('Emergency Stop active — approvals frozen', 'error'); return; }
@@ -2074,11 +2095,11 @@
         a.result = 'granted ' + auth.id;
         pushHistory({ kind: 'security', status: 'auth_granted', reason: auth.id + ' (approved from Approval Center)' });
       } else if (a.type === 'intent_execute') {
-        executeIntent(a.payload.intentId);
-        a.result = 'execution dispatched';
+        if (!await executeIntent(a.payload.intentId) || !current(stamp)) return;
+        a.result = 'scheduled';
       } else if (a.type === 'vault_change') {
         const p = a.payload;
-        vaultApply(p.token, p.changes, 'approved via Approval Center');
+        if (!await vaultApply(p.token, p.changes, 'approved via Approval Center') || !current(stamp)) return;
         a.result = 'vault updated';
       } else if (a.type === 'schedule_create') {
         if (typeof ScheduleEngine === 'undefined') { notify('ScheduleEngine unavailable', 'error'); return; }
@@ -2097,13 +2118,23 @@
       } else if (a.type === 'workflow_run') {
         const acts = a.payload.actions || [];
         const outs = [];
-        acts.forEach(function (ac) {
-          if (ac.type === 'create_intent') { const iid = submitIntent(ac.intent); outs.push('intent ' + iid); }
-          else if (ac.type === 'vault_allocate') { vaultApply(ac.token, ac.changes, 'workflow ' + a.payload.workflowId); outs.push('vault updated'); }
-          else if (ac.type === 'create_schedule' && typeof ScheduleEngine !== 'undefined') { const ns = ScheduleEngine.create(Object.assign({ createdBy: 'aiwallet' }, ac.sched)); outs.push('schedule ' + ns.id); }
-        });
+        for (const [step,ac] of acts.entries()) {
+          if (!current(stamp) || emergencyStop) return;
+          const key = a.id + '-' + step;
+          if (ac.type === 'create_intent') {
+            const iid = submitIntent({...ac.intent,idempotencyKey:key});
+            outs.push(iid ? 'intent ' + iid : 'intent rejected');
+          } else if (ac.type === 'vault_allocate') {
+            const updated = await vaultApply(ac.token, ac.changes, 'workflow ' + a.payload.workflowId);
+            if (!current(stamp)) return;
+            outs.push(updated ? 'vault updated' : 'allocation not applied');
+          } else if (ac.type === 'create_schedule' && typeof ScheduleEngine !== 'undefined') {
+            const ns = ScheduleEngine.create({...ac.sched,createdBy:'aiwallet',id:'SCH-'+key,scope:owner});
+            outs.push(ns ? 'schedule ' + ns.id : 'schedule not created');
+          } else outs.push('action unavailable');
+        }
         a.result = outs.join(' · ') || 'no transactional actions';
-        wfLog(a.payload.workflowId, 'approved & dispatched: ' + a.result);
+        wfLog(a.payload.workflowId, 'approval results: ' + a.result);
       }
       a.status = 'approved'; a.decidedAt = Date.now();
       saveApprovals();
@@ -2114,6 +2145,7 @@
   }
 
   function rejectRequest(id) {
+    if (deciding.has(id)) return;
     const a = approvals.find(function (x) { return x.id === id; });
     if (!a || a.status !== 'pending') return;
     a.status = 'rejected'; a.decidedAt = Date.now();
@@ -2444,8 +2476,6 @@
   function renderMission() {
     const box = $id('aiw-mission-body');
     if (!box) return;
-    let total = 0;
-    portfolioCache.rows.forEach(function (r) { total += r.totalUsd; });
     const vv = vaultView('USDC');
     let authCount = 0, authDaily = 0;
     try { if (typeof AgentAuthorization !== 'undefined') { const s = AgentAuthorization.getAuthSummary(); authCount = s.count; authDaily = s.totalDailyLimit; } } catch (_e) { /* ignore */ }
@@ -2469,7 +2499,7 @@
         '<div class="st-lbl">' + esc(label) + '</div><div style="font-size:13px;font-weight:700;color:' + (color || 'var(--text)') + ';margin-top:2px">' + value + '</div></div>';
     }
     let html = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px">' +
-      tile('Portfolio Value', esc(fmtUsd(total)), 'var(--green)', 'overview') +
+      tile('Portfolio Value', esc(portfolioLabel()), 'var(--green)', 'overview') +
       tile('Vault · Operational USDC', vv.operational === null ? '—' : esc(vv.operational.toFixed(2)), 'var(--blue)', 'vault') +
       tile('Vault · Locked USDC', esc(String(vv.locked.toFixed(2))), 'var(--red)', 'vault') +
       tile('Gas', '<span id="aiw-mc-gas">reading…</span>', 'var(--teal)', 'vault') +
@@ -2502,15 +2532,23 @@
      PHASE 5 · shared helper — programmatic vault change (approval path)
      ══════════════════════════════════════════════════════════════════ */
   async function vaultApply(token, changes, why) {
-    const real = await tokenBalance(agentAddr(), token);
-    if (real === null) { notify('Vault change aborted — cannot verify on-chain balance', 'error'); return false; }
-    const v = Object.assign({ locked: 0, automation: 0, treasury: 0 }, vault[token] || {});
-    Object.keys(changes || {}).forEach(function (k) {
-      if (['locked', 'automation', 'treasury'].indexOf(k) !== -1) v[k] = Math.max(0, (v[k] || 0) + Number(changes[k] || 0));
-    });
-    if (v.locked + v.automation + v.treasury > real + 1e-9) { notify('Vault change exceeds real balance — rejected', 'error'); return false; }
+    const stamp = epoch, digits = F.units[token];
+    const raw = await readAtoms(agentAddr(),token,true);
+    if (!current(stamp) || emergencyStop || lsLoad(K.estop,false)) return false;
+    if (raw === null) { notify('Vault change aborted — cannot verify on-chain balance', 'error'); return false; }
+    const v = {};
+    let allocated = 0n;
+    for (const k of ['locked','automation','treasury']) {
+      const change = changes?.[k] ?? 0;
+      const delta = String(change).startsWith('-') ? -F.atomic(String(change).slice(1),digits) : F.atomic(change,digits);
+      const next = F.atomic(vault[token]?.[k] || 0,digits) + delta;
+      if (next < 0n) { notify('Allocation cannot be negative','error'); return false; }
+      allocated += next;
+      v[k] = F.format(next,digits);
+    }
+    if (allocated > raw) { notify('Vault change exceeds real balance — rejected', 'error'); return false; }
+    if (!lsSave(K.vault,{...vault,[token]:v})) return false;
     vault[token] = v;
-    lsSave(K.vault, vault);
     pushHistory({ kind: 'vault', status: 'allocated', reason: token + ' adjusted (' + (why || 'approved') + ')' });
     renderVaultPanel(); renderPortfolioIntelligence();
     return true;
@@ -2558,8 +2596,7 @@
 
   function asstProcess(msg) {
     const m = msg.toLowerCase();
-    const amt = (function () { const x = msg.match(/(\d+(?:[.,]\d+)?)/); return x ? parseFloat(x[1].replace(',', '.')) : null; })();
-    const token = /eurc/i.test(msg) ? 'EURC' : /cirbtc/i.test(msg) ? 'cirBTC' : 'USDC';
+    const assistantEpoch = epoch;
     const addr = (function () { const x = msg.match(/0x[a-fA-F0-9]{40}/); return x ? x[0] : null; })();
 
     /* read-only queries — always available */
@@ -2578,18 +2615,19 @@
     }
     if (/portfolio|balance|saldo/.test(m) && !/after|impact/.test(m)) {
       refreshPortfolio(true).then(function () {
-        let total = 0; const lines = [];
+        if (!current(assistantEpoch)) return;
+        const lines = [];
         portfolioCache.rows.forEach(function (r) {
-          total += r.totalUsd;
-          lines.push('<b>' + esc(r.label) + '</b>: ' + (r.tokens.length ? r.tokens.map(function (t) { return t.bal.toFixed(2) + ' ' + t.sym; }).join(' · ') : '—'));
+          lines.push('<b>' + esc(r.label) + '</b>: ' + (r.tokens.length ? r.tokens.map(function (t) { return F.scheduleAmount(t.exact) + ' ' + t.sym; }).join(' · ') : '—'));
         });
-        asstPush('ai', 'Total portfolio: <b style="color:var(--green)">' + esc(fmtUsd(total)) + '</b><br>' + lines.join('<br>'));
+        asstPush('ai', 'Total portfolio: <b style="color:var(--green)">' + esc(portfolioLabel()) + '</b><br>' + lines.join('<br>'));
       });
       asstPush('ai', 'Reading real on-chain balances…');
       return;
     }
     if (/gas/.test(m)) {
       gasStatus(true).then(function (g) {
+        if (!current(assistantEpoch)) return;
         asstPush('ai', 'Gas (native USDC on Arc): <b>' + (g.bal === null ? 'RPC unavailable' : g.bal.toFixed(4)) + '</b> · health <b style="text-transform:capitalize">' + esc(g.status) + '</b> · reserve ' + gasCfg.minReserve + ' USDC · capacity ' + (g.capacity === null ? 'no data' : '~' + g.capacity + ' txs') + '.');
       });
       asstPush('ai', 'Checking gas…');
@@ -2613,23 +2651,34 @@
       asstPush('ai', '<b style="color:var(--red)">Emergency Stop is active</b> — actions are frozen. Read-only queries remain available.');
       return;
     }
-    if (/(move|mover|aloca)/.test(m) && /(treasury|tesour|locked|automation|gas reserve)/.test(m) && amt) {
+    let amt, token;
+    if (/(move|mover|aloca|send|pay|enviar|pagar|transfer|simulat)/.test(m)) {
+      const parts = F.parts(msg);
+      if (parts.amounts.length !== 1 || parts.names.length !== 1 || (msg.match(/0x/gi)||[]).length > 1) {
+        asstPush('ai','Specify one amount and asset for this operation.');
+        return;
+      }
+      token = parts.names[0];
+      amt = F.decimal(parts.amounts[0],F.units[token]);
+    }
+    if (!/simulat/.test(m) && /(move|mover|aloca)/.test(m) && /(treasury|tesour|locked|automation|gas reserve)/.test(m) && amt) {
       const field = /locked/.test(m) ? 'locked' : /automation/.test(m) ? 'automation' : 'treasury';
       const ch = {}; ch[field] = amt;
       queueApproval('vault_change', 'Move ' + amt + ' ' + token + ' to ' + field + ' allocation', 'Requested via AI Financial Assistant. Validated against the real on-chain balance on approval.', { token: token, changes: ch });
       asstPush('ai', 'Queued: move <b>' + amt + ' ' + esc(token) + '</b> → <b>' + field + '</b>. Waiting for your approval in the <b>Approval Center</b>.');
       return;
     }
-    if (/(send|pay|enviar|pagar|transfer)/.test(m) && amt) {
+    if (!/simulat/.test(m) && /(send|pay|enviar|pagar|transfer)/.test(m) && amt) {
       if (!addr) { asstPush('ai', 'I need a destination address (0x…) to create the payment intent.'); return; }
       const id = submitIntent({ op: 'payment', name: 'assistant payment', amount: amt, token: token, to: addr, network: 'Arc_Mainnet', freq: 'once', source: 'financial-assistant' });
-      asstPush('ai', id ? 'Intent <b>' + esc(id) + '</b> created: ' + amt + ' ' + esc(token) + ' → ' + esc(short(addr)) + '. It is passing the full validation pipeline; execution requires approval in the <b>Approval Center</b>.' : 'Intent rejected (Emergency Stop).');
+      asstPush('ai', id ? 'Intent <b>' + esc(id) + '</b> created: ' + amt + ' ' + esc(token) + ' → ' + esc(short(addr)) + '. It is passing the full validation pipeline; execution requires approval in the <b>Approval Center</b>.' : 'Intent not created. Check the validation result.');
       return;
     }
     if (/simulat|simular/.test(m) && amt) {
       const cand = { op: /payroll|multisend/.test(m) ? 'multisend' : 'payment', name: 'assistant simulation', amount: amt, token: token, to: addr || '', recipients: addr ? [{ addr: addr, amount: amt }] : [], network: 'Arc_Mainnet', toNetwork: 'Base', freq: 'once', source: 'simulation', nonce: nonceCounter + 1, deadline: Date.now() + 900000 };
       asstPush('ai', 'Running read-only simulation…');
       validateIntent(cand).then(function (res) {
+        if (!current(assistantEpoch)) return;
         const failed = res.checks.filter(function (c) { return !c.passed; });
         asstPush('ai', (res.valid ? '<b style="color:var(--green)">SIMULATION PASSED</b>' : '<b style="color:var(--red)">SIMULATION FAILED</b>') + ' — ' + (res.checks.length - failed.length) + '/' + res.checks.length + ' validations' + (failed.length ? '<br>Failed: ' + esc(failed.map(function (c) { return c.name; }).join(', ')) : '') + '<br>Nothing was executed. Full details in the <b>Simulation</b> tab.');
       });
@@ -2774,8 +2823,8 @@
       let actual = null;
       if (c.field === 'amount') actual = ctx.amount || 0;
       else if (c.field === 'daily_spent') actual = spentUsdSince(86400000);
-      else if (c.field === 'operational_usdc') { const vv = vaultView('USDC'); actual = vv.operational === null ? 0 : vv.operational; }
-      else if (c.field === 'gas_balance') actual = nativeCache.bal === null ? 0 : nativeCache.bal;
+      else if (c.field === 'operational_usdc') { const vv = vaultView('USDC'); actual = vv.operational; }
+      else if (c.field === 'gas_balance') actual = nativeCache.bal;
       else if (c.field === 'active_schedules') { try { actual = ScheduleEngine.getAll().filter(function (s) { return s.status === 'Active'; }).length; } catch (_e) { actual = 0; } }
       if (actual === null) return false;
       return c.op === '>' ? actual > c.value : c.op === '<' ? actual < c.value : Math.abs(actual - c.value) < 1e-9;
@@ -2840,8 +2889,8 @@
           if (wfState.fired[key] !== hourKey) { wfState.fired[key] = hourKey; saveWfState(); wfFire(w, { amount: nativeCache.bal }); }
         }
       } else if (t.type === 'portfolio_drop') {
-        let total = 0;
-        portfolioCache.rows.forEach(function (r) { total += r.totalUsd; });
+        const total = portfolioTotal();
+        if (total === null) return;
         if (wfState.lastPortfolioUsd && total > 0 && total < wfState.lastPortfolioUsd * (1 - (t.percent || 10) / 100)) {
           const dayKey2 = new Date().toISOString().slice(0, 10);
           if (wfState.fired[key] !== dayKey2) { wfState.fired[key] = dayKey2; saveWfState(); wfFire(w, { amount: total }); }
@@ -2967,7 +3016,7 @@
         spentUsd: spentUsdSince(reportWindowMs(type)),
         fundingOps: inWindow.filter(function (h) { return h.kind === 'funding'; }).length,
         onchainTxs: txs.length,
-        portfolioUsd: portfolioCache.rows.reduce(function (s, r) { return s + r.totalUsd; }, 0)
+        portfolioUsd: portfolioTotal()
       },
       transactions: txs.slice(0, 25),
       vaultAllocations: vaultSnap,
@@ -3089,10 +3138,8 @@
     const box = $id('aiw-portfolio-body');
     if (!box) return;
     if (!portfolioCache.rows.length) { box.innerHTML = '<div style="font-size:9.5px;color:var(--muted2)">No portfolio data yet — loading from chain…</div>'; return; }
-    let total = 0;
     let html = '';
     portfolioCache.rows.forEach(function (r) {
-      total += r.totalUsd;
       html += '<div style="background:rgba(0,0,0,.18);border:1px solid var(--border);border-radius:6px;padding:9px;margin-bottom:7px">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">' +
         '<span style="font-size:10px;font-weight:600;color:var(--text)">' + esc(r.label) + '</span>' +
@@ -3102,11 +3149,11 @@
       else r.tokens.forEach(function (t) {
         html += '<div style="display:flex;justify-content:space-between;font-size:9.5px;padding:2px 0">' +
           '<span style="color:var(--muted2)">' + esc(t.sym) + '</span>' +
-          '<span style="color:var(--text)">' + t.bal.toFixed(2) + ' <span style="color:var(--muted2)">(' + fmtUsd(t.usd) + ')</span></span></div>';
+          '<span style="color:var(--text)">' + F.scheduleAmount(t.exact) + ' <span style="color:var(--muted2)">(' + fmtUsd(t.usd) + ')</span></span></div>';
       });
       html += '</div>';
     });
-    box.innerHTML = '<div style="display:flex;justify-content:space-between;margin-bottom:8px"><span class="st-lbl">Total Portfolio Value</span><span style="font-size:15px;font-weight:700;color:var(--green)">' + fmtUsd(total) + '</span></div>' + html +
+    box.innerHTML = '<div style="display:flex;justify-content:space-between;margin-bottom:8px"><span class="st-lbl">Total Portfolio Value</span><span style="font-size:15px;font-weight:700;color:var(--green)">' + portfolioLabel() + '</span></div>' + html +
       '<div style="font-size:8px;color:var(--muted2)">Read-only · balances on Arc Mainnet · updated ' + new Date(portfolioCache.at).toLocaleTimeString() + '</div>';
   }
 
@@ -3324,7 +3371,7 @@
     renderVaultPanel(); renderPortfolioIntelligence(); renderSchedDash(); renderAutoStats();
     renderMission(); renderApprovals(); renderProfiles(); renderTimeline();
     renderAssistant(); renderWorkflows(); renderWfDraft(); renderRecommendations(); renderReports();
-    renderPortfolio();
+    renderPortfolio(); renderMission(); renderPortfolioIntelligence();
   }
 
   /* ══════════════════════════════════════════════════════════════════
@@ -3634,9 +3681,7 @@
     getRecommendations: function () { return buildRecommendations(); },
     /* context bridge (read-only for FinancialContext & Autonoma) */
     _portfolioData: function() {
-      var total = 0; var wals = [];
-      portfolioCache.rows.forEach(function(r) { total += r.totalUsd; wals.push(r); });
-      return { totalUsd: total, wallets: wals, cacheAge: Date.now() - portfolioCache.at };
+      return { totalUsd: portfolioTotal(), wallets: portfolioCache.rows.slice(), cacheAge: Date.now() - portfolioCache.at };
     },
     _vaultView: function(token) { return vaultView(token || 'USDC'); },
     _getGasCfg: function() { return gasCfg; },
