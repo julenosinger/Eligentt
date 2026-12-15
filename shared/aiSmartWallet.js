@@ -113,13 +113,18 @@
 
   /* Gas manager config — on Arc the gas token IS USDC (native) */
     gasCfg = Object.assign({
-    minReserve: 1,          // USDC kept untouchable for gas
+    minReserve: '0',          // Optional post-transfer floor, in addition to estimated gas
+    customReserve: false,
     topupEnabled: false,
     topupThreshold: 0.5,    // trigger below this
     topupAmount: 5,         // USDC per top-up
     topupSource: 'personal',// personal | vault | reserve
     topupPolicy: 'manual'   // [M8 FIX] manual | notify (never automatic — always requires user action)
   }, lsLoad(K.gas, {}));
+    const storedGas=lsLoad(K.gas,{});
+    // Old records cannot distinguish a manually saved 1 from the old default.
+    // Keep each persisted value unless the owner explicitly chooses automatic.
+    gasCfg.customReserve=storedGas.customReserve ?? (storedGas.minReserve!=null);
     gasLog = lsLoad(K.gaslog, []);          // [{at, hash, cost}] — real receipts only
     nativeCache = { at: 0, bal: null };
     topupLastNotify = 0;
@@ -320,22 +325,70 @@
       return n + (h.usdAtoms ? BigInt(h.usdAtoms) : F.atomic(h.amountUsd || 0,18)*10n**18n);
     },0n);
   }
-  async function validateIntent(it, force = false) {
+  function allocation(it) {
+    const v=vault[it.token] || {};
+    const keys=['locked','treasury'];
+    if ((!it.freq || it.freq==='once') && it.source!=='automation-center')keys.push('automation');
+    return keys.reduce((s,k)=>s+F.atomic(v[k]??0,F.units[it.token]),0n);
+  }
+
+  function changeReserve(value) {
+    syncOwner();
+    const explicit=String(value).trim()!=='';
+    const config={...gasCfg,minReserve:explicit?F.decimal(value,18,true):'0',customReserve:explicit};
+    if(!lsSave(K.gas,config))throw Error('Gas setting could not be saved');
+    gasCfg=config;
+    nativeCache={at:0,bal:null};
+    return config.minReserve;
+  }
+
+  function reviewPayment(raw) {
+    syncOwner();
+    return validateIntent({...raw,manualConfirmation:true,id:'review',nonce:'review',deadline:Date.now()+settings.deadlineMinutes*60000,
+      op:'payment',network:'Arc_Mainnet',freq:'once',source:'autonoma',recipients:[]},true,true);
+  }
+
+  // An explicit, already dispatched one-off payment uses ScheduleEngine as
+  // transport. A timer, a recurring plan or an arbitrary schedule cannot opt in.
+  function immediateIntent(s) {
+    if(!s || !s.intentId || s.createdBy!=='aiwallet' || s.scope!==F.scope() ||
+       s.type!=='payment'||s.freq!=='once'||s.recipients?.length!==1)return null;
+    const it=persisted(s.intentId);
+    if(!it || !it.manualConfirmation || it.executionMode!=='instant' || it.op!=='payment' ||
+       it.authId!==s.authId || !it.authId || !it.gasCeiling || it.startAt || it.calendar || it.freq!=='once' || it.schedId!==s.id || it.scope!==s.scope ||
+       it.status!=='executing'||it.token!==s.token||it.amount!==s.amount||it.network!==s.network ||
+       it.to!==s.address || it.to!==s.recipients[0].addr || it.amount!==s.recipients[0].amount ||
+       s.agentAddress!==agentAddr() || !lsLoad(K.usedNonces,{})[it.nonce])return null;
+    return it;
+  }
+
+  async function recheckPayment(s) {
+    syncOwner();
+    const it=immediateIntent(s);
+    if(!it || expired(it))throw Error('Authorization expired or payment changed');
+    const r=await reviewPayment(it);
+    if(!r.valid || !immediateIntent(s) || expired(it))
+      throw Error(r.checks.find(x=>!x.passed)?.reason || 'Wallet or permission changed');
+    return r;
+  }
+
+
+  async function validateIntent(it, force = false, preview = false) {
     const stamp = epoch;
     var totalStages = 13;
     var stage = 0;
     function nextStage(name, detail) {
       stage++;
-      if (typeof ExecutionWatchdog !== 'undefined' && ExecutionWatchdog.trackStage) {
+      if (!preview && typeof ExecutionWatchdog !== 'undefined' && ExecutionWatchdog.trackStage) {
         ExecutionWatchdog.trackStage(it, stage, totalStages, name, detail);
       }
     }
     function doneStage(name, passed, reason) {
-      if (typeof ExecutionWatchdog !== 'undefined' && ExecutionWatchdog.markStageComplete) {
+      if (!preview && typeof ExecutionWatchdog !== 'undefined' && ExecutionWatchdog.markStageComplete) {
         ExecutionWatchdog.markStageComplete(it, name, passed, reason);
       }
     }
-    if (typeof ExecutionWatchdog !== 'undefined' && ExecutionWatchdog.initIntentWatchdog) {
+    if (!preview && typeof ExecutionWatchdog !== 'undefined' && ExecutionWatchdog.initIntentWatchdog) {
       ExecutionWatchdog.initIntentWatchdog(it);
     }
     var checks = [];
@@ -404,24 +457,25 @@
 
     /* 7. Permission engine */
     nextStage('Permission Engine', 'Checking agent authorization');
-    if (settings.requireAgentAuth && typeof AgentAuthorization !== 'undefined') {
+    if ((settings.requireAgentAuth || it.manualConfirmation) && typeof AgentAuthorization !== 'undefined') {
       try {
         var authOp = OP_TO_AUTH[it.op] || 'payment';
         var hasOp = AgentAuthorization.hasOperationAuth(authOp);
-        if (!hasOp) {
+        if (!hasOp && !it.manualConfirmation) {
           add('Permission Engine', false, 'No active authorization for "' + authOp + '" — grant it in AI Permissions');
           doneStage('Permission Engine', false, 'No authorization');
         } else {
-          var av = AgentAuthorization.validateExecution({
+          var av = (preview && AgentAuthorization.preview ? AgentAuthorization.preview : AgentAuthorization.validateExecution)({
             operation: authOp, amount: it.amount, asset: it.token,
-            network: (net && net.label) || 'Arc Mainnet', contract: '', destination: it.to || ''
+            network: (net && net.label) || 'Arc Mainnet', contract: arcTokens()[it.token]?.address || '', destination: it.to || '',
+            recipients:it.recipients,authId:it.authId,scheduled:!!it.startAt || (it.freq && it.freq!=='once')
           });
           add('Permission Engine', !!(av && av.valid), (av && av.reason) || (av && av.valid ? 'Authorized' : 'Denied by authorization scope'));
           doneStage('Permission Engine', !!(av && av.valid), av && av.reason ? av.reason : '');
         }
       } catch (e) { add('Permission Engine', false, 'Permission check error: ' + (e.message || e)); doneStage('Permission Engine', false, e.message); }
     } else {
-      add('Permission Engine', true, settings.requireAgentAuth ? 'AgentAuthorization unavailable — overlay limits enforced' : 'Agent auth consultation disabled (overlay limits still enforced)');
+      add('Permission Engine', !it.manualConfirmation, it.manualConfirmation ? 'Payment permission required' : settings.requireAgentAuth ? 'AgentAuthorization unavailable — overlay limits enforced' : 'Agent auth consultation disabled (overlay limits still enforced)');
       doneStage('Permission Engine', true, '');
     }
 
@@ -450,7 +504,7 @@
     if (typeof PolicyEngine !== 'undefined') {
       try {
         var pv = PolicyEngine.quickCheck(OP_TO_AUTH[it.op] || it.op, it.amount, it.token, (net && net.label) || 'Arc Mainnet');
-        var failed = (pv && pv.failedRules) ? pv.failedRules.map(function (r) { return r.rule; }).join(', ') : '';
+        var failed = (pv && pv.failedRules) ? pv.failedRules.map(function (r) { return r.rule+' · '+r.reason; }).join(', ') : '';
         add('Policy Engine', !!(pv && pv.valid), pv && pv.valid ? 'All policy rules passed' : 'Failed: ' + failed);
         doneStage('Policy Engine', !!(pv && pv.valid), '');
       } catch (e) { add('Policy Engine', false, 'Policy check error: ' + (e.message || e)); doneStage('Policy Engine', false, e.message); }
@@ -481,22 +535,41 @@
     if (!current(stamp) || addr !== agentAddr()) {
       add('Wallet',false,'Identity changed'); return {valid:false,checks};
     }
-    const reserve = F.atomic(gasCfg.minReserve,18);
+    let estimate=null;
+    const direct=OP_TO_SCHED[it.op]==='payment' && !it.recipients?.length;
+    if (direct && raw!==null && raw>=amount && gas!==null) {
+      try {
+        estimate=await F.estimateTransfer(getProvider(),addr,arcTokens()[it.token].address,it.to,amount);
+        add('Gas estimate',it.gasCeiling==null || estimate.cost<=BigInt(it.gasCeiling),
+          it.gasCeiling!=null && estimate.cost>BigInt(it.gasCeiling) ? 'Gas increased. Review the new estimate.' : F.format(estimate.cost,18)+' USDC');
+      } catch(e) {
+        add('Gas estimate',false,e.message);
+      }
+    }
+    if (!current(stamp) || addr!==agentAddr())return {valid:false,checks:[{name:'Wallet',passed:false,reason:'Wallet changed'}]};
+    const reserve=F.atomic(gasCfg.minReserve,18);
+    const budget=estimate?.cost || 0n;
+    let funds=null;
     if (needBal) {
-      const v = vault[it.token] || {};
-      const automated = (it.freq && it.freq !== 'once') || it.source === 'automation-center';
-      const reserved = F.atomic(v.locked || 0,digits) + F.atomic(v.treasury || 0,digits) +
-        (automated ? 0n : F.atomic(v.automation || 0,digits));
-      add('Balance',raw !== null && raw >= amount,raw === null ? 'RPC unavailable' : F.format(raw,digits)+' '+it.token);
-      // Both interfaces address the same USDC. Keep the reserve once, at native precision.
-      const nativeSpend = it.token === 'USDC' ? (amount + reserved) * 10n**12n : 0n;
-      add('Vault Allocation',raw !== null && raw >= amount + reserved && gas !== null && gas >= nativeSpend + reserve,
-        'Check operational allocation and gas reserve');
+      const allocated=allocation(it);
+      const enough=raw!==null && raw>=amount;
+      add('Balance',enough,raw===null?'Balance unavailable. Refresh the network.':
+        (enough?'':'Insufficient balance. ')+F.format(raw,digits)+' '+it.token);
+      if(raw!==null && gas!==null)
+        funds=F.capacity({token:it.token,raw,native:gas,allocation:allocated,gas:budget,reserve});
+      const ok=funds && funds.available>=amount;
+      add('Vault Allocation',ok, !funds?'Balance unavailable':ok?'Available after allocations':
+        gas<reserve?'Gas reserve exceeds available balance. Review the reserve.':
+        gas<reserve+budget?'Insufficient native USDC for gas and reserve.':
+        'Insufficient available balance after allocations and gas. Available '+F.format(funds.available,digits)+' '+it.token);
     } else {
       add('Balance',true,'Checked by bridge executor at execution time');
       add('Vault Allocation',true,'Checked with bridge balance');
     }
-    add('Gas Reserve',gas !== null && gas >= reserve,gas === null ? 'RPC unavailable' : F.format(gas,18)+' USDC vs '+gasCfg.minReserve);
+    add('Gas Reserve',gas!==null && gas>=reserve+budget,gas===null?'Native balance unavailable':
+      gas<reserve?'Gas reserve exceeds available balance.':gas<reserve+budget?'Insufficient native USDC for gas.':
+      F.format(gas,18)+' USDC · reserve '+F.format(reserve,18)+' · gas budget '+F.format(budget,18));
+
     doneStage('Balance & Gas', (!needBal || raw !== null) && gas !== null, '');
 
     /* 12. Nonce validation */
@@ -511,7 +584,7 @@
     add('Deadline', deadlineOk, deadlineOk ? 'Valid until ' + new Date(it.deadline).toLocaleTimeString() : 'Intent expired');
     doneStage('Deadline', deadlineOk, '');
 
-    return { valid: checks.every(function (c) { return c.passed; }), checks: checks };
+    return {valid:checks.every(c=>c.passed), checks, funds, estimate, permission:av || null};
   }
 
   const providers = new WeakMap();
@@ -604,7 +677,7 @@
     const reserve = F.atomic(gasCfg.minReserve,18);
     let status = 'unknown';
     if (bal !== null) {
-      if (raw * 2n < reserve) status = 'critical';
+      if (raw===0n || raw * 2n < reserve) status = 'critical';
       else if (raw < reserve) status = 'warning';
       else status = 'healthy';
     }
@@ -693,7 +766,11 @@
       try {return F.decimal($id(id)?.value,18,true);}
       catch(e) {notify(e.message,'error'); return def;}
     };
-    gasCfg.minReserve = num('aiw-gas-minreserve', gasCfg.minReserve);
+    const reserveField=$id('aiw-gas-minreserve');
+    if (reserveField) {
+      if (reserveField.validity?.badInput) return notify('Invalid gas reserve','error');
+      try {changeReserve(reserveField.value);} catch(e){return notify(e.message,'error');}
+    }
     gasCfg.topupThreshold = num('aiw-topup-threshold', gasCfg.topupThreshold);
     gasCfg.topupAmount = num('aiw-topup-amount', gasCfg.topupAmount);
     gasCfg.topupSource = ($id('aiw-topup-source') || {}).value || gasCfg.topupSource;
@@ -779,6 +856,17 @@
       if (previous) {
         if (previous.descriptor !== descriptor) { notify('Conflicting request ID','error'); return null; }
         if (!findIntent(previous.id)) intents.unshift(previous);
+        // A definitive local refusal has no schedule, receipt or broadcast.
+        // Re-review only the same payload and nonce under explicit new consent.
+        if(previous.status==='rejected' && !previous.schedId && raw.manualConfirmation===true &&
+           previous.manualConfirmation && !expired(previous) && !existingSchedule(previous) &&
+           !lsLoad(K.usedNonces,{})[previous.nonce]){
+          const it=findIntent(previous.id);
+          if(it.revision===previous.revision && it.status==='rejected'){
+            it.authId=raw.authId;it.gasCeiling=raw.gasCeiling;
+            if(!saveIntents(it))return null;
+          }
+        }
         return previous.id;
       }
     }
@@ -809,6 +897,7 @@
       startAt: raw.startAt || null,
       ...(raw.calendar?{calendar:{...raw.calendar}}:{}),
       executionMode: execMode,
+      authId:raw.authId, gasCeiling:raw.gasCeiling, manualConfirmation:raw.manualConfirmation===true,
       source: String(raw.source || 'user'),
       nonce,
       nonceCounter: nonceCounter,                        // [C3] Sequential counter for ordering
@@ -828,12 +917,12 @@
       it.checks = res.checks;
       it.status = res.valid ? 'approved' : 'rejected';
       if (!res.valid) {
-        it.reason = res.checks.filter(function (c) { return !c.passed; }).map(function (c) { return c.name; }).join(', ');
+        it.reason = res.checks.filter(function (c) { return !c.passed; }).map(function (c) { return c.name+': '+c.reason; }).join(', ');
         pushHistory({ kind: 'validation', status: 'rejected', intentId: it.id, reason: it.reason });
       } else {
         pushHistory({ kind: 'validation', status: 'approved', intentId: it.id });
         var batchOps = ['multisend', 'payroll', 'batchPayment', 'crosschainBatch'];
-        if (settings.autoExecute || (it.executionMode === 'instant' && batchOps.indexOf(it.op) !== -1)) {
+        if (!it.manualConfirmation && (settings.autoExecute || (it.executionMode === 'instant' && batchOps.indexOf(it.op) !== -1))) {
           auto = true;
         }
       }
@@ -920,6 +1009,7 @@
       const schedType = OP_TO_SCHED[it.op] || 'payment';
       const sched = ScheduleEngine.create({
         id:'SCH-'+it.id, intentId:it.id, scope:owner, agentAddress:agentAddr(),
+        immediatePayment:it.manualConfirmation===true, authId:it.authId,
         type: schedType,
         name: 'AIW · ' + (it.name || it.op) + ' · ' + it.id,
         token: it.token,
@@ -945,10 +1035,14 @@
       pushHistory({ kind: 'execution', status: 'dispatched', intentId: it.id, schedId: sched.id, op: it.op, amount: it.amount, token: it.token, amountUsd: (Number(it.amount) || 0) * usdRate(it.token) });
       notify('Intent ' + it.id + ' dispatched to Circle AI Smart Wallet executor', 'success');
       /* Trigger the existing scheduler tick for immediate pickup */
-      try { if (!it.startAt && typeof window._agentCheckSchedules === 'function') setTimeout(window._agentCheckSchedules, 400); } catch (_e) { /* next 60s tick */ }
+      if(it.manualConfirmation && window.AgentScheduleExecutor?.runConfirmedPayment) {
+        window.AgentScheduleExecutor.runConfirmedPayment(sched.id).catch(()=>{
+          if(current(stamp))notify('Check transaction status before retrying','warning');
+        });
+      } else try { if (!it.startAt && typeof window._agentCheckSchedules === 'function') setTimeout(window._agentCheckSchedules, 400); } catch (_e) { /* next 60s tick */ }
       /* Also notify BatchExecutionEngine for instant multisend/batch intents */
       try {
-        if (it.executionMode === 'instant' && (schedType === 'multisend' || schedType === 'payment') && typeof BatchExecutionEngine !== 'undefined') {
+        if (!it.manualConfirmation && it.executionMode === 'instant' && (schedType === 'multisend' || schedType === 'payment') && typeof BatchExecutionEngine !== 'undefined') {
           setTimeout(function() { BatchExecutionEngine.poll(); }, 600);
         }
       } catch (_e) {}
@@ -998,6 +1092,7 @@
         else if (latestHist.txHash) it.status = 'reconciliation_pending';
         saveIntents(it); renderExecutions(); return;
       }
+      balanceDedup={}; nativeCache={at:0,bal:null}; portfolioCache={at:0,rows:[]};
       it.confirmed = true;
       it.txHash = it.lastEvidence = latestHist.txHash;
       it.destinationConfirmed = latestHist.destinationConfirmed;
@@ -1015,6 +1110,7 @@
         ts: latestHist ? latestHist.ts : null
       };
       pushHistory(execEntry);
+      window.dispatchEvent?.(new CustomEvent('agent:confirmed',{detail:{id:it.id}}));
       notify('Intent ' + it.id + ' executed by Circle AI Smart Wallet', 'success');
       renderExecutions(); renderHistory();
       // Emit status update to Autonoma via shared bridge
@@ -1472,13 +1568,19 @@
     if (typeof AgentAuthorization === 'undefined') { notify('Permission engine unavailable', 'error'); return; }
     if (emergencyStop) { notify('Emergency Stop active — lift it before granting permissions', 'error'); return; }
     const num = function (id, def) { const v = parseFloat(($id(id) || {}).value); return isFinite(v) && v >= 0 ? v : def; };
-    const maxSpending = num('aiw-grant-max', 0);
-    const dailyLimit = num('aiw-grant-daily', 0);
-    const maxTx = num('aiw-grant-maxtx', 0);
+    let maxSpending,dailyLimit,maxTx;
+    try {
+      [maxSpending,dailyLimit,maxTx]=['max','daily','maxtx'].map(name=>{
+        const field=$id('aiw-grant-'+name);
+        if(field?.validity?.badInput)throw Error('Invalid limit');
+        const val=F.decimal(field?.value||'0',18,true);
+        return val==='0'?null:val;
+      });
+    } catch(e){notify(e.message,'error');return;}
     const hours = Math.max(1, num('aiw-grant-hours', 24));
     const tokens = limits.allowedTokens.slice();
     const opts = {
-      maxSpending: maxSpending || maxTx || 0,
+      maxSpending: maxSpending || 0, maxPerTx:maxTx,
       dailyLimit: dailyLimit || null,
       durationMs: hours * 3600000,
       allowedTokens: tokens.length ? tokens : ['USDC'],
@@ -1491,7 +1593,7 @@
     GRANT_OPS.forEach(function (o) { opts[o.key] = !!grantSelection[o.key]; });
     try {
       const auth = AgentAuthorization.createAuthorization(opts);
-      if (maxTx > 0) limits.perOpUsd = Math.min(limits.perOpUsd, maxTx);
+      if (maxTx && F.atomic(maxTx,18)<F.atomic(limits.perOpUsd,18)) limits.perOpUsd=maxTx;
       lsSave(K.limits, limits);
       pushHistory({ kind: 'security', status: 'auth_granted', reason: auth.id + ' · ' + hours + 'h' });
       notify('Authorization ' + auth.id + ' granted until ' + new Date(auth.expiresAt).toLocaleString(), 'success');
@@ -1887,12 +1989,12 @@
           '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">' +
           '<div style="flex:1;min-width:110px;background:rgba(0,0,0,.18);border:1px solid var(--border);border-radius:6px;padding:8px"><div class="st-lbl">Gas Balance (native)</div><div style="font-size:13px;font-weight:700;color:var(--text)">' + (g.bal === null ? 'RPC unavailable' : g.bal.toFixed(4) + ' USDC') + '</div></div>' +
           '<div style="flex:1;min-width:90px;background:rgba(0,0,0,.18);border:1px solid var(--border);border-radius:6px;padding:8px"><div class="st-lbl">Gas Health</div><div style="font-size:13px;font-weight:700;color:' + stColor + ';text-transform:capitalize">' + esc(g.status) + '</div></div>' +
-          '<div style="flex:1;min-width:90px;background:rgba(0,0,0,.18);border:1px solid var(--border);border-radius:6px;padding:8px"><div class="st-lbl">Min Reserve</div><div style="font-size:13px;font-weight:700;color:var(--text)">' + gasCfg.minReserve + ' USDC</div></div>' +
+          '<div style="flex:1;min-width:90px;background:rgba(0,0,0,.18);border:1px solid var(--border);border-radius:6px;padding:8px"><div class="st-lbl">Min Reserve</div><div style="font-size:13px;font-weight:700;color:var(--text)">' + (gasCfg.customReserve?esc(gasCfg.minReserve)+' USDC':'Auto · per transfer') + '</div></div>' +
           '<div style="flex:1;min-width:110px;background:rgba(0,0,0,.18);border:1px solid var(--border);border-radius:6px;padding:8px"><div class="st-lbl">Est. Capacity</div><div style="font-size:13px;font-weight:700;color:var(--text)">' + (g.capacity === null ? 'no tx data yet' : '~' + g.capacity + ' txs') + '</div></div>' +
           '<div style="flex:1;min-width:110px;background:rgba(0,0,0,.18);border:1px solid var(--border);border-radius:6px;padding:8px"><div class="st-lbl">Est. Runtime</div><div style="font-size:13px;font-weight:700;color:var(--text)">' + (g.runtimeDays === null ? 'no tx data yet' : '~' + g.runtimeDays + ' days') + '</div></div></div>' +
           '<div style="font-size:9px;color:var(--muted2)">Consumption (real receipts): today <b style="color:var(--text)">' + g.sums.today.toFixed(6) + '</b> · week <b style="color:var(--text)">' + g.sums.week.toFixed(6) + '</b> · month <b style="color:var(--text)">' + g.sums.month.toFixed(6) + '</b> USDC</div>' +
           '<div style="display:flex;gap:7px;align-items:flex-end;margin-top:7px;flex-wrap:wrap">' +
-          '<div><div class="swap-label">Min Reserve (USDC)</div><input class="cinput" id="aiw-gas-minreserve" type="number" min="0" step="0.1" value="' + gasCfg.minReserve + '" style="width:90px"/></div>' +
+          '<div><div class="swap-label">Extra reserve (USDC) · blank for auto</div><input class="cinput" id="aiw-gas-minreserve" type="number" min="0" step="any" placeholder="Auto" value="' + (gasCfg.customReserve?esc(gasCfg.minReserve):'') + '" style="width:90px"/></div>' +
           '<button class="btn" style="font-size:9px" onclick="AIWallet.saveGasCfg()">Save</button>' +
           '<span style="font-size:8px;color:var(--muted2)">Supported chains: Arc Mainnet (agent executes here) · cross-chain via existing Bridge</span></div>';
       });
@@ -3247,10 +3349,11 @@
     try {
       const sum = AgentAuthorization.getAuthSummary();
       const active = AgentAuthorization.getActive();
+      const separate=active.some(a=>a.version===2);
       let html = '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px">' +
         '<div><div class="st-lbl">Active Grants</div><div class="st-val" style="font-size:15px">' + active.length + '</div></div>' +
-        '<div><div class="st-lbl">Total Spend Cap</div><div class="st-val" style="font-size:15px">' + fmtUsd(sum.totalSpendingLimit) + '</div></div>' +
-        '<div><div class="st-lbl">Daily Cap</div><div class="st-val" style="font-size:15px">' + fmtUsd(sum.totalDailyLimit) + '</div></div></div>';
+        '<div><div class="st-lbl">Total Spend Cap</div><div class="st-val" style="font-size:15px">' + (separate?'By grant':fmtUsd(sum.totalSpendingLimit)) + '</div></div>' +
+        '<div><div class="st-lbl">Daily Cap</div><div class="st-val" style="font-size:15px">' + (separate?'By grant':fmtUsd(sum.totalDailyLimit)) + '</div></div></div>';
       if (!active.length) {
         html += '<div style="font-size:9px;color:var(--muted2)">No active authorizations. Grant permissions via Autonoma permission cards — this panel reuses the same engine (no duplicates).</div>';
       } else {
@@ -3260,7 +3363,7 @@
             '<span style="font-size:8px;color:var(--muted2)">expires ' + esc(AgentAuthorization.fmtTimeLeft(a.expiresAt)) + '</span>' +
             '<button class="btn" style="margin-left:auto;font-size:8px;padding:2px 7px" onclick="AIWallet.revokeAuth(\'' + esc(a.id) + '\')">Revoke</button></div>' +
             '<div style="font-size:8.5px;color:var(--muted2);margin-top:3px">Ops: ' + esc(AgentAuthorization.fmtAllowedOps(a)) +
-            ' · Max ' + fmtUsd(a.maxSpending || 0) + ' · Daily ' + fmtUsd(a.dailyLimit || 0) + ' (used ' + fmtUsd(a.dailyUsed || 0) + ')</div></div>';
+            ' · Max ' + (a.maxSpending?esc(a.maxSpending):'No cap') + ' · Daily ' + (a.dailyLimit?esc(a.dailyLimit):'No cap') + ' (used ' + esc(a.dailyUsed || 0) + ')</div></div>';
         });
       }
       box.innerHTML = html;
@@ -3604,6 +3707,7 @@
     VERSION: VERSION,
     /* intent engine */
     submitIntent: submitIntent,
+    changeReserve, reviewPayment, immediateIntent, recheckPayment, renderPermissions,
     whenValidated,
     executeIntent: executeIntent,
     cancelIntent: cancelIntent,

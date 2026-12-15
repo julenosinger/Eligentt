@@ -79,6 +79,8 @@ const AuthManager = (() => {
   }
 
   function _clearSession(clearShared = true) {
+    try {window.sessionStorage?.removeItem('elligentt_agent_grant_session');}
+    catch { console.warn('Session storage unavailable'); }
     generation++;
     restoreId = null;
     provisionUntil = 0;

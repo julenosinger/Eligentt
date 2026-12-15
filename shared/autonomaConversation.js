@@ -25,8 +25,8 @@
   function detect(s,previous) {
     if (/\b(in english|em ingles)\b/.test(s)) return 'en';
     if (/\b(em portugues|in portuguese)\b/.test(s)) return 'pt';
-    if (/\b(quanto|qual|quais|explique|portugues|recebi|preco|faturas?|divida|cobranca|envi\w+|manda\w*|meu|pague|saldo|pagamento|troca\w*|troque|agora|amanha|agend\w+|altere?|para|quero|na verdade|por|toda|mostr\w+|esse|minha|ola|cancele)\b/.test(s)) return 'pt';
-    if (/\b(what|how|the|send|show|my|explain|english|bridge to|into|to|change|tomorrow|schedule|cancel|instead|every|please|pay|which|balance|hello|previous|for)\b/.test(s)) return 'en';
+    if (/\b(espere|anterior|porque|voce|tenho|como|transacoes|permissoes|carteiras?|quanto|qual|quais|explique|portugues|recebi|preco|faturas?|divida|cobranca|envi\w+|manda\w*|meu|pague|saldo|pagamento|troca\w*|troque|agora|amanha|agend\w+|altere?|para|quero|na verdade|por|toda|mostr\w+|esse|minha|ola|cancele)\b/.test(s)) return 'pt';
+    if (/\b(why|permissions|what|how|the|send|show|my|explain|english|bridge to|into|to|change|tomorrow|schedule|cancel|instead|every|please|pay|which|balance|hello|previous|for)\b/.test(s)) return 'en';
     return previous || language();
   }
   function timezone() {
@@ -296,7 +296,7 @@
     const all=/total|todas|all balances/.test(s);
     const hub=/capital hub|gateway|unified balance/.test(s);
     const evm=/pessoal|personal|evm|metamask/.test(s);
-    const circle=/agent|agente|circle wallet/.test(s);
+    const circle=/agent|agente|circle wallet|carteira circle/.test(s);
     const selected=F.parts(s).names;
     if(/\b(usdt|btc|sol|dai|bnb)\b/.test(s))return notReady(t);
     const assets=selected.length?[...new Set(selected)]:symbols;
@@ -371,7 +371,7 @@
         (!pending.length&&!ops.length)?t('Nenhuma nessa seleção.','None in this selection.'):'',
         t('Uma confirmação na origem não comprova a chegada ao destino.','Source confirmation alone does not establish delivery.'));
     }
-    const b=await w.CircleAgent?.getTransactions();
+    const b=await w.CircleAgent?.getTransactions?.();
     if(!b?.ok || b.isPerUser!==true || b.chainId!==F.chain() || !Array.isArray(b.transactions) || !agent() || b.walletAddress?.toLowerCase()!==agent().toLowerCase())return notReady(t);
     const entries=b.transactions.slice().sort((a,b)=>Date.parse(b.createDate)-Date.parse(a.createDate));
     const incoming=/recebi|received|income/.test(s),outgoing=/gastei|paguei|spent|paid/.test(s);
@@ -391,7 +391,7 @@
       return intro(t('Subtotal das transferências identificadas no histórico recente · Circle','Subtotal of identified transfers in recent Circle history'),
         ...Object.entries(F.totals(included)).map(([k,v])=>v+' '+k),!included.length?t('Sem evidência suficiente.','Insufficient evidence.'):'');
     }
-    return intro('Circle Agent Wallet',...entries.slice(0,/ultimo|ultima|last transfer/.test(s)?1:10).map(x=>
+    return intro('Circle Agent Wallet',...entries.slice(0,/\b(?:ultimo|ultima)\b|last transfer/.test(s)?1:10).map(x=>
       [x.createDate,x.transactionType,x.state,Array.isArray(x.amounts)?x.amounts.join(', '):'',x.token?.symbol].filter(Boolean).join(' · ')),
       entries.length?'':t('Sem transações.','No transactions.'));
   }
@@ -465,7 +465,8 @@
       rows.push(({once:t('Uma vez','Once'),monthly:t('Mensal','Monthly'),weekly:t('Semanal','Weekly'),daily:t('Diário','Daily')})[c.freq]);
       if(c.startAt)rows.push(timeLabel(c,d.lang),c.months?c.months+t(' meses',' months'):'',t('Requer o executor ativo no navegador.','Requires the browser executor to be active.'));
     }
-    if(d.missing && !who?.ambiguous)rows.push(t(...missing[d.missing]));
+    if(d.missing && !who?.ambiguous)rows.push(d.op==='payment' && d.missing==='token'?
+      t('Qual ativo deseja enviar?','Which asset would you like to send?'):t(...missing[d.missing]));
     if (d.available) rows.push(d.wallet==='personal'?t('Saldo da carteira','Wallet balance')+' · '+d.available+' '+d.token:t('Disponível após reservas','Available after reserves')+' · '+d.available+' '+d.token);
     if (d.op==='bridge' && !d.needsTarget && !who && validAddress(d.wallet==='personal'?personal():agent()))
       rows.push(t('Destino','Destination')+' · '+(d.wallet==='personal'?personal():agent()));
@@ -522,6 +523,84 @@
     if(d.scope!==F.scope())throw Error('identity');
   }
 
+  // Interruptions are read-only. Never pass a question through the command
+  // parser just because the last draft was waiting for an amount or a name.
+  const guide=[
+    [/circle (?:ai smart )?wallet|carteira circle|ai smart wallet/,'AI Smart Wallet','Consulte a carteira Circle individual, permissões e execuções.','Check your individual Circle wallet, permissions and executions.'],
+    [/evm|personal wallet|carteira pessoal/,'Personal wallet','A carteira conectada é independente da carteira Circle.','Your connected wallet is independent of the Circle wallet.'],
+    [/capital hub|gateway/,'Capital Hub · Circle Gateway','Confira os saldos por rede antes de depositar, enviar ou sacar.','Check balances by network before depositing, sending or withdrawing.'],
+    [/bridge|ponte/,'Bridge','Escolha origem, destino e ativo. Compare rotas, custo e tempo antes de confirmar.','Choose source, destination and asset. Compare routes, fees and times before confirming.'],
+    [/swap|troca/,'Swap','Selecione os ativos e compare cotações e o mínimo a receber.','Choose assets and compare quotes and minimum output.'],
+    [/multisend|batch|lote/,'Batch Payments · Multisend','Revise as linhas, destinatários e totais antes de confirmar um lote.','Check rows, recipients and totals before approving a batch.'],
+    [/billing|invoice|fatura|payment link|cobranca/,'Billing · Invoices · Payment Links','Crie uma fatura ou link e acompanhe a situação da cobrança.','Create an invoice or a link and track its payment status.'],
+    [/schedule|queue|agenda|fila/,'Schedule · Queue','Verifique horários, recorrências e a fila de execução.','Review timing, recurrence and queued operations.'],
+    [/liquidity|liquidez/,'Liquidity','Consulte o pool, ativos do par e posições.','Inspect pools, token pairs and positions.'],
+    [/\brwa\b/,'RWA','Confira o ativo, a rede e a cotação antes de negociar.','Review the asset, chain and quote before trading.'],
+    [/recipient|template|destinatario|modelo/,'Recipients · Templates','Revise contatos e modelos salvos antes de reutilizá-los.','Check saved contacts and templates before reuse.'],
+    [/reports?|tax\b|imposto|relatorio/,'Reports · Tax','Confira o período e as transações incluídas nos relatórios.','Review the period and the transactions included in reports.'],
+    [/x402/,'x402','Confira a solicitação HTTP de pagamento e o destinatário no Send Assets.','Inspect the HTTP payment request and recipient in Send Assets.'],
+    [/send assets|enviar ativos/,'Send Assets','Escolha carteira, rede, ativo, valor e destinatário. Confira os custos antes de confirmar.','Choose wallet, chain, asset, amount and recipient. Review costs before confirming.'],
+    [/history|historico/,'Transaction history','Confira o estado e o hash de cada operação na carteira de origem.','Check status and transaction hash in the source wallet.']
+  ];
+  async function inquiry(s,prior,t,ctx,current){
+    if(/%|metade|half/.test(s) && !s.includes('?'))return null;
+    const parts=[];
+    const question=/\?|^(?:how|what|who|which|why|explain|show|tell|where|can i|can you|mostre|quais?|qual|quanto|como|onde|o que|por que|porque|explique|posso|espere|wait)\b/.test(s);
+    const help=/^(?:explique|como funciona|o que e|explain|what is|how (?:do|does|can|to))\b/.test(s);
+    const balance=/\b(?:saldo[s]?|balances?|quanto (?:eu )?tenho|how much do i have|quanto posso enviar|how much can i (?:transfer|send))\b/.test(s);
+    const address=question && /wallet|carteir[ao]s?|endereco|address/.test(s) &&
+      (!balance || /address|enderec|qual .*carteira|which wallet/.test(s)) && !/como funciona|explain|explique|how does/.test(s);
+    if(address && !/explique|explain/.test(s)){
+      const a=personal();
+      if(!/circle/.test(s)||/evm|pessoal|personal|wallets|carteiras/.test(s))
+        parts.push(intro(t('Carteira pessoal','Personal wallet'),validAddress(a)?a:t('Não conectada','Not connected')));
+      if(!/^(?:what is my |qual e a minha )?(?:evm|personal wallet|carteira pessoal)/.test(s)){
+        const b=await bounded(Promise.resolve().then(()=>w.CircleAgent?.getStatus(true))).catch(()=>null);
+        const ok=b?.ready && b.isPerUser && b.chainId===5042 && F.chain()===5042 &&
+          validAddress(agent()) && agent().toLowerCase()===b.walletAddress?.toLowerCase();
+        parts.push(intro('Circle AI Smart Wallet · Arc Mainnet',ok?agent():t('Verifique sua sessão e a carteira Circle.','Check your session and Circle wallet.')));
+      }
+    }
+    if((question||/^(?:quero alterar|change my|review|manage|editar)/.test(s)) &&
+        /permiss|permits?|autorizac|limite|spending limit|daily limit/.test(s)){
+      const active=w.AgentAuthorization?.getActive?.();
+      parts.push(intro(t('Permissões ativas','Active permissions'),...(active?.length?active.map(a=>
+        [a.agentWallet,a.allowedOperations?.join(', ')||w.AgentAuthorization.fmtAllowedOps(a),
+          a.allowedTokens.join(', '),a.allowedNetworks.join(', '),new Date(a.expiresAt).toISOString()].join(' · ')):
+        [active?t('Nenhuma ativa nesta conta.','None active for this account.'):t('Consulta indisponível.','Lookup unavailable.')]))+
+        btn('AgentPayment.open()','Review permissions'));
+    }
+    if(/(?:recusad|rejeitad|denied|rejected|failed|falhou)/.test(s) && question){
+      const why=prior?.lastCheck || w.AIWallet?.getIntents?.().find(x=>x.id===prior?.submitted)?.reason;
+      parts.push(intro(why?t('Última verificação deste pagamento','Last check for this payment'):
+        t('Não há motivo confirmado neste rascunho. Confira permissões, saldo operacional e gás no histórico da carteira.',
+          'No verified reason for this draft. Check permissions, operational balance and gas in wallet history.'),why)+open('aiwallet','AI Smart Wallet'));
+    }
+    const fee=question && /\bgas\b|taxa de rede|network fee|transfer fee/.test(s) && !/gas reserve|reserva de gas/.test(s);
+    const available=/disponivel|available|quanto posso enviar|how much can i (?:send|transfer)/.test(s);
+    if(balance && !/%|metade|half|troque|swap \d|enviar \d/.test(s))parts.push(await bounded(readBalances(s+(available?' available':''),t)));
+    if((fee||available && balance) && !/hub|gateway|evm|personal|pessoal/.test(s)){
+      if(prior?.op==='payment'&&!prior.missing && !prior.submitted && !prior.calendar && prior.wallet!=='personal'){
+        const r=await bounded(Promise.resolve().then(()=>w.AIWallet.reviewPayment({
+          token:prior.token,to:prior.recipient.address,amount:prior.amount}))).catch(()=>null);
+        if(r?.estimate && r.funds)parts.push(intro(t('Gás estimado','Estimated gas')+' · '+F.format(r.estimate.estimated,18)+' USDC',
+          t('Disponível após reservar gás, antes dos limites','Available after gas budget, before limits')+
+          ' · '+F.format(r.funds.available,F.units[prior.token])+' '+prior.token));
+        else parts.push(intro(t('Estimativa de gás indisponível.','Gas estimate unavailable.')));
+      }else parts.push(intro(t('O saldo operacional ainda não desconta o custo da rede. Para estimar o gás, informe ativo, valor e destinatário.',
+        'Operational balance excludes the network cost calculation. To estimate gas, specify asset, amount and recipient.')));
+    }
+    if(question && /redes suportadas|supported (?:networks|chains)/.test(s))
+      parts.push(intro(t('Rede atual','Current network')+' · '+chainName(F.chain()),t('As opções dependem da operação. Consulte o seletor de redes.','Options depend on the operation. Check the network selector.')));
+    if(!parts.length && help && !/[\d]+ (?:usdc|eurc|cirbtc)/.test(s)){
+      const matches=guide.filter(([re])=>re.test(s));
+      if(matches.length)parts.push(intro(t('Guia do aplicativo · disponibilidade conforme a conta e a rede','App guide · availability depends on account and network'),
+        ...matches.map(([,name,pt,en])=>name+' · '+t(pt,en))));
+    }
+    if(!parts.length)return null;
+    return current()?parts.join(''):notReady(t);
+  }
+
   async function respond(message,ctx) {
     const s=fold(message);
     const chat=ctx.chat,scope=F.scope();
@@ -538,6 +617,14 @@
       if (/^(?:cancele?|cancelar|discard|descarte)\b/.test(s) && chat.split) {
         delete chat.split;return intro(t('Divisão descartada.','Split discarded.'));
       }
+      if(/^(?:retom\w*|continue|resume|voltar? (?:para |ao )?|prosseguir)\b/.test(s)){
+        if(!prior)return intro(t('Não há rascunho nesta conversa.','No draft in this conversation.'));
+        if(prior.submitted)return intro(t('Confira a solicitação existente.','Check the existing request.'))+open('aiwallet','AI Smart Wallet');
+        return render({...prior,lang});
+      }
+      const info=await inquiry(s,prior,t,ctx,current);
+      if(info)return info;
+      if(/^(?:ol[aá]|oi|hello|hi|hey|o que voce consegue fazer|what can you do)\b/.test(s))return null;
       const split=splitPayment(s);
       if(split) {
         delete chat.draft;
@@ -573,7 +660,7 @@
             btn("autChangeSchedule('"+chat.management.id+"',"+i+")",skip?ui('Cancelar só esta ocorrência','Cancel this occurrence only'):ui('Pausar','Pause'))).join('')+
           open('schedule',ui('Agendamentos','Schedule'));
       }
-      if(/\b(agendamentos|pagamentos (?:tenho |para )?(?:para )?amanha|scheduled payments|history|historico|gastei|recebi|paguei|spent|received|pending|pendentes?|ultim[ao]s? (?:pagamentos?|transferencia)|recent payments|last transfer|em qual etapa|in progress)\b/.test(s) &&
+      if(/\b(agendamentos|pagamentos (?:tenho |para )?(?:para )?amanha|scheduled payments|history|historico|gastei|recebi|paguei|spent|received|pending|pendentes?|ultim[ao]s? (?:pagamentos?|transferencias?|transacoes)|(?:latest|last|recent) transactions|recent payments|last transfer|em qual etapa|in progress)\b/.test(s) &&
          !/\b(cobrancas?|faturas?|invoices?|payment links?|links? de pagamento)\b/.test(s))
         return await bounded(activity(s,t,ctx));
       if(/\b(preco|cotacao usd|price|valor em dolar)\b/.test(s) && !/swap|troca/.test(s)) {
@@ -595,6 +682,8 @@
       if(/^(?:explique|explain|how (can|do|to)|como (faco|posso)|what is|o que e)\b/.test(s))return null;
       if(/^(?:simule|simular|simulate|simulation|simulacao)\b/.test(s) && !/swap|bridge|troque|envie|send|transfer|pay/.test(s))
         return intro(t('Informe operação, valor e ativo para simular.','Specify the operation, amount and asset to simulate.'));
+      if((/\?|^(?:why|quais|porque|por que|qual|how|can you|where|is it|who|quando|onde|tell me)\b/.test(s)) &&
+        !/\b(?:simul\w+|quote|cote|route|rota|slippage)\b/.test(s))return null;
       const d=interpret(message,prior,{scope});
       if(d)d.lang=lang;
       if (d && !d.cancel){

@@ -21,7 +21,7 @@
   }
 
   function save(){
-    try { localStorage.setItem(scopedKey(AUTH_KEY), JSON.stringify(authorizations)); } catch(e){}
+    persist(authorizations);
   }
 
   function saveHistory(){
@@ -32,8 +32,7 @@
   function _normalizeNetwork(n){
     var s = String(n == null ? '' : n).trim().toLowerCase();
     if (!s) return '';
-    if (s === '5042' || s === 'arc' || s === 'arc mainnet' || s === 'arc_mainnet' ||
-        s === 'arc testnet' || s === 'arc_testnet' || s === 'arc test') return 'arc mainnet';
+    if (s === '5042' || s === 'arc' || s === 'arc mainnet' || s === 'arc_mainnet') return 'arc mainnet';
     return s;
   }
 
@@ -52,9 +51,8 @@
     for(var i=0;i<authorizations.length;i++){
       var a=authorizations[i];
       if(a.status==='active'&&a.expiresAt&&a.expiresAt<=now){ a.status='expired'; }
-      if(a.maxUses&&a.useCount>=a.maxUses){ a.status='depleted'; }
+      if(a.status==='active'&&a.maxUses&&a.useCount>=a.maxUses){ a.status='depleted'; }
     }
-    save();
   }
 
   function recordAuthHistory(authId, action, details){
@@ -66,12 +64,140 @@
   }
 
   /* ── Create Agent Authorization ── */
+  // Session permissions are scoped to this login. A reload in the same tab
+  // keeps the session marker, but another login never inherits it.
+  function sessionMarker(create){
+    const storage=window.sessionStorage;
+    if(!storage)return null;
+    const key='elligentt_agent_grant_session';
+    let value=storage.getItem(key);
+    if(!value && create){
+      value=crypto.randomUUID();
+      storage.setItem(key,value);
+    }
+    return value;
+  }
+  function ownerMatches(a){
+    const agent=window.CircleAgent?.peekAddress?.() || window.CircleAgent?.getCachedAddress?.();
+    if(a.agentWallet && window.CircleAgent && (!agent || String(a.agentWallet).toLowerCase()!==agent.toLowerCase()))return false;
+    if(a.mode==='session' && (!a.sessionMarker || sessionMarker(false)!==a.sessionMarker))return false;
+    if(a.scope && a.scope!==window.AgentFinance?.scope())return false;
+    if(a.grantedBy && typeof walletAddress!=='undefined' && String(a.grantedBy).toLowerCase()!==String(walletAddress||'').toLowerCase())return false;
+    return true;
+  }
+  function normalizedGrant(opts){
+    const F=window.AgentFinance;
+    const operations={payment:'allowPayments',multisend:'allowPayments',scheduled:'allowScheduled',
+      recurring:'allowRecurring',swap:'allowSwap',bridge:'allowBridge',crosschain:'allowCrosschain',
+      x402:'allowX402',treasury:'allowTreasury',vault:'allowVault',contract:'allowContracts'};
+    const unique=val=>Array.isArray(val)?[...new Set(val)]:[];
+    const allowedOperations=unique(opts.allowedOperations);
+    const allowedTokens=unique(opts.allowedTokens);
+    const allowedNetworks=unique(opts.allowedNetworks);
+    const allowedRecipients=unique(opts.allowedRecipients);
+    if(!allowedOperations.length || !allowedOperations.every(o=>Object.hasOwn(operations,o)) ||
+       !allowedTokens.length || !allowedTokens.every(t=>['USDC','EURC','cirBTC'].includes(t)) ||
+       !allowedNetworks.length || !allowedNetworks.every(n=>typeof n==='string' && n && n!=='*') ||
+       !allowedRecipients.length || !allowedRecipients.every(a=>a==='*' ? allowedRecipients.length===1 :
+          /^0x[a-f0-9]{40}$/i.test(a) && BigInt(a)>0n))throw Error('Check scope, recipients and assets');
+    if(!['once','session','custom'].includes(opts.mode))throw Error('Select an authorization type');
+    const expiresAt=Number(opts.expiresAt);
+    if(!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now())throw Error('Choose a future expiration');
+    const maxUses=opts.mode==='once'?1:opts.maxUses==null||opts.maxUses===''?null:Number(opts.maxUses);
+    if(maxUses!==null && (!Number.isSafeInteger(maxUses)||maxUses<1))throw Error('Invalid transaction count');
+    const digits=Math.max(...allowedTokens.map(t=>F.units[t]));
+    const limit=x=>x==='' || x==null ? null : F.decimal(x,digits);
+    const agentWallet=window.CircleAgent?.peekAddress?.();
+    if(!agentWallet || !window.AuthManager?.isAuthenticated?.())throw Error('Sign in and verify your Circle wallet');
+    const session=opts.mode==='session'?sessionMarker(true):null;
+    if(opts.mode==='session' && !session)throw Error('Session storage unavailable');
+    const flags=Object.fromEntries(Object.values(operations).map(k=>[k,false]));
+    for(const op of allowedOperations)flags[operations[op]]=true;
+    return {...flags,mode:opts.mode,version:2,sessionMarker:session,scope:F.scope(),maxUses,
+      durationMs:expiresAt-Date.now(),expiresAt,agentWallet,allowedOperations,allowedNetworks,allowedTokens,allowedRecipients,
+      maxSpending:limit(opts.maxSpending)||0,maxPerTx:limit(opts.maxPerTx),dailyLimit:limit(opts.dailyLimit)};
+  }
+
+  function configure(opts,id){
+    const scope=normalizedGrant(opts);
+    if(!id)return createAuthorization(scope);
+    const prev=authorizations.find(x=>x.id===id);
+    if(!prev || !ownerMatches(prev) || !['active','expired'].includes(prev.status))throw Error('Review current permissions');
+    if(Object.keys(prev.holds||{}).length)throw Error('Transaction pending. Check transaction status before editing.');
+    if(scope.maxUses && scope.maxUses<=prev.useCount)throw Error('Transaction count already consumed');
+    if(scope.maxSpending && window.AgentFinance.atomic(scope.maxSpending,18)<=window.AgentFinance.atomic(prev.usedSpending,18))
+      throw Error('Total allowance already consumed');
+    const next={...prev,...scope,status:'active',updatedAt:Date.now()};
+    const list=authorizations.map(a=>a===prev?next:a);
+    persist(list);
+    authorizations=list;
+    recordAuthHistory(id,'MODIFIED','Scope reviewed. Spending retained.');
+    return next;
+  }
+
+  function persist(list){
+    const data=JSON.stringify(list),key=scopedKey(AUTH_KEY);
+    const before=JSON.parse(localStorage.getItem(key)??'[]');
+    if(!Array.isArray(before) || before.some(row=>{
+      const next=list.find(x=>x.id===row?.id);
+      return !next || !row?.id || (row.status==='revoked' && next.status!=='revoked') ||
+        row.useCount>next.useCount || Object.keys(row.holds||{}).some(k=>!next.holds?.[k] && !next.settled?.[k]);
+    }))
+      throw Error('Permission history changed. Refresh before saving.');
+    localStorage.setItem(key,data);
+    if(localStorage.getItem(key)!==data)throw Error('Permission storage unavailable');
+  }
+
+  // Charge a permission only once. A pending Circle operation occupies its
+  // allowance until a receipt or a definite pre-submission rejection resolves it.
+  function checkHold(id,key){
+    const list=JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
+    const a=list.find(x=>x.id===id);
+    return !!(a?.holds?.[key] && a.status==='active' && a.expiresAt>Date.now() &&
+      ownerMatches(a) && checkOperationPermission(a,'payment'));
+  }
+  function reserve(id,key,opts){
+    authorizations=JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
+    const result=validateExecution({...opts,authId:id});
+    if(!result.valid)throw Error(result.reason);
+    const a=result.auth;
+    if(a.holds?.[key] || a.settled?.[key])throw Error('Transaction already submitted');
+    const next={...a,holds:{...a.holds,[key]:{amount:opts.amount,at:Date.now()}}};
+    const list=authorizations.map(x=>x===a?next:x);
+    persist(list); authorizations=list;
+    return true;
+  }
+  function settle(key,confirmed){
+    authorizations=JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
+    const a=authorizations.find(x=>Object.hasOwn(x.holds||{},key));
+    if(!a)return false;
+    const amount=a.holds[key].amount;
+    const n={...a,holds:{...a.holds},settled:{...a.settled,[key]:confirmed?'confirmed':'failed'}};
+    delete n.holds[key];
+    if(confirmed){
+      const F=window.AgentFinance, q=x=>F.atomic(x||0,18);
+      if(Date.now()-n.dailyReset>=86400000){n.dailyUsed=0;n.dailyReset=Date.now();}
+      n.usedSpending=F.format(q(n.usedSpending)+q(amount),18);
+      n.dailyUsed=F.format(q(n.dailyUsed)+q(amount),18);
+      n.lastUsed=Date.now();
+      n.useCount++;
+      if(n.status==='active' && ((n.maxUses && n.useCount>=n.maxUses) ||
+         (n.maxSpending && q(n.usedSpending)>=q(n.maxSpending))))n.status='depleted';
+    }
+    const list=authorizations.map(x=>x===a?n:x);
+    persist(list);authorizations=list;
+    recordAuthHistory(a.id,confirmed?'USED':'RELEASED','payment '+amount);
+    return true;
+  }
+
   function createAuthorization(opts){
     invalidateExpired();
     var id='agentauth_'+Date.now()+'_'+Math.random().toString(36).substr(2,6);
     var now=Date.now();
     var auth={
-      id:id, status:'active', version:1,
+      id:id, status:'active', version:opts.version||1,
+      maxPerTx:opts.maxPerTx||null,mode:opts.mode||'custom',scope:window.AgentFinance?.scope?.(),
+      sessionMarker:opts.sessionMarker||null, allowX402:opts.allowX402===true,
       // Scope
       maxSpending:opts.maxSpending||0, usedSpending:0,
       allowedTokens:opts.allowedTokens||['USDC'],
@@ -108,7 +234,9 @@
       onChainAuthId:opts.onChainAuthId||null,
       signatureProof:opts.signatureProof||null
     };
-    authorizations.unshift(auth); save();
+    if(opts.version===2)auth.expiresAt=opts.expiresAt;
+    const next=[auth,...authorizations];
+    persist(next);authorizations=next;
     recordAuthHistory(id,'CREATED',{opts:JSON.parse(JSON.stringify(opts))});
     return auth;
   }
@@ -132,6 +260,12 @@
   /* ── Validate execution against authorization ── */
   function validateExecution(opts){
     invalidateExpired();
+    return evaluate(opts,authorizations);
+  }
+  function preview(opts){
+    return evaluate(opts,authorizations.map(a=>({...a})));
+  }
+  function evaluate(opts,list){
     var operation=opts.operation||'';
     var amount=opts.amount||0;
     const quantity = v => window.AgentFinance ? window.AgentFinance.atomic(v || 0,18) : Number(v || 0);
@@ -140,16 +274,34 @@
     var contract=opts.contract||'';
     var destination=opts.destination||'';
     var now=Date.now();
-    var activeAuths=authorizations.filter(function(a){return a.status==='active'&&a.expiresAt>now;});
+    var activeAuths=list.filter(a=>a.status==='active' && a.expiresAt>now && ownerMatches(a) && (!opts.authId||opts.authId===a.id));
 
     if(activeAuths.length===0){
-      return {valid:false,reason:'No active agent authorization',needsAuthorization:true};
+      const prev=list.find(a=>(!opts.authId||opts.authId===a.id) && checkOperationPermission(a,operation));
+      const reason=!prev?'No active agent authorization':prev.status==='revoked'?'Authorization revoked':
+        prev.status==='depleted'?'Authorization already consumed':prev.expiresAt<=now?'Authorization expired':'Permission scope mismatch';
+      const wrongWallet=prev?.grantedBy && typeof walletAddress==='string' && walletAddress &&
+        String(prev.grantedBy).toLowerCase()!==walletAddress.toLowerCase();
+      return {valid:false,reason,needsAuthorization:true,wrongWallet:!!wrongWallet};
     }
 
     var results=[];
     for(var i=0;i<activeAuths.length;i++){
       var a=activeAuths[i];
       var checks=[];
+      const pending=Object.values(a.holds||{});
+      const held=pending.reduce((sum,row)=>sum+quantity(row.amount),quantity(0));
+      const remaining=(limit,used)=>{
+        const delta=quantity(limit)-quantity(used)-held;
+        const left=delta<quantity(0)?quantity(0):delta;
+        return window.AgentFinance ? window.AgentFinance.format(left,18) : left;
+      };
+      if(a.maxPerTx && quantity(amount)>quantity(a.maxPerTx)){
+        results.push({auth:a,valid:false,reason:'Per-transaction limit exceeded'});continue;
+      }
+      if(opts.scheduled && a.version>=2 && !a.allowScheduled){
+        results.push({auth:a,valid:false,reason:'Scheduled permission required'});continue;
+      }
 
       // Time window check
       if(a.timeWindow){
@@ -162,14 +314,14 @@
 
       // Daily limit check (reset if new day)
       if(a.dailyLimit&&Date.now()-a.dailyReset>86400000){ a.dailyUsed=0; a.dailyReset=Date.now(); }
-      if(a.dailyLimit&&quantity(a.dailyUsed)+quantity(amount)>quantity(a.dailyLimit)){
-        results.push({auth:a,valid:false,reason:'Daily limit exceeded ('+a.dailyLimit+')',remaining:a.dailyLimit-a.dailyUsed});
+      if(a.dailyLimit&&quantity(a.dailyUsed)+held+quantity(amount)>quantity(a.dailyLimit)){
+        results.push({auth:a,valid:false,reason:'Daily limit exceeded ('+a.dailyLimit+')',remaining:remaining(a.dailyLimit,a.dailyUsed)});
         continue;
       }
 
       // Max spending check
-      if(a.maxSpending>0&&quantity(a.usedSpending)+quantity(amount)>quantity(a.maxSpending)){
-        results.push({auth:a,valid:false,reason:'Max spending exceeded ('+a.maxSpending+')',remaining:a.maxSpending-a.usedSpending});
+      if(a.maxSpending>0&&quantity(a.usedSpending)+held+quantity(amount)>quantity(a.maxSpending)){
+        results.push({auth:a,valid:false,reason:'Max spending exceeded ('+a.maxSpending+')',remaining:remaining(a.maxSpending,a.usedSpending)});
         continue;
       }
 
@@ -204,22 +356,25 @@
       }
 
       // Destination check
-      if(destination&&destination!=='*'&&a.allowedRecipients.indexOf('*')===-1&&a.allowedRecipients.indexOf(destination)===-1){
+      const targets=opts.recipients?.length?opts.recipients.map(r=>r.addr||r.address||''):[destination];
+      if(a.allowedRecipients.indexOf('*')===-1 && targets.some(to=>!to ?
+        a.version===2 && !opts.checkingPolicy && ['payment','multisend','recurring','crosschain','x402'].includes(operation):
+        !a.allowedRecipients.some(r=>String(r).toLowerCase()===String(to).toLowerCase()))){
         results.push({auth:a,valid:false,reason:'Destination not in allowed list'});
         continue;
       }
 
       // Max uses check
-      if(a.maxUses&&a.useCount>=a.maxUses){
+      if(a.maxUses&&a.useCount+pending.length>=a.maxUses){
         results.push({auth:a,valid:false,reason:'Max uses reached ('+a.maxUses+')'});
         continue;
       }
 
       // All checks passed
       results.push({auth:a,valid:true,reason:'',allowance:{
-        remaining:a.maxSpending>0?a.maxSpending-a.usedSpending:null,
-        dailyRemaining:a.dailyLimit?a.dailyLimit-a.dailyUsed:null,
-        usesRemaining:a.maxUses?a.maxUses-a.useCount:null,
+        remaining:a.maxSpending>0?remaining(a.maxSpending,a.usedSpending):null,
+        dailyRemaining:a.dailyLimit?remaining(a.dailyLimit,a.dailyUsed):null,
+        usesRemaining:a.maxUses?a.maxUses-a.useCount-pending.length:null,
         expiresAt:a.expiresAt
       }});
     }
@@ -239,6 +394,8 @@
       crosschain:'allowCrosschain', recurring:'allowRecurring', scheduled:'allowScheduled',
       multisend:'allowPayments'
     };
+    if(auth.version===2 && auth.allowedOperations?.length && !auth.allowedOperations.includes(operation))return false;
+    if(operation==='x402')return auth.allowX402===true;
     var key=map[operation];
     if(key) return auth[key]===true;
     return auth.allowContracts===true;
@@ -324,7 +481,7 @@
   function getActive(){
     invalidateExpired();
     var now=Date.now();
-    var list=authorizations.filter(function(a){return a.status==='active'&&a.expiresAt>now;});
+    var list=authorizations.filter(function(a){return a.status==='active'&&a.expiresAt>now&&ownerMatches(a);});
     try {
       var w = (typeof walletAddress === 'string' && walletAddress) ? walletAddress.toLowerCase() : null;
       if (w) {
@@ -343,8 +500,8 @@
     return {
       hasAuthorization:active.length>0,
       count:active.length,
-      totalSpendingLimit:active.reduce(function(s,a){return s+(a.maxSpending||0);},0),
-      totalDailyLimit:active.reduce(function(s,a){return s+(a.dailyLimit||0);},0),
+      totalSpendingLimit:active.reduce(function(s,a){return s+Number(a.maxSpending||0);},0),
+      totalDailyLimit:active.reduce(function(s,a){return s+Number(a.dailyLimit||0);},0),
       allowedOps:active.reduce(function(ops,a){
         ['swap','bridge','treasury','payment','contract','vault','crosschain','recurring','scheduled','multisend'].forEach(function(op){
           if(checkOperationPermission(a,op)) ops.add(op);
@@ -372,13 +529,13 @@
     if(auth.allowSwap) ops.push('Swap');
     if(auth.allowBridge) ops.push('Bridge');
     if(auth.allowTreasury) ops.push('Treasury');
-    if(auth.allowPayments) ops.push('Payments');
+    if(checkOperationPermission(auth,'payment')) ops.push('Payments');
     if(auth.allowContracts) ops.push('Contracts');
     if(auth.allowVault) ops.push('Vault');
     if(auth.allowCrosschain) ops.push('Cross-chain');
     if(auth.allowRecurring) ops.push('Recurring');
     if(auth.allowScheduled) ops.push('Scheduled');
-    if(auth.allowPayments) ops.push('MultiSend');
+    if(checkOperationPermission(auth,'multisend')) ops.push('MultiSend');
     return ops.length>0?ops.join(', '):'None';
   }
 
@@ -388,9 +545,13 @@
   }
 
   load();
+  window.addEventListener?.('storage',e=>{
+    if(e.key===scopedKey(AUTH_KEY)){authorizations=[];load();}
+  });
 
   window.AgentAuthorization = {
     createAuthorization:createAuthorization,
+    configure,preview,reserve,settle,checkHold,
     revokeAuthorization:revokeAuthorization,
     revokeAll:revokeAll,
     validateExecution:validateExecution,

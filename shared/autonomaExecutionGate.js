@@ -237,6 +237,7 @@
         network: network, destination: destination || '', contract: ''
       });
     } catch (e) { return _block('authorization_error'); }
+    if (vres?.wrongWallet) return _block('user_wallet_mismatch');
     if (!vres || !vres.valid) {
       return _block(vres && vres.needsAuthorization ? 'authorization_missing' : 'authorization_denied', vres && vres.reason);
     }

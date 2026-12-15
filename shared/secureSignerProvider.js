@@ -209,12 +209,19 @@
       request: circleReq
     };
     if (otpExecToken) authorizeBody.execToken = otpExecToken;
+    try {
     var proofRes = await _postJson('/api/agent-signer/authorize', authorizeBody);
     if (!proofRes || proofRes.ok !== true || !proofRes.authorizationProof) {
       throw new Error('Circle signer authorization denied: ' + ((proofRes && (proofRes.error || proofRes.reason)) || 'unknown'));
     }
 
     if (scope !== window.AgentFinance?.scope() || session !== window.AuthManager?.getSessionToken?.()) throw Error('Stale authorization');
+    if(opts.checkPermission && !opts.checkPermission()) throw Error('Permission changed');
+    } catch(e) {
+      const failure=new Error(e.message||'Circle authorization denied');
+      failure.beforeSubmission=true;
+      throw failure;
+    }
     var res = await _postJson('/api/agent-signer/broadcast', {
       authorizationProof: proofRes.authorizationProof,
       chainId: chainId,

@@ -102,7 +102,7 @@
     if(defaults.requireAuthorization){
       if(typeof AgentAuthorization!=='undefined'){
         var authCheck=AgentAuthorization.validateExecution({
-          operation:opts.operation,
+          operation:opts.operation,authId:opts.authId,checkingPolicy:true,
           amount:opts.amount,
           asset:opts.asset||'USDC',
           network:opts.network||'Arc Mainnet',
@@ -173,13 +173,14 @@
       var auths=AgentAuthorization.getActive();
       var auth=auths.find(function(a){return a.id===opts.authId;});
       if(auth){
-        if(auth.maxSpending>0&&(auth.usedSpending+(opts.amount||0))>auth.maxSpending){
+        const units=n=>typeof window!=='undefined' && window.AgentFinance ? window.AgentFinance.atomic(n||0,18) : Number(n||0);
+        if(auth.maxSpending>0&&units(auth.usedSpending)+units(opts.amount)>units(auth.maxSpending)){
           results.push({rule:'Daily Allowance',passed:false,reason:'Would exceed max spending ('+auth.maxSpending+')'});
           allValid=false;
         } else {
           results.push({rule:'Daily Allowance',passed:true,reason:'Within spending limits'});
         }
-        if(auth.dailyLimit&&(auth.dailyUsed+(opts.amount||0))>auth.dailyLimit){
+        if(auth.dailyLimit&&units(auth.dailyUsed)+units(opts.amount)>units(auth.dailyLimit)){
           results.push({rule:'Daily Budget',passed:false,reason:'Would exceed daily limit ('+auth.dailyLimit+')'});
           allValid=false;
         } else {
@@ -213,7 +214,8 @@
     }
 
     // 8. Gas policy
-    if(defaults.maxGasUsd&&opts.estimatedGas&&opts.estimatedGas>defaults.maxGasUsd){
+    const gasUnits=x=>window.AgentFinance ? window.AgentFinance.atomic(x,18) : Number(x);
+    if(defaults.maxGasUsd&&opts.estimatedGas&&gasUnits(opts.estimatedGas)>gasUnits(defaults.maxGasUsd)){
       results.push({rule:'Gas Policy',passed:false,reason:'Estimated gas $'+opts.estimatedGas+' exceeds max $'+defaults.maxGasUsd});
       allValid=false;
     } else {
