@@ -191,7 +191,18 @@
         body:JSON.stringify({messages:messagesFor(msg,opts.history),provider:opts.provider || getProvider(),stream:true})
       });
       if (!resp.ok) {
-        const code=({401:'unauthorized',429:'rate_limited',503:'unavailable',504:'timeout'})[resp.status];
+        const code=({400:'invalid_request',401:'unauthorized',403:'forbidden',429:'rate_limited',500:'server_error',502:'provider_error',503:'unavailable',504:'timeout'})[resp.status];
+        // HTTP 502 can mean upstream credentials, budget, network or parsing.
+        // Surface only the server's enumerated codes, never a provider response.
+        if([400,429,502,503].includes(resp.status) && resp.headers?.get('content-type')?.includes('text/event-stream')){
+          try{
+            const line=(await resp.text()).split('\n').find(line=>line.startsWith('data:'));
+            const detail=JSON.parse(line.slice(5)).code;
+            if(['auth_error','insufficient_credit','provider_not_configured','invalid_provider','multi_provider_disabled',
+                'ai_disabled','budget_exceeded','network_error','malformed_response','rate_limited','invalid_model','timeout'].includes(detail))
+              return failure(detail);
+          }catch{ /* Use the verified HTTP status if the error envelope was interrupted. */ }
+        }
         return failure(code || 'provider_error');
       }
       const result=await readStream(resp.body,opts.onText);

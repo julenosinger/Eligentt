@@ -4543,13 +4543,13 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
 <!-- Fixes z-index, overflow clipping on cards, dark dropdowns, portals    -->
 <!-- Does NOT affect any other page or component (Send/Swap/Bridge/etc)    -->
 
-<link rel="stylesheet" href="/app.css?h=9f1ffd2d">
+<link rel="stylesheet" href="/app.css?h=6ddf884f">
 <!-- Bridge Kit vendor bundle (Circle CCTP) -->
 <script defer src="/vendor/bridge-kit.js"></script>
 <!-- Core Bundle: 25 modules (synchronous) -->
-<script src="/bundles/core.fcaff383.js"></script>
-<!-- App Bundle: 124 modules (deferred) -->
-<script defer src="/bundles/app.4471c9e0.js"></script>
+<script src="/bundles/core.84b6f20a.js"></script>
+<!-- App Bundle: 125 modules (deferred) -->
+<script defer src="/bundles/app.951b78bc.js"></script>
 <!-- Dormant modules skipped: 10 (oracle + unused) -->
 <!-- Inline scripts extracted: 8 files -->
 </head>
@@ -10167,6 +10167,7 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
             <span class="aut-workspace-title">✦ Autonoma</span>
             <button type="button" class="aut-workspace-status" style="background:none;border:0;cursor:pointer;color:var(--muted2)" onclick="CircleAgent.openPanel()"><span class="aut-online-dot" style="background:currentColor;animation:none"></span> <span class="aut-agent-label">Circle Agent · Checking</span></button>
             <span class="ph-actions">
+              <button type="button" class="aut-circle-access" title="Permission Center" aria-label="Permission Center" onclick="AgentPayment.open()"><i class="ti ti-shield-check"></i></button>
               <button type="button" class="aut-circle-access" aria-label="Circle AI Smart Wallet" onclick="CircleAgent.openPanel()"><i class="ti ti-wallet"></i></button>
               <i class="ti ti-brain" style="font-size:12px;color:var(--muted2)"></i>
               <select id="aut-ai-provider" onchange="autSetAiProvider(this.value)" title="AI provider"
@@ -10177,6 +10178,8 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
               </select>
             </span>
           </div>
+          <section class="ap-panel" id="aut-permissions" aria-label="Permission Center"></section>
+          <section class="ap-panel" id="aut-payment" aria-label="Payment review" aria-live="polite"></section>
           <div class="aut-messages" id="aut-messages">
             <div class="aut-welcome" id="aut-welcome">
               <svg class="aut-welcome-avatar" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" fill="none">
@@ -11123,15 +11126,17 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
 
             <!-- Panel: AI Permissions -->
             <div class="aiw-panel" id="aiw-panel-permissions">
+              <button class="btn" onclick="AgentPayment.open('wallet')">Permission Center</button>
+              <section class="ap-panel" id="wallet-permissions" aria-label="Permission Center"></section>
             <div class="card">
               <div class="ch"><span class="ct"><i class="ti ti-shield-plus" style="color:var(--green);margin-right:5px"></i>Grant Permission</span><span class="chip chip-b" style="margin-left:auto">AgentAuthorization engine</span></div>
               <div class="cb" style="display:flex;flex-direction:column;gap:7px">
                 <div class="swap-label">Operations</div>
                 <div id="aiw-grant-ops" style="display:flex;gap:5px;flex-wrap:wrap"></div>
                 <div style="display:flex;gap:7px;flex-wrap:wrap">
-                  <div><div class="swap-label">Total Cap (USD)</div><input class="cinput" id="aiw-grant-max" type="number" min="0" placeholder="500" style="width:90px"/></div>
-                  <div><div class="swap-label">Daily Limit (USD)</div><input class="cinput" id="aiw-grant-daily" type="number" min="0" placeholder="500" style="width:90px"/></div>
-                  <div><div class="swap-label">Max Tx (USD)</div><input class="cinput" id="aiw-grant-maxtx" type="number" min="0" placeholder="100" style="width:90px"/></div>
+                  <div><div class="swap-label">Total Cap (USD)</div><input class="cinput" id="aiw-grant-max" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
+                  <div><div class="swap-label">Daily Limit (USD)</div><input class="cinput" id="aiw-grant-daily" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
+                  <div><div class="swap-label">Max Tx (USD)</div><input class="cinput" id="aiw-grant-maxtx" step="any" type="number" min="0" placeholder="100" style="width:90px"/></div>
                   <div><div class="swap-label">Valid For (hours)</div><input class="cinput" id="aiw-grant-hours" type="number" min="1" value="24" style="width:90px"/></div>
                 </div>
                 <div style="font-size:8px;color:var(--muted2)">Allowed tokens and time window follow your Spending Limits settings. Grants are revocable at any time and expire automatically.</div>
@@ -11438,7 +11443,7 @@ window.__ARC_PAY_CONFIG__ = window.__ARC_PAY_CONFIG__ || {
 };
 </script>
 
-<script defer src="/bundles/inline-1.5d056bf3.js"></script>
+<script defer src="/bundles/inline-1.8aeb9192.js"></script>
 
   <!-- ═══ SMART PAYMENT LANDING MODAL ═══ -->
   <div class="pay-modal-overlay" id="pay-landing-overlay" style="display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important;">

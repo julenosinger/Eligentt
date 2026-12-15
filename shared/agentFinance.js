@@ -131,5 +131,42 @@
     w.addEventListener?.('agent:identity',refresh);
     return refresh;
   }
-  w.AgentFinance = Object.freeze({bind,units:Object.freeze(units),token,decimal,atomic,format,scheduleAmount,identity,scope,key,chain,normalize,parts,payments,totals,summarize});
+  // Same underlying balance on Arc. Fees are native 18-decimal USDC.
+  // A user reserve is what must remain AFTER gas. Never add the two USDC views.
+  function capacity({token,raw,native,allocation=0n,gas=0n,reserve=0n}) {
+    if (!['USDC','EURC','cirBTC'].includes(token) ||
+        [raw,native,allocation,gas,reserve].some(v=>typeof v!=='bigint' || v<0n)) throw Error('Balance unavailable');
+    const left=native-gas-reserve;
+    const liquid=token==='USDC' && left/10n**12n<raw ? left/10n**12n : raw;
+    const available=left<0n || liquid<allocation ? 0n : liquid-allocation;
+    return {available,allocated:allocation,reserve,raw,native,gas,gasCovered:left>=0n};
+  }
+  async function estimateTransfer(provider,from,tokenAddress,recipient,value) {
+    if (![from,tokenAddress,recipient].every(x=>/^0x[0-9a-f]{40}$/i.test(x) && BigInt(x)!==0n) ||
+        typeof value!=='bigint'||value<=0n || value>=2n**256n)throw Error('Invalid transfer details');
+    const stamp=scope();
+    const data='0xa9059cbb'+recipient.slice(2).toLowerCase().padStart(64,'0')+value.toString(16).padStart(64,'0');
+    let timer;
+    try {
+      const read=async()=>{
+        const net=provider.send ? await provider.send('eth_chainId',[]) : (await provider.getNetwork()).chainId;
+        if(Number(net)!==5042 || chain()!==5042)throw Error('Network mismatch');
+        const [units,fees]=await Promise.all([provider.estimateGas({from,to:tokenAddress,data}),provider.getFeeData()]);
+        const price=fees?.maxFeePerGas ?? fees?.gasPrice;
+        const tip=fees?.maxPriorityFeePerGas ?? 0n;
+        if(stamp!==scope())throw Error('Wallet changed');
+        if([price,units].some(x=>typeof x!=='bigint'||x<=0n) || typeof tip!=='bigint'||tip<0n||tip>price)
+          throw Error('Gas estimation unavailable');
+        // Keep the executor's 30% gas-unit headroom, rounded upward, never rounded to whole gwei.
+        const limit=(units*130n+99n)/100n;
+        return {data,units,limit,price,tip,estimated:units*price,cost:limit*price};
+      };
+      return await Promise.race([read(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Gas estimation unavailable')),8000);})]);
+    }catch(e){
+      if(['Wallet changed','Network mismatch'].includes(e.message))throw e;
+      throw Error('Gas estimation unavailable');
+    } finally { clearTimeout(timer); }
+  }
+
+  w.AgentFinance = Object.freeze({capacity,estimateTransfer,bind,units:Object.freeze(units),token,decimal,atomic,format,scheduleAmount,identity,scope,key,chain,normalize,parts,payments,totals,summarize});
 })(window);

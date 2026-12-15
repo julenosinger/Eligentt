@@ -501,3 +501,80 @@ describe('Reviewing future occurrences',()=>{
     expect(storage.releaseExecutionClaim).toHaveBeenCalledOnce();
   });
 });
+
+describe('Context changes during a payment',()=>{
+  function verify(){
+    w.CircleAgent.getStatus=vi.fn(async()=>({ready:true,isPerUser:true,chainId:5042,walletAddress:addr(4)}));
+    w.AgentAuthorization={getActive:()=>[]};
+    w.CircleAgent.getTransactions=vi.fn(async()=>({ok:true,isPerUser:true,chainId:5042,walletAddress:addr(4),transactions:[]}));
+    w.AIWallet.reviewPayment=vi.fn(async()=>({estimate:{estimated:100000000000000n},funds:{available:49870n}}));
+  }
+  it('interrupts Send for both addresses and Circle balances, then resumes the exact draft',async()=>{
+    verify();
+    expect(await say('Send')).toContain('Which asset');
+    const previous=JSON.stringify(turn.draft);
+    const who=await say('Qual é minha wallet?');
+    expect(who).toContain(addr(4));expect(who).toContain(addr(5));
+    expect(await say('Quanto tenho na carteira Circle?')).toContain('100 USDC');
+    expect(await say('Continue o pagamento anterior.')).toContain('Qual ativo');
+    expect(JSON.stringify(turn.draft)).toBe(previous);
+    expect(w.CircleAgent.getBalance).toHaveBeenCalledOnce();
+  });
+  it('distinguishes the active address from an unrelated or stale identity',async()=>{
+    verify();
+    w.CircleAgent.getStatus.mockResolvedValue({ready:true,isPerUser:true,chainId:5042,walletAddress:addr(9)});
+    const reply=await say('What is my Circle wallet address?');
+    expect(reply).toContain('Check your session');expect(reply).not.toMatch(/0x/);
+  });
+  it.each([
+    ['Qual é a minha carteira Circle?',/0x4444/],['Quais carteiras estão disponíveis?',/0x5555/],
+    ['Quanto tenho na minha carteira?',/100 USDC/],['Quanto tenho disponível para enviar?',/após reservas/],
+    ['Quanto vou pagar de gás?',/Gás estimado.*0.0001 USDC/],['Por que minha transferência foi recusada?',/motivo confirmado/],
+    ['Quais permissões eu já concedi?',/Permissões ativas/],['Quero alterar meu limite diário.',/Review permissions/],
+    ['Qual é o saldo do Capital Hub?',/Capital Hub/],['Mostre minhas últimas transações.',/Sem transações/],
+    ['Espere, quanto tenho disponível?',/após reservas/],['Explique como funciona o Bridge.',/Compare rotas/],
+    ['What is my Circle wallet address?',/0x4444/],['Show my available balance.',/Available after reserves/],
+    ['Which permissions are currently active?',/Active permissions/],['How much can I transfer?',/Available after reserves/],
+    ['Why was my transaction rejected?',/No verified reason/],
+  ])('answers %s without modifying the previous recipient or amount',async(msg,answer)=>{
+    verify();await say('Send 0.02 USDC to João.');
+    const saved=JSON.stringify(turn.draft);
+    expect(await say(msg)).toMatch(answer);
+    expect(JSON.stringify(turn.draft)).toBe(saved);
+  });
+  it('corrects without execution and cancels without resurrection',async()=>{
+    await say('Envie 0.02 USDC para este endereço.');
+    const id=turn.draft.id;
+    await say('Na verdade, altere para 0.01 USDC.');
+    expect(turn.draft).toMatchObject({id,amount:'0.01',token:'USDC'});
+    await say('Espere, quanto tenho disponível?');
+    expect(await say('Continue o pagamento anterior.')).toContain('0.01 USDC');
+    await say('Cancele esse pagamento.');
+    expect(turn.draft).toBeFalsy();
+    expect(await say('Resume the previous payment')).toContain('No draft');
+  });
+  it.each(['Olá.','O que você consegue fazer?','Why does it rain?','Can you send money?'])('leaves %s to the AI provider, not the recipient parser',async m=>{
+    await say('Send 1 USDC');
+    const saved=JSON.stringify(turn.draft);
+    expect(await say(m)).toBeNull();
+    expect(JSON.stringify(turn.draft)).toBe(saved);
+  });
+  it('answers more than one read-only question',async()=>{
+    verify();
+    const result=await say('What is my Circle wallet address? Show my available balance.');
+    expect(result).toContain(addr(4));expect(result).toContain('100 USDC');
+    expect(turn.draft).toBeUndefined();
+  });
+  it.each([[400,'invalid_request'],[401,'unauthorized'],[403,'forbidden'],[429,'rate_limited'],
+    [500,'server_error'],[502,'provider_error'],[503,'unavailable'],[504,'timeout']])('handles HTTP %i with no automatic replay',async(status,code)=>{
+    vi.stubGlobal('fetch',vi.fn(async()=>new Response('never expose',{status})));
+    expect(await A.chat('Olá.')).toMatchObject({code});
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+  it.each(['insufficient_credit','auth_error','malformed_response','network_error'])('recognizes a sanitized upstream %s',async code=>{
+    vi.stubGlobal('fetch',vi.fn(async()=>new Response('data: '+JSON.stringify({code,error:'private'})+'\n\n'+end,
+      {status:502,headers:{'Content-Type':'text/event-stream'}})));
+    const result=await A.chat('hello');
+    expect(result.code).toBe(code);expect(JSON.stringify(result)).not.toContain('private');
+  });
+});

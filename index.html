@@ -147,6 +147,19 @@
 <script src="/shared/agentTreasury.js"></script>
 <script src="/shared/executionWatchdog.js"></script>
 <script src="/shared/aiSmartWallet.js"></script>
+<script src="/shared/agentPayment.js"></script>
+<style>
+.ap-panel:empty{display:none}
+.ap-panel{box-sizing:border-box;flex:0 1 auto;max-height:min(44dvh,420px);overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;min-width:0;padding:12px 16px;background:var(--card);border:1px solid var(--border2);border-radius:12px;color:var(--text);font-size:12px;line-height:1.5}
+.ap-panel .btn,.ap-panel label{display:inline-block;margin:4px 4px 4px 0;font-size:11px;max-width:100%;white-space:normal}
+.ap-panel .cinput{display:block;width:100%;box-sizing:border-box;min-width:0;font-size:12px}
+.ap-panel fieldset,.ap-record{border:1px solid var(--border2);border-radius:9px;padding:8px;margin:6px 0;min-width:0}
+.ap-panel a{display:block;color:var(--blue)}
+.ap-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:6px 12px;margin:6px 0}
+.ap-grid>*{min-width:0}
+.ap-panel input[type=datetime-local]{padding-inline:4px}
+@media (max-width:540px){.ap-panel form .ap-grid{grid-template-columns:minmax(0,1fr)}}
+</style>
 <script src="/shared/circleAgentWallet.js"></script>
 <script src="/shared/x402Client.js"></script>
 <script src="/shared/ExecutionAggregator.js"></script>
@@ -14145,6 +14158,7 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
             <span class="aut-workspace-title">✦ Autonoma</span>
             <button type="button" class="aut-workspace-status" style="background:none;border:0;cursor:pointer;color:var(--muted2)" onclick="CircleAgent.openPanel()"><span class="aut-online-dot" style="background:currentColor;animation:none"></span> <span class="aut-agent-label">Circle Agent · Checking</span></button>
             <span class="ph-actions">
+              <button type="button" class="aut-circle-access" title="Permission Center" aria-label="Permission Center" onclick="AgentPayment.open()"><i class="ti ti-shield-check"></i></button>
               <button type="button" class="aut-circle-access" aria-label="Circle AI Smart Wallet" onclick="CircleAgent.openPanel()"><i class="ti ti-wallet"></i></button>
               <i class="ti ti-brain" style="font-size:12px;color:var(--muted2)"></i>
               <select id="aut-ai-provider" onchange="autSetAiProvider(this.value)" title="AI provider"
@@ -14155,6 +14169,8 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
               </select>
             </span>
           </div>
+          <section class="ap-panel" id="aut-permissions" aria-label="Permission Center"></section>
+          <section class="ap-panel" id="aut-payment" aria-label="Payment review" aria-live="polite"></section>
           <div class="aut-messages" id="aut-messages">
             <div class="aut-welcome" id="aut-welcome">
               <svg class="aut-welcome-avatar" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" fill="none">
@@ -15525,15 +15541,17 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
 
             <!-- Panel: AI Permissions -->
             <div class="aiw-panel" id="aiw-panel-permissions">
+              <button class="btn" onclick="AgentPayment.open('wallet')">Permission Center</button>
+              <section class="ap-panel" id="wallet-permissions" aria-label="Permission Center"></section>
             <div class="card">
               <div class="ch"><span class="ct"><i class="ti ti-shield-plus" style="color:var(--green);margin-right:5px"></i>Grant Permission</span><span class="chip chip-b" style="margin-left:auto">AgentAuthorization engine</span></div>
               <div class="cb" style="display:flex;flex-direction:column;gap:7px">
                 <div class="swap-label">Operations</div>
                 <div id="aiw-grant-ops" style="display:flex;gap:5px;flex-wrap:wrap"></div>
                 <div style="display:flex;gap:7px;flex-wrap:wrap">
-                  <div><div class="swap-label">Total Cap (USD)</div><input class="cinput" id="aiw-grant-max" type="number" min="0" placeholder="500" style="width:90px"/></div>
-                  <div><div class="swap-label">Daily Limit (USD)</div><input class="cinput" id="aiw-grant-daily" type="number" min="0" placeholder="500" style="width:90px"/></div>
-                  <div><div class="swap-label">Max Tx (USD)</div><input class="cinput" id="aiw-grant-maxtx" type="number" min="0" placeholder="100" style="width:90px"/></div>
+                  <div><div class="swap-label">Total Cap (USD)</div><input class="cinput" id="aiw-grant-max" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
+                  <div><div class="swap-label">Daily Limit (USD)</div><input class="cinput" id="aiw-grant-daily" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
+                  <div><div class="swap-label">Max Tx (USD)</div><input class="cinput" id="aiw-grant-maxtx" step="any" type="number" min="0" placeholder="100" style="width:90px"/></div>
                   <div><div class="swap-label">Valid For (hours)</div><input class="cinput" id="aiw-grant-hours" type="number" min="1" value="24" style="width:90px"/></div>
                 </div>
                 <div style="font-size:8px;color:var(--muted2)">Allowed tokens and time window follow your Spending Limits settings. Grants are revocable at any time and expire automatically.</div>
@@ -41080,7 +41098,7 @@ function renderScheduleExecutorStatus(){
 
 function checkDueSchedules(){
   const all = ScheduleEngine.getAll();
-  const due = all.filter(function(s){ return s.status === 'Active' && s.nextRun && new Date(s.nextRun) <= new Date(); });
+  const due = all.filter(function(s){ return !s.immediatePayment && s.status === 'Active' && s.nextRun && new Date(s.nextRun) <= new Date(); });
   if(due.length) toast(due.length + ' scheduled automation(s) due for execution — check Multi Schedule page', 'warning');
   if(typeof AgentScheduleExecutor !== 'undefined'){ try { AgentScheduleExecutor.start(); } catch(_){} }
 }
@@ -60634,7 +60652,13 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       if(!status?.ready || !status.isPerUser || !CircleAgent.peekAddress() || status.chainId!==d.source ||
          status.walletAddress?.toLowerCase()!==CircleAgent.peekAddress().toLowerCase() ||
          !Conversation.reviewable(d,id,rev) || AIWallet.isEmergencyStopped())
-        throw Error('wallet');
+        throw Error(status?.error==='invalid_session'?'Session expired. Sign in again.':
+          AIWallet.isEmergencyStopped()?'Emergency stop active. Review your wallet settings.':'Verify your Circle wallet and source network.');
+      if(d.op==='payment' && !d.calendar){
+        return await AgentPayment.review({d,scope:AgentFinance.scope(),
+          current:()=>current() && !autTurn && Conversation.reviewable(d,id,rev),
+          revalidate:()=>Conversation.revalidate(d),save:()=>{if(current()){autSave();autRenderSidebar();}}});
+      }
       const key='autonoma:'+d.id;
       const op=d.calendar && d.calendar.freq!=='once'?'recurring':d.op;
       // Stable across duplicate clicks, tabs and reloads. Only an explicit
@@ -60652,14 +60676,18 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       const result=await AIWallet.whenValidated(intent);
       if(!current())return;
       if(result?.status==='rejected'){
-        chat.meta.status='failed';autRenderSidebar();
+        chat.meta.status='failed';
+        d.lastCheck=result.checks?.filter(c=>!c.passed).map(c=>c.name+' · '+c.reason).join(' / ')||result.reason;
+        if(!result.schedId)delete d.submitted;
+        autRenderSidebar();
       }
-      const message=result?.status==='rejected'?t('Solicitação recusada','Request rejected'):
+      const message=result?.status==='rejected'?(d.lastCheck||'Review your permission in AI Smart Wallet. No transaction submitted.'):
+        result?.status==='approved'?'Authorized. Open AI Smart Wallet → Executions to confirm. Nothing sent yet.':
         t('Solicitação registrada. Consulte a AI Smart Wallet para verificar o estado.','Request recorded. Check AI Smart Wallet for status.');
       const content=R.intro(esc(message))+'<button class="das-btn review" onclick="showPage(\'aiwallet\');AIWallet.showTab(\'executions\')">AI Smart Wallet</button>';
       autUI('ai',content);chat.messages.push({role:'ai',content,ts:Date.now()});autSave();
     }catch(e){
-      if(current())autUI('ai',R.intro(t('Não foi possível validar o rascunho. Verifique a carteira, o horário, o saldo e as permissões antes de tentar novamente.','Draft could not be verified. Review wallet, time, balance and permissions before retrying.')));
+      if(current())autUI('ai',R.intro(esc(e.message)+ ' Review the current draft and wallet status.'));
     }finally{reviewing=false;}
   };
 
@@ -60934,6 +60962,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if(!autCurId) window.autonomaNewChat();
     const chat=autChats.find(c=>c.id===autCurId); if(!chat) return;
     const turn=startTurn(chat,msg);if(!turn)return;
+    window.AgentPayment?.clear();
     const w=document.getElementById('aut-welcome'); if(w) w.style.display='none';
     chat.messages.push({role:'user',content:msg,ts:Date.now()});
     if(chat.messages.length===1){
@@ -60953,7 +60982,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         if(!turn.current()) return;
         let r=await autProcess(msg);
         if(turn.fallback && !r?.includes('_autAiRetryMsg') && !r?.includes('authOpen('))
-          r=R.intro(Conversation.translate(chat.lang)('IA indisponível · recursos locais','AI unavailable · local tools'))+r;
+          r=R.intro(_autAiIssue(turn))+r;
         if(!turn.current()) return;
         autTurn=null;autHideTyping();
         chat.messages.push({role:'ai',content:r,providerText:turn.providerText,ts:Date.now()});
@@ -61314,11 +61343,14 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   };
 
   function autRenderChat() {
+    window.AgentPayment?.clear();
     queueMicrotask(autLocalize);
     const c=document.getElementById('aut-messages'); if(!c) return; c.innerHTML='';
     const chat=autChats.find(x=>x.id===autCurId);
     if(!chat||!chat.messages.length){c.appendChild(mkWelcome());return;}
     for(const m of chat.messages) autUI(m.role, m.role==='user'?esc(m.content):m.content);
+    if(chat.draft?.submitted && chat.draft.op==='payment' && !chat.draft.calendar)
+      window.AgentPayment?.track(chat.draft.submitted);
   }
   function mkWelcome() {
     const d=document.createElement('div');d.className='aut-welcome';d.id='aut-welcome';
@@ -61937,22 +61969,43 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   // When the selected AI provider cannot answer an ordinary conversational
   // message, surface a clear error + retry. The message is NEVER re-interpreted
   // as a payment intent by the legacy classifier.
-  function _autAiUnavailable(msg){
-    try { window._autAiRetryMsg = String(msg || ''); } catch(_e) {}
-    if (Conversation.language()==='pt')
-      return R.intro('Não foi possível acessar a IA. Sua mensagem foi salva.')+
-        '<button class="btn" onclick="if(window._autAiRetryMsg)autonomaSendQuick(window._autAiRetryMsg)">Tentar novamente</button>';
-    return '<div class="aut-intro">I couldn\'t reach the AI service to answer that just now. Please try again.</div>' +
-      '<div style="margin-top:6px;font-size:10px;color:var(--muted2)">Your message was saved — use Retry to resend it.</div>' +
-      '<div style="margin-top:8px"><button type="button" class="btn" style="font-size:10px" onclick="if(window._autAiRetryMsg)autonomaSendQuick(window._autAiRetryMsg)"><i class="ti ti-refresh"></i> Retry</button></div>';
+  function _autAiIssue(turn){
+    const t=Conversation.translate(turn?.chat.lang);
+    const code=turn?.fallback;
+    if(['budget_exceeded','rate_limited'].includes(code))return t('Limite de consultas atingido. Aguarde antes de tentar novamente.','AI request limit reached. Wait before retrying.');
+    if(code==='timeout')return t('O assistente excedeu o tempo de resposta.','The AI request timed out.');
+    if(['insufficient_credit','auth_error','provider_not_configured','multi_provider_disabled','ai_disabled','unavailable','invalid_provider','invalid_model'].includes(code))
+      return t('Provedor de IA indisponível. Verifique a configuração do serviço.','AI provider unavailable. Check service configuration.');
+    if(code==='invalid_request')return t('Pedido inválido. Reformule a pergunta.','Invalid request. Rephrase the question.');
+    if(code==='forbidden')return t('Acesso à IA negado. Confira sua sessão.','AI access denied. Check your session.');
+    if(['malformed_response','interrupted','incomplete'].includes(code))return t('Resposta incompleta. A conversa foi preservada.','Incomplete reply. Your conversation is saved.');
+    if(['network','network_error'].includes(code))return t('Falha de conexão com o assistente.','I couldn\'t reach the AI service. Check your connection.');
+    return t('Falha no serviço de IA. A conversa foi preservada.','AI service error. Your conversation is saved.');
   }
+  function _autAiUnavailable(msg){
+    // The retry belongs to this message and chat. It may request prose only.
+    const turn=autTurn;
+    const nonce=crypto.randomUUID();
+    window._autAiRetryMsg={nonce,msg,chat:turn?.chat,scope:AgentFinance.scope()};
+    return R.intro(_autAiIssue(turn))+
+      '<button class="btn" onclick="autRetryQuestion(\''+nonce+'\')">Retry</button>';
+  }
+  window.autRetryQuestion=function(nonce){
+    const item=window._autAiRetryMsg;
+    if(autTurn||!item||item.nonce!==nonce||item.chat?.id!==autCurId||item.scope!==AgentFinance.scope()){
+      autUI('ai',R.intro('Use the current question.'));return;
+    }
+    window._autAiRetryMsg=null;
+    item.chat.retryQuestion=item.msg;
+    autonomaSendQuick(item.msg);
+  };
 
   // ── Core Process Engine ──────────────────────────────
   // AI-first reasoning bridge: calls the multi-provider AI and maps its
   // structured tool calls to the existing execution engine via
   // AgentCapabilityRouter (conversational). Read tools resolve to existing
   // surfaces. Returns HTML or null (fallback to the legacy pipeline).
-  async function _autAiProcess(msg){
+  async function _autAiProcess(msg,readOnly=false){
     const originalScope = window.AgentFinance?.scope();
     if (typeof AutonomaAi === 'undefined') return null;
     var out;
@@ -61977,7 +62030,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     // Provider/auth/interruption failure → observable fallback to the legacy
     // deterministic pipeline (never a silent provider switch).
     if (out.error) {
-      if(turn)turn.fallback=true;
+      if(turn)turn.fallback=out.code||'network';
       if(out.code==='unauthorized'){
         const signIn=Conversation.translate(Conversation.language());
         return R.intro(signIn('Entre novamente para usar a IA. A carteira pessoal continua independente.','Sign in again to use AI. The personal wallet remains independent.'))+
@@ -61994,6 +62047,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       return '<div class="aut-intro">' + _autAiFormat(out.text) + '</div>';
     }
 
+    if(readOnly)return R.intro(t('Faça uma nova pergunta para consultar dados da carteira.','Ask a new question to check wallet data.'));
     if (Array.isArray(out.toolCalls) && out.toolCalls.length) {
       // ── Phase 3.0: all-client-read tool calls resolve locally (contacts/queue/
       //    invoices/paymentLinks). Render each and combine (multi-tool support).
@@ -62174,6 +62228,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   }
   async function autProcess(msg){
     const requestTurn=autTurn;
+    if(requestTurn?.chat.retryQuestion){
+      const retry=requestTurn.chat.retryQuestion;
+      delete requestTurn.chat.retryQuestion;
+      if(msg===retry)return (await _autAiProcess(msg,true))||_autAiUnavailable(msg);
+    }
     if(requestTurn && requestTurn.current()){
       const local=await autLocalResponse(msg,requestTurn);
       if(!requestTurn.current())return '';
@@ -62218,7 +62277,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       if(requestTurn && !requestTurn.current())return '';
       if (_aiOut) return _aiOut;
       var _fbIntent = _classifyIntent(msg);
-      if (!_fbIntent || _fbIntent.intent === 'DEFAULT') {
+      if (!_fbIntent || _fbIntent.intent === 'DEFAULT' || /\?|^(how|what|why|explain|como|qual|por que|explique)\b/i.test(msg)) {
         return _autAiUnavailable(msg);
       }
     }

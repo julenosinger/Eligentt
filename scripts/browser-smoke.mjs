@@ -77,8 +77,8 @@ try {
     assert(await page.locator('#tok-modal-overlay.open').isVisible());
     await page.evaluate(() => closeTokenSelector());
     assert.equal(await page.locator('#tok-modal-overlay.open').count(),0);
-    if (initial.modules !== 149) failures.push({width, modules:initial.modules});
-    if (initial.modules === 149) {
+    if (initial.modules !== 150) failures.push({width, modules:initial.modules});
+    if (initial.modules === 150) {
       const before = scripts.length;
       const loaded = await page.evaluate(async () => {
         const files = window.__ELLIGENTT_BUNDLE.files;

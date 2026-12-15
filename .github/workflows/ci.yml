@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, work/elligentt-phase-1.0-stabilization, work/elligentt-phase-1.1-treasury-integrity, work/elligentt-phase-1.1.1-operational-integrity, work/elligentt-phase-1.1.2-vault-mainnet-recovery, work/elligentt-phase-1.1.3a-cloudflare-preview, work/elligentt-phase-1.1.3a.1-backend-activation, work/elligentt-phase-1.1.3a.2-preview-kv, work/elligentt-phase-1.1.3a.3-services-activation, work/elligentt-phase-1.1.3a.4-runtime-resilience, work/elligentt-phase-1.1.4a-ai-wallet-autonoma-integrity, work/elligentt-phase-1.1.4b-circle-wallet-integration, work/elligentt-phase-1.1.4b.1-circle-operational-validation]
+    branches: [main, work/elligentt-phase-1.0-stabilization, work/elligentt-phase-1.1-treasury-integrity, work/elligentt-phase-1.1.1-operational-integrity, work/elligentt-phase-1.1.2-vault-mainnet-recovery, work/elligentt-phase-1.1.3a-cloudflare-preview, work/elligentt-phase-1.1.3a.1-backend-activation, work/elligentt-phase-1.1.3a.2-preview-kv, work/elligentt-phase-1.1.3a.3-services-activation, work/elligentt-phase-1.1.3a.4-runtime-resilience, work/elligentt-phase-1.1.4a-ai-wallet-autonoma-integrity, work/elligentt-phase-1.1.4b-circle-wallet-integration, work/elligentt-phase-1.1.4b.1-circle-operational-validation, work/elligentt-phase-1.1.4c-autonoma-ai-intelligence]
   workflow_dispatch:
     inputs:
       preview:
@@ -32,6 +32,8 @@ jobs:
         run: npm run verify
         env:
           RWA_LAYOUT_E2E: '1'
+      - name: Check isolated Circle review, permission edits and pending recovery
+        run: node scripts/ui-verify/agent-payment.mjs
       - name: Compile Pages Functions and Workers and verify Preview isolation
         run: npm run check:preview
       - name: Rebuild cleanly and compare every file

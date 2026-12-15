@@ -1563,9 +1563,9 @@
     } catch(e) {}
     if (maxFeePerGasWei && gasLimit) {
       var gasCostWei = BigInt(maxFeePerGasWei) * BigInt(gasLimit);
-      var gasCostUsd = parseFloat(ethers.formatUnits(gasCostWei, 18));
-      if (gasCostUsd > MAX_GAS_USD) {
-        return { ok: false, reason: 'Gas cost ' + gasCostUsd.toFixed(4) + ' USDC exceeds max ' + MAX_GAS_USD + ' USDC' };
+      var gasCostUsd = ethers.formatUnits(gasCostWei, 18);
+      if (gasCostWei > ethers.parseUnits(String(MAX_GAS_USD),18)) {
+        return { ok: false, reason: 'Gas cost ' + gasCostUsd + ' USDC exceeds max ' + MAX_GAS_USD + ' USDC' };
       }
     }
 

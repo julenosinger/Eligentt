@@ -68,15 +68,18 @@
     try { var n = localStorage.getItem(scopedKey(NOTIF_KEY)); if (n) notifications = JSON.parse(n) || []; } catch(e){ notifications = []; }
   }
 
-  function _saveLedger(){
+  function _saveLedger(required=false){
     try {
       var keys = Object.keys(ledger);
       if (keys.length > 300) {
         keys.sort(function(a, b){ return (ledger[a].ts || 0) - (ledger[b].ts || 0); });
-        for (var i = 0; i < keys.length - 300; i++) delete ledger[keys[i]];
+        const final=keys.filter(k=>['executed','failed','blocked','skipped_stale'].includes(ledger[k]?.status));
+        for(const old of final.slice(0,keys.length-300))delete ledger[old];
       }
-      localStorage.setItem(scopedKey(LEDGER_KEY), JSON.stringify(ledger));
-    } catch(e){}
+      const data=JSON.stringify(ledger), key=scopedKey(LEDGER_KEY);
+      localStorage.setItem(key,data);
+      if(required && localStorage.getItem(key)!==data)throw Error('Ledger unavailable');
+    } catch(e){if(required)throw Error('Cannot persist transaction status');}
   }
 
   // Re-read the ledger from localStorage so a second tab/instance observes the
@@ -222,6 +225,9 @@
   }
 
   function _advanceSchedule(sched, note, status, txHash, meta){
+    if(sched.scope && sched.scope!==window.AgentFinance?.scope())return;
+    if(sched.immediatePayment && (status==='failed'||(status==='executed' && /^0x[0-9a-f]{64}$/i.test(txHash))))
+      _authz().settle(_execKey(sched),status==='executed');
     var eng = _engine();
     if (!eng) return;
     var execCount = (sched.execCount || 0) + (status === 'executed' ? 1 : 0);
@@ -406,7 +412,10 @@
     // Execution layer pause check (not identity)
     if (wm && wm.isShutdown && wm.isShutdown()) return { ok: false, reason: 'Execution layer is shut down' };
     if (wm && typeof wm.isPaused === 'function' && wm.isPaused()) return { ok: false, reason: 'Execution layer is paused' };
-    if (!hasScheduledAuth()) return { ok: false, reason: 'No active authorization for scheduled execution ÔÇö say "allow agent to execute schedules" in Autonoma', needsAuthorization: true };
+    const immediate = sched.immediatePayment===true;
+    if (immediate && !window.AIWallet?.immediateIntent?.(sched))
+      return {ok:false,reason:'Unverified instant payment'};
+    if (!immediate && !hasScheduledAuth()) return { ok: false, reason: 'No active authorization for scheduled execution ÔÇö say "allow agent to execute schedules" in Autonoma', needsAuthorization: true };
 
     var opMap = { payment: 'payment', multisend: 'payment', swap: 'swap', bridge: 'bridge', crosschain: 'crosschain' };
     var underlyingOp = opMap[sched.type];
@@ -447,7 +456,8 @@
     }
 
     var vres = az.validateExecution({
-      operation: underlyingOp, amount: total, asset: token,
+      operation: underlyingOp, amount: total, asset: token,authId:sched.authId,
+      scheduled:!immediate,contract:tokenInfo.address,recipients:transfers.map(x=>({addr:x.to})),
       network: 'Arc Mainnet', destination: transfers.length === 1 ? transfers[0].to : ''
     });
     if (!vres.valid) return { ok: false, reason: 'Authorization: ' + vres.reason, needsAuthorization: !!vres.needsAuthorization };
@@ -457,7 +467,7 @@
     }
     if (transfers.length > 1 && auth.allowedRecipients && auth.allowedRecipients.indexOf('*') === -1) {
       for (var r = 0; r < transfers.length; r++) {
-        if (auth.allowedRecipients.indexOf(transfers[r].to) === -1) {
+        if (!auth.allowedRecipients.some(a=>a.toLowerCase()===transfers[r].to.toLowerCase())) {
           return { ok: false, reason: 'Recipient ' + transfers[r].to.slice(0, 10) + '... not in allowed list' };
         }
       }
@@ -483,18 +493,26 @@
       try {
         var erc20 = new E.Contract(tokenInfo.address, ['function balanceOf(address) view returns (uint256)'], provider);
         var bal = await erc20.balanceOf(agentAddr);
-        var balFloat = parseFloat(E.formatUnits(bal, tokenInfo.decimals));
+        var balanceText = E.formatUnits(bal, tokenInfo.decimals);
         if (bal < _toRawAmount(total,token)) {
-          return { ok: false, reason: 'Circle AI Smart Wallet balance ' + balFloat.toFixed(4) + ' ' + token + ' < required ' + total + ' ÔÇö fund the Circle AI Smart Wallet' };
+          return { ok: false, reason: 'Circle AI Smart Wallet balance ' + balanceText + ' ' + token + ' < required ' + total + ' ÔÇö fund the Circle AI Smart Wallet' };
         }
       } catch(e){ return { ok: false, reason: 'Balance check failed: ' + (e.message || 'read error').substring(0, 80) }; }
     }
 
-    var maxFeeWei = E.parseUnits(MAX_FEE_GWEI, 'gwei');
+    let terms;
+    if (sched.intentId && sched.type==='payment' && transfers.length===1 && window.AgentFinance?.estimateTransfer) {
+      try {
+        terms=await window.AgentFinance.estimateTransfer(provider,agentAddr,tokenInfo.address,
+          transfers[0].to,_toRawAmount(total,token));
+        transfers[0].terms=terms;
+      } catch(e) { return {ok:false,reason:e.message}; }
+    }
+    var maxFeeWei = terms?.price ?? E.parseUnits(MAX_FEE_GWEI, 'gwei');
     var txCount = Math.max(1, transfers.length);
     try {
       var native = await provider.getBalance(agentAddr);
-      var gasBudget = maxFeeWei * BigInt(TX_GAS_LIMIT) * BigInt(txCount);
+      var gasBudget = terms?.cost ?? maxFeeWei * BigInt(TX_GAS_LIMIT) * BigInt(txCount);
       const reserve = sched.intentId && window.AIWallet ? window.AgentFinance.atomic(AIWallet._getGasCfg().minReserve,18) : 0n;
       const draw = token === 'USDC' ? _toRawAmount(total,token)*10n**12n : 0n;
       if (native < gasBudget + reserve + draw) {
@@ -502,7 +520,7 @@
       }
     } catch(e){ return {ok:false,reason:"Native balance unavailable"}; }
 
-    var pre = wm.validatePreExecution(underlyingOp, E.toBeHex(maxFeeWei), E.toBeHex(TX_GAS_LIMIT), agentAddr);
+    var pre = wm.validatePreExecution(underlyingOp, E.toBeHex(maxFeeWei), E.toBeHex(terms?.limit ?? TX_GAS_LIMIT), agentAddr);
     if (!pre || !pre.ok) return { ok: false, reason: (pre && pre.reason) || 'Pre-execution validation failed' };
 
     return { ok: true, auth: auth, transfers: transfers, token: token, tokenInfo: tokenInfo, total: total, underlyingOp: underlyingOp };
@@ -518,6 +536,8 @@
       var data = iface.encodeFunctionData('transfer', [transfers[i].to, rawAmt]);
       try {
         var res = await provider.call({ from: agentAddr, to: tokenInfo.address, data: data });
+        if (transfers[i].terms && (data.toLowerCase()!==transfers[i].terms.data || /^0x0{64}$/i.test(res)))
+          return {ok:false,reason:'Transfer simulation did not authorize this payment'};
         artifacts.push(data + '::' + res);
         transfers[i]._calldata = data;
         transfers[i]._rawAmount = rawAmt;
@@ -530,14 +550,14 @@
     return { ok: true, simulationHash: simHash };
   }
 
-  function _validatePolicy(sched, auth, total, token, simulationHash, underlyingOp){
+  function _validatePolicy(sched, auth, total, token, simulationHash, underlyingOp, gas){
     try {
       if (typeof PolicyEngine === 'undefined' || !PolicyEngine.validateExecution) return { ok: true, report: null };
       var report = PolicyEngine.validateExecution({
         operation: underlyingOp || sched.type, amount: total, asset: token, network: 'Arc Mainnet',
         contract: '', destination: '', simulationHash: simulationHash,
         authId: auth.id, maxRiskLevel: auth.maxRiskLevel || 'MEDIUM',
-        estimatedGas: 0.01, slippage: null
+        estimatedGas: gas==null?null:window.AgentFinance.format(gas,18), slippage: null
       });
       if (!report.valid) {
         var reasons = report.failedRules.map(function(r){ return r.rule + ': ' + r.reason; }).join(' | ');
@@ -554,6 +574,12 @@
      txHash persistence can be reconciled by nonce/fingerprint — never re-broadcast. */
   async function _prepareTransfer(provider, agentAddr, tokenInfo, transfer){
     var E = _ethers();
+    let txLimit=TX_GAS_LIMIT;
+    if(transfer.terms){
+      txLimit=transfer.terms.limit;
+      var maxFee=transfer.terms.price;
+      var maxPriorityFee=transfer.terms.tip;
+    }else{
     var feeData;
     try { feeData = await provider.getFeeData(); } catch(e){}
     var maxFee = feeData && feeData.maxFeePerGas ? BigInt(feeData.maxFeePerGas) : 0n;
@@ -571,14 +597,15 @@
     }
     try {
       var gasEst = await provider.estimateGas({ from: agentAddr, to: tokenInfo.address, data: transfer._calldata });
-      if (gasEst) TX_GAS_LIMIT = Math.min(Math.floor(Number(gasEst) * 1.3), 300000);
+      if (gasEst) txLimit = Math.min(Math.floor(Number(gasEst) * 1.3), 300000);
     } catch(e){}
+    }
     var nonceHex = await _nextNonce(provider, agentAddr);
     var nonce = parseInt(nonceHex, 16);
     var rawTx = {
       type: 2, chainId: ARC_CHAIN_ID, to: tokenInfo.address,
       data: transfer._calldata, value: '0x0',
-      gasLimit: E.toBeHex(TX_GAS_LIMIT), nonce: nonceHex,
+      gasLimit: E.toBeHex(txLimit), nonce: nonceHex,
       maxFeePerGas: E.toBeHex(maxFee),
       maxPriorityFeePerGas: E.toBeHex(maxPriorityFee)
     };
@@ -717,8 +744,8 @@
   /* ── Poll a pending Circle operation until its EVM hash + receipt resolve.
         Limited polling + transient-error tolerance. NEVER reports "dropped" for a
         timeout — an operation still processing is reported as submitted/pending. ── */
-  async function _waitPendingOperation(provider, opKey){
-    var MAX_POLLS = 30;
+  async function _waitPendingOperation(provider, opKey, singleCheck=false){
+    var MAX_POLLS = singleCheck ? 1 : 30;
     var DELAY_MS = 2000;
     var lastReason = 'Transaction submitted — awaiting Circle confirmation';
     for (var i = 0; i < MAX_POLLS; i++) {
@@ -744,7 +771,7 @@
         // status 'pending' (no hash yet) or 'unknown' — keep polling.
         if (st.status === 'unknown') { lastReason = 'No execution record found — reconcile manually'; }
       }
-      await new Promise(function(r){ setTimeout(r, DELAY_MS); });
+      if(i+1<MAX_POLLS)await new Promise(function(r){ setTimeout(r, DELAY_MS); });
     }
     // Polling exhausted — the operation is still processing. NOT "dropped".
     return { ok: false, txHash: null, reason: lastReason, pending: true };
@@ -756,10 +783,11 @@
     // reconciled this occurrence. Never double-advance execCount/history.
     _ledgerRefresh();
     var fresh = ledger[key];
-    if (fresh && fresh.status !== 'submitted') {
+    if (fresh && fresh.status !== 'submitted' && !(sched.immediatePayment && fresh.status==='execution_unknown')) {
       return { status: fresh.status === 'executed' ? 'already_executed' : 'reconciling', txHash: fresh.txHash || null };
     }
     var txHash = (fresh || prior).txHash;
+    if(sched.immediatePayment && !txHash)txHash='pending:'+key;
     // "pending:*" means the Circle tx was accepted but txHash not yet available.
     // Poll the server-side status to reconcile op → EVM hash → receipt. A confirmed
     // receipt flips the occurrence to 'executed' with the REAL hash; a proven revert
@@ -769,7 +797,8 @@
       var wmP = _wm();
       var providerP = wmP ? wmP.getAgentProvider() : null;
       if (!providerP) return { status: 'submitted', txHash: null, pending: true };
-      var pend = await _waitPendingOperation(providerP, txHash.slice('pending:'.length));
+      var pend = await _waitPendingOperation(providerP, txHash.slice('pending:'.length),sched.immediatePayment);
+      if(sched.scope && sched.scope!==window.AgentFinance?.scope())return {status:'interrupted'};
       var engP = _engine();
       if (pend && pend.ok && pend.txHash) {
         ledger[key] = { status: 'executed', txHash: pend.txHash, ts: Date.now(), attempts: prior.attempts || 0 };
@@ -805,6 +834,7 @@
     if (!provider) return { status: 'reconciling', txHash: txHash };
     var receipt = null;
     try { if (typeof provider.getTransactionReceipt === 'function') receipt = await provider.getTransactionReceipt(txHash); } catch(e){}
+    if(sched.scope && sched.scope!==window.AgentFinance?.scope())return {status:'interrupted'};
     if (receipt && receipt.status === 1) {
       ledger[key] = { status: 'executed', txHash: txHash, ts: Date.now(), attempts: prior.attempts || 0 };
       _saveLedger();
@@ -823,7 +853,7 @@
   function _recordOutcome(sched, auth, total, token, result, txHash, duration, gasUsed, reason, meta){
     var az = _authz();
     var wm = _wm();
-    try { if (az && auth && result === 'success') az.recordUsage(auth.id, total, 'scheduled:' + sched.type, 'success'); } catch(e){}
+    try { if (!sched.immediatePayment && az && auth && result === 'success') az.recordUsage(auth.id, total, 'scheduled:' + sched.type, 'success'); } catch(e){}
     try {
       if (typeof AgentAudit !== 'undefined') AgentAudit.recordExecution({
         operation: 'scheduled:' + sched.type, amount: total, asset: token, chain: 'Arc Mainnet',
@@ -859,19 +889,26 @@
 
   /* ÔöÇÔöÇ Execute a single due schedule ÔöÇÔöÇ */
   async function _executeSchedule(sched){
+    if(sched.immediatePayment && window.navigator?.locks)
+      return window.navigator.locks.request('aiw-permission:'+sched.scope,()=>_runSchedule(sched));
+    return _runSchedule(sched);
+  }
+
+  async function _runSchedule(sched){
     if (sched.scope && sched.scope !== window.AgentFinance?.scope()) return {ok:false,reason:'Wallet changed'};
     var key = _execKey(sched);
     if (_inFlight[key]) return { status: 'in_flight' };
     _ledgerRefresh();
     var prior = ledger[key];
     if (prior && prior.status === 'awaiting_auth') {
-      if (!hasScheduledAuth()) return { status: 'awaiting_auth' };
+      if (!sched.immediatePayment && !hasScheduledAuth()) return { status: 'awaiting_auth' };
     } else if (prior && prior.status === 'submitted') {
       // A txHash already exists for this occurrence — reconcile, NEVER re-broadcast.
       return await _reconcileSubmitted(sched, key, prior);
     } else if (prior && prior.status === 'execution_unknown') {
       // Broadcast status uncertain (crash after send / ambiguous failure) — reconcile by
       // nonce+fingerprint, NEVER re-broadcast.
+      if(sched.immediatePayment)return _reconcileSubmitted(sched,key,prior);
       return await _reconcileUnknown(sched, key, prior);
     } else if (prior && prior.status !== 'retry_pending' && prior.status !== 'in_progress') {
       return { status: 'replay_blocked' };
@@ -959,6 +996,7 @@
       // back to AgentWalletManager (local key). Fail the execution safely.
       var signer = null;
       var _inCircleMode = typeof SecureSignerProvider !== 'undefined' && SecureSignerProvider.isCircleMode && SecureSignerProvider.isCircleMode();
+      if (sched.immediatePayment && !_inCircleMode) throw Error('Circle signer unavailable');
       if (_inCircleMode) {
         try { signer = await SecureSignerProvider.getSigner(provider); } catch(_se){
           ledger[key] = { status: 'retry_pending', reason: 'Circle signer unavailable: ' + (_se && _se.message || 'unknown'), ts: Date.now(), attempts: attempts, lastAttempt: Date.now() };
@@ -1025,7 +1063,7 @@
         return { status: 'simulation_failed', reason: sim.reason };
       }
 
-      var pol = _validatePolicy(sched, v.auth, v.total, v.token, sim.simulationHash, v.underlyingOp);
+      var pol = _validatePolicy(sched, v.auth, v.total, v.token, sim.simulationHash, v.underlyingOp, v.transfers[0]?.terms?.cost);
       if (!pol.ok) {
         ledger[key] = { status: 'blocked', reason: pol.reason, ts: Date.now(), attempts: attempts };
         _saveLedger();
@@ -1077,11 +1115,36 @@
           return { status: 'failed', reason: prepNote };
         }
 
+        if(sched.immediatePayment){
+          // Reserve only after all checks, including simulation and nonce lookup.
+          // No session, private key, OTP or proof is stored in the intent.
+          const az=_authz();
+          try{
+            const checked=await window.AIWallet.recheckPayment(sched);
+            if(!checked.estimate || checked.estimate.data!==prep.rawTx.data.toLowerCase() ||
+               checked.permission?.auth?.id!==v.auth.id || _isEmergencyStopped())
+              throw Error('Permission or payment changed');
+            az.reserve(v.auth.id,key,{operation:'payment',asset:v.token,amount:v.total,
+              destination:v.transfers[i].to,contract:v.tokenInfo.address,network:'Arc Mainnet'});
+          }catch(e){
+            if(sched.scope !== window.AgentFinance?.scope())return {status:'interrupted'};
+            ledger[key]={status:'blocked',reason:e.message,ts:Date.now()};
+            _saveLedger();
+            _advanceSchedule(sched,e.message,'failed',null,{token:v.token,amount:v.total});
+            return {status:'blocked',reason:e.message};
+          }
+        }
         // 2. Persist the execution intent (nonce + fingerprint) BEFORE broadcast.
         //    This is the recovery anchor: a crash between the send and the txHash
         //    persistence is reconciled by nonce/fingerprint — never re-broadcast.
-        ledger[key] = { status: 'execution_unknown', nonce: prep.nonce, from: prep.from, to: prep.to, data: prep.data, value: prep.value, chainId: prep.chainId, fingerprint: prep.fingerprint, ts: Date.now(), attempts: attempts, amount: spent + v.transfers[i].amount, asset: v.token };
-        _saveLedger();
+        ledger[key] = { status: 'execution_unknown', nonce: prep.nonce, from: prep.from, to: prep.to, data: prep.data, value: prep.value, chainId: prep.chainId, fingerprint: prep.fingerprint, ts: Date.now(), attempts: attempts, amount: _addAmounts(spent,v.transfers[i].amount,v.token), asset: v.token };
+        try{_saveLedger(sched.immediatePayment);}
+        catch(e){
+          _authz().settle(key,false);
+          ledger[key]={status:'blocked',ts:Date.now(),reason:e.message};
+          _advanceSchedule(sched,e.message,'failed',null,{token:v.token,amount:v.total});
+          return {status:'blocked',reason:e.message};
+        }
         if (eng0 && typeof eng0.updateExecutionClaim === 'function') eng0.updateExecutionClaim(key, 'agent_schedule_executor', { status: 'execution_unknown', nonce: prep.nonce });
 
         // 3. Sign + broadcast. On throw the outcome is AMBIGUOUS — reconcile, never blind-retry.
@@ -1093,6 +1156,8 @@
           // payments if the same occurrence is retried.
           txHash = await _signAndSend(signer, provider, prep.rawTx, {
             scope: sched.scope,
+            checkPermission:sched.immediatePayment ? ()=>!!window.AIWallet.immediateIntent(sched) &&
+              !_isEmergencyStopped() && _authz().checkHold(v.auth.id,key) : undefined,
             operation: 'payment',
             executionId: key,
             amount: String(v.transfers[i].amount),
@@ -1100,11 +1165,26 @@
             circle: prep.circle
           });
         } catch(sendErr) {
+          if(sched.immediatePayment){
+            if(sched.scope!==window.AgentFinance?.scope())return {status:'interrupted'};
+            if(sendErr.beforeSubmission){
+              ledger[key]={status:'failed',reason:'Circle authorization denied. Review session and permissions.',ts:Date.now()};
+              _saveLedger();
+              _advanceSchedule(sched,ledger[key].reason,'failed',null,{token:v.token,amount:v.total});
+              return {status:'failed',reason:ledger[key].reason};
+            }
+            // A lost response is not proof of rejection. The server status API
+            // is the only recovery path. A new execution ID must not be issued.
+            ledger[key]={...ledger[key],status:'submitted',txHash:'pending:'+key,reason:'Submission unknown. Check status.'};
+            _saveLedger();_outcome='submitted';
+            return {status:'submitted',pending:true};
+          }
           var unkRes = await _reconcileUnknown(sched, key, ledger[key]);
           _outcome = (unkRes.status === 'reconciling' || unkRes.status === 'submitted') ? 'submitted' : 'running';
           return unkRes;
         }
 
+        if(sched.scope && sched.scope!==window.AgentFinance?.scope())return {status:'interrupted'};
         // 4. txHash is known — persist it IMMEDIATELY (before waiting for the receipt).
         // "pending:*" means Circle accepted the tx but txHash is not yet available
         var isPendingHash = txHash && typeof txHash === 'string' && txHash.indexOf('pending:') === 0;
@@ -1114,7 +1194,7 @@
         // endpoint. Dropping the marker to null makes _reconcileSubmitted treat it as
         // "submitted without txHash" and mark the occurrence FAILED (a false failure).
         var storedHash = isPendingHash ? txHash : lastHash;
-        ledger[key] = { status: 'submitted', txHash: storedHash, nonce: prep.nonce, from: prep.from, ts: Date.now(), attempts: attempts, amount: spent + v.transfers[i].amount, asset: v.token };
+        ledger[key] = { status: 'submitted', txHash: storedHash, nonce: prep.nonce, from: prep.from, ts: Date.now(), attempts: attempts, amount: _addAmounts(spent,v.transfers[i].amount,v.token), asset: v.token };
         _saveLedger();
         if (eng0 && typeof eng0.updateExecutionClaim === 'function') eng0.updateExecutionClaim(key, 'agent_schedule_executor', { status: 'submitted', txHash: storedHash });
 
@@ -1125,7 +1205,7 @@
         if (isPendingHash) {
           _notify(sched, 'pending', 'Schedule "' + sched.name + '" submitted (awaiting Circle confirmation)', 'info');
           _outcome = 'submitted';
-          return { status: 'submitted', pending: true, opKey: txHash.slice('pending:'.length), amount: spent + v.transfers[i].amount };
+          return { status: 'submitted', pending: true, opKey: txHash.slice('pending:'.length), amount: _addAmounts(spent,v.transfers[i].amount,v.token) };
         }
 
         var rec;
@@ -1134,6 +1214,7 @@
         } catch(wErr) {
           rec = { ok: false, txHash: txHash, reason: (wErr.shortMessage || wErr.message || 'receipt error').substring(0, 120) };
         }
+        if(sched.scope && sched.scope!==window.AgentFinance?.scope())return {status:'interrupted'};
         if (!rec.ok) {
           if (rec.receipt && rec.receipt.status === 0) {
             // Deterministic on-chain revert → terminal failure.
@@ -1171,6 +1252,11 @@
       _notify(sched, 'executed', 'Schedule "' + sched.name + '" executed by Circle AI Smart Wallet ÔÇö ' + String(spent) + ' ' + v.token + ' (tx ' + lastHash.slice(0, 10) + '...)', 'success');
       return { status: 'executed', txHash: lastHash };
     } catch(fatal) {
+      if(sched.scope && sched.scope!==window.AgentFinance?.scope())return {status:'interrupted'};
+      if(sched.immediatePayment && ['execution_unknown','submitted','executed','failed'].includes(ledger[key]?.status)){
+        _outcome='reconciling';
+        return {status:'reconciling',reason:'Check transaction status before retrying'};
+      }
       var fReason = (fatal && (fatal.shortMessage || fatal.message)) ? String(fatal.shortMessage || fatal.message).substring(0, 140) : 'Unknown executor error';
       ledger[key] = { status: 'retry_pending', reason: fReason, ts: Date.now(), attempts: attempts, lastAttempt: Date.now() };
       _saveLedger();
@@ -1658,7 +1744,27 @@
     }finally{eng.releaseExecutionClaim(key,owner);}
   }
 
+  // Status refresh is intentionally unable to create or dispatch a schedule.
+  async function checkPaymentStatus(id){
+    const row=_engine()?.getById(id);
+    if(!row?.immediatePayment || row.scope!==window.AgentFinance?.scope())return;
+    const key=_execKey(row);
+    _ledgerRefresh();
+    const prior=ledger[key];
+    if(!['submitted','execution_unknown'].includes(prior?.status) || _inFlight[key])return;
+    _inFlight[key]=true;
+    try{return await _reconcileSubmitted(row,key,prior);}
+    finally{delete _inFlight[key];}
+  }
+
+  async function runConfirmedPayment(id){
+    const row=_engine()?.getById(id);
+    if(!row?.immediatePayment || !isEligible(row) || _isEmergencyStopped())return {status:'unavailable'};
+    return _executeSchedule(row);
+  }
+
   var API = {
+    runConfirmedPayment,checkPaymentStatus,
     changeFutureOccurrence,
     start: start,
     stop: stop,

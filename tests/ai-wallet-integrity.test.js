@@ -16,7 +16,8 @@ const initial = 1800000000000;
 function browser(store=new Map(),who=1,records=[]) {
   const clock = {ms:initial};
   const provider = {getNetwork:async()=>({chainId:5042n}),send:async()=>'0x13b2',
-    getBalance:vi.fn(async()=>600n*10n**18n)};
+    getBalance:vi.fn(async()=>600n*10n**18n),
+    estimateGas:vi.fn(async()=>50000n),getFeeData:vi.fn(async()=>({maxFeePerGas:2000000000n}))};
   const tag = (...args)=>args.join(' ');
   const events = {};
   const s = {
@@ -136,14 +137,14 @@ describe('One intent per obligation',()=>{
 });
 describe('Exact amounts and owner isolation',()=>{
   it.each(['0','0.000001','0.01','0.10','1','10','100','1000','0.999999999999999999'])('Arc native %s with one USDC reserve',async n=>{
-    const b=browser(),raw=ethers.parseUnits(n,18);
+    const b=browser(),raw=ethers.parseUnits(n,18); b.w._getGasCfg().minReserve=1;
     b.provider.getBalance.mockResolvedValue(raw);
     const gas=await b.w._getGasStatus();
     expect(gas.bal).toBe(Number(n));
     expect(gas.status==='healthy').toBe(raw>=10n**18n);
   });
   it('does not double count the native interface or spend the gas reserve',async()=>{
-    const b=browser();b.provider.getBalance.mockResolvedValue(1999999999999999999n);
+    const b=browser();b.w._getGasCfg().minReserve=1;b.provider.getBalance.mockResolvedValue(1999999999999999999n);
     expect((await b.w.whenValidated(b.w.submitIntent(raw))).status).toBe('rejected');
   });
   it('changes agent address and RPC provider, invalidating both caches',async()=>{
