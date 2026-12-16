@@ -54,7 +54,8 @@
         "bindings": [
           { "name": "GATEWAY_OP_LOCK", "class_name": "GatewayOpLock", "script_name": "elligentt-gateway-op-lock" },
           { "name": "PAYMENT_LOCK", "class_name": "PaymentLock", "script_name": "elligentt-payment-lock-preview" },
-          { "name": "AUTH_CHALLENGE", "class_name": "AuthChallenge", "script_name": "elligentt-payment-lock-preview" }
+          { "name": "AUTH_CHALLENGE", "class_name": "AuthChallenge", "script_name": "elligentt-payment-lock-preview" },
+          { "name": "AGENT_STATE_PREVIEW", "class_name": "AgentStatePreview", "script_name": "elligentt-agent-state-preview" }
         ]
       },
       "vars": {
