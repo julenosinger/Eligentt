@@ -15,7 +15,14 @@
   function loadQ(){ try{var r=localStorage.getItem(QKEY);if(r)queue=JSON.parse(r);}catch(e){queue=[];} }
   function saveQ(){ try{localStorage.setItem(QKEY,JSON.stringify(queue));}catch(e){} }
 
+  // Scheduled Circle rows are projections, never second jobs or replay commands.
+  function batchTask(id){
+    if(typeof ScheduleEngine==='undefined'||!window.AgentDocumentBatch)return null;
+    const s=ScheduleEngine.getById(id);
+    return s?.batch?window.AgentDocumentBatch.task(s):null;
+  }
   function enqueue(opts){
+    if(opts.circleSchedule)return batchTask(opts.circleSchedule);
     var id = 'task_' + Date.now() + '_' + Math.random().toString(36).substr(2,4);
     var task = {
       scope: typeof window!=='undefined' ? window.AgentFinance?.scope?.() : undefined,
@@ -32,6 +39,7 @@
   }
 
   function updateStatus(id, status, extra){
+    if(extra?.circleSchedule)return batchTask(id);
     var t = queue.find(function(x){return x.id===id;});
     if(!t) return null;
     t.status = status;
@@ -67,6 +75,8 @@
 
   function getQueue(filter){
     var all = queue.slice();
+    if(typeof ScheduleEngine!=='undefined'&&window.AgentDocumentBatch)
+      all=ScheduleEngine.getAll().filter(s=>s.batch).map(window.AgentDocumentBatch.task).concat(all);
     if(filter === 'active') return all.filter(function(t){return ['pending','running','waiting_permit','waiting_confirm'].indexOf(t.status)!==-1;});
     if(filter === 'completed') return all.filter(function(t){return t.status==='completed';});
     if(filter === 'failed') return all.filter(function(t){return t.status==='failed'||t.status==='cancelled';});
@@ -74,9 +84,9 @@
     return all;
   }
 
-  function getTask(id){ return queue.find(function(x){return x.id===id;}); }
+  function getTask(id){ return batchTask(id)||queue.find(function(x){return x.id===id;}); }
 
-  function hasPending(){ return queue.some(function(t){return ['pending','running','waiting_permit','waiting_confirm'].indexOf(t.status)!==-1;}); }
+  function hasPending(){ return getQueue().some(function(t){return ['pending','running','waiting_permit','waiting_confirm'].indexOf(t.status)!==-1;}); }
 
   function fmtStatus(status){
     var map = {pending:'Pending',running:'Running',waiting_permit:'Waiting Permit',waiting_confirm:'Waiting Confirm',completed:'Completed',failed:'Failed',cancelled:'Cancelled'};

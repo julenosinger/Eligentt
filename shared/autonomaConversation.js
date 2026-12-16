@@ -1051,6 +1051,6 @@
       return html && ctx.current() && scope===F.scope()?html:notReady(t);
     }catch{return notReady(t);}
   }
-  w.AutonomaConversation=Object.freeze({networkList,quotedDiscussion,toolRead,language,detect,translate,interpret,calendar,nextOccurrence,recipient,
+  w.AutonomaConversation=Object.freeze({networkList,quotedDiscussion,toolRead,language,detect,translate,interpret,timezone,atZone,localParts,calendar,nextOccurrence,recipient,
     percent,parseRows,splitPayment,chainName,rowsCard,quote,render,respond,reviewable,revalidate,readBalances,activity});
 })(window);

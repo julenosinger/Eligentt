@@ -921,6 +921,11 @@
 
   /* ÔöÇÔöÇ Execute a single due schedule ÔöÇÔöÇ */
   async function _executeSchedule(sched){
+    if(sched.batch || sched.createdBy==='autonoma_circle'){
+      if(!sched.batch || !window.AgentDocumentBatch)return {status:'unavailable'};
+      return window.AgentDocumentBatch.serial('run:'+sched.scope+':'+sched.id,
+        ()=>_executeMultiSendSequential(sched),'aiw-permission:'+sched.scope);
+    }
     if(sched.immediatePayment && window.navigator?.locks)
       return window.navigator.locks.request('aiw-permission:'+sched.scope,()=>_runSchedule(sched));
     return _runSchedule(sched);
@@ -1325,6 +1330,7 @@
   }
 
   async function _executeMultiSendSequential(sched, key, v, provider, signer, agentAddr, startTime, attempts, defaults) {
+    if(sched.batch)return _circleRows(sched);
     var transfers = v.transfers;
     var tokenInfo = v.tokenInfo;
     var total = v.total;
@@ -1798,7 +1804,153 @@
     return _executeSchedule(row);
   }
 
+  // Document batches share the existing tick, signer and receipt verifier.
+  // ScheduleEngine is the write-ahead log. A transport error is never a retry.
+  async function _circleRows(record){
+    const B=window.AgentDocumentBatch, F=window.AgentFinance, az=_authz(), wm=_wm();
+    const id=record.id, session=window.AuthManager?.getSessionToken?.();
+    if(record.scope!==F.scope())return {status:'interrupted'};
+    let s=B.current(id);
+    if(!isEligible(s))return {status:'not_due'};
+    const t=s.batch.terms, provider=wm?.getAgentProvider();
+    const scheduled=t.mode!=='execute',recurring=t.cal.freq!=='once';
+    const check=()=>{
+      const live=B.current(id);
+      if(live.batch.version!==s.batch.version||live.status!=='Active'||live.batch.cancelled||
+        live.batch.seal!==s.batch.seal||JSON.stringify(live.batch.terms)!==JSON.stringify(t)||
+        F.scope()!==t.scope||F.chain()!==5042||_isEmergencyStopped()||wm?.isPaused?.()||wm?.isShutdown?.()||
+        !window.AuthManager?.isAuthenticated?.()||session!==window.AuthManager.getSessionToken?.()||
+        Date.now()>=t.expiresAt||_agentIdentityAddr()?.toLowerCase()!==t.owner.address||
+        !SecureSignerProvider.isCircleMode()||scheduled&&!isAutoEnabled())throw Error('Review account, schedule and authorization.');
+    };
+    const save=(i,patch,phase)=>{
+      Object.assign(s.batch.items[i],patch);
+      s.batch.phase=phase;
+      s=B.persist(s);
+    };
+    async function reconcile(i,wait){
+      const item=s.batch.items[i],row=t.rows[i],key=item.key;
+      if(wait&&item.txHash)await _waitReceipt(provider,item.txHash);
+      const state=await SecureSignerProvider.getOperationStatus(key);
+      let hash=state?.txHash||item.txHash;
+      if(!state?.ok||item.txHash&&hash!==item.txHash||hash&&!/^0x[a-f0-9]{64}$/i.test(hash))
+        throw Error('Check Circle status before continuing.');
+      const providerId=state.circleOperationId||item.providerId||null;
+      s=B.current(id);
+      if(s.batch.items[i]?.key!==key||!B.uncertain(s.batch.items[i]))return false;
+      if(state.status==='failed'){
+        az.settle(key,false);
+        s.status='Failed';
+        save(i,{status:'failed',providerId,txHash:hash,reason:'Transfer rejected or reverted'},'Stopped · transfer failed');
+        return false;
+      }
+      if(state.status==='confirmed'&&hash){
+        const receipt=await provider.getTransactionReceipt(hash);
+        if(await _verifiedPayment({...s,immediatePayment:true,token:row.token,amount:row.amount,address:row.addr},
+          provider,hash,receipt)){
+          if(s.batch.items.some(x=>x.key!==key&&x.txHash===hash))throw Error('Duplicate receipt. Check Circle status.');
+          az.settle(key,true);
+          window.AIWallet.recordCircleRow(s,key,row,hash);
+          const proof={block:receipt.blockNumber,hash,gasUsed:receipt.gasUsed?.toString()};
+          s=B.current(id);
+          if(s.batch.cancelled)s.status='Cancelled';
+          save(i,{status:'confirmed',providerId,txHash:hash,receipt:proof,reason:null},s.batch.cancelled?'Cancelled remaining':'Processing');
+          if(s.status==='Active')return true;
+          return false;
+        }
+      }
+      save(i,{providerId,txHash:hash,status:state.status==='unknown'?'unknown':'submitted'},'Waiting for verified receipt');
+      return false;
+    }
+    try{
+      await B.verify(s);
+      if(!provider||Number(await provider.send('eth_chainId',[]))!==5042)throw Error('Check Arc connection.');
+      for(let i=0;i<t.rows.length;i++){
+        const item=s.batch.items[i],row=t.rows[i],key=item.key;
+        if(item.status==='confirmed')continue;
+        if(B.uncertain(item)){
+          if(!await reconcile(i,false))return {status:'reconciling'};
+          continue;
+        }
+        if(!['waiting','prepared'].includes(item.status))return {status:item.status};
+        check();
+        await window.AgentSync?.refresh();
+        const grant=B.authorize(t.rows.slice(i),t.cal,t.grant,scheduled,s.id);
+        if((grant.revision||0)!==t.revision||grant.expiresAt!==t.expiresAt)throw Error('Permission changed. Review again.');
+        const signer=await SecureSignerProvider.getSigner(provider);
+        check();
+        if(signer?.address?.toLowerCase()!==t.owner.address)throw Error('Circle signer identity mismatch.');
+        const token=_tokenInfo(row.token),from=t.owner.address;
+        const review=await window.AIWallet.reviewPayment({token:row.token,amount:row.amount,to:row.addr,
+          authId:t.grant,startAt:t.cal.startAt,gasCeiling:t.gas[i]});
+        if(!review.valid||!review.estimate||review.permission?.auth?.id!==t.grant||
+            review.estimate.cost>BigInt(t.gas[i])||token.address!==t.contracts[i])
+          throw Error(review.checks.find(x=>!x.passed)?.reason||'Review gas, balance and permissions.');
+        const transfer={to:row.addr,amount:row.amount,terms:review.estimate};
+        const sim=await _simulateTransfers(provider,from,token,[transfer]);
+        if(!sim.ok)throw Error('Transfer simulation failed.');
+        const policy=_validatePolicy(s,grant,row.amount,row.token,sim.simulationHash,'payment',review.estimate.cost);
+        if(!policy.ok)throw Error(policy.reason);
+        const prep=await _prepareTransfer(provider,from,token,transfer);
+        check();
+        if(!wm.validatePreExecution('payment',prep.rawTx.maxFeePerGas,prep.rawTx.gasLimit,from)?.ok)
+          throw Error('Pre-execution checks failed.');
+        save(i,{status:'prepared'},'Preparing transfer');
+        const remote=grant.remote===true;
+        const opts={operation:'payment',asset:row.token,amount:row.amount,network:'Arc Mainnet',scheduled,
+          contract:token.address,destination:row.addr};
+        az.reserve(t.grant,key,opts);
+        try{
+          check();
+          save(i,{status:'submitting',preparedAt:Date.now(),fingerprint:prep.fingerprint},'Submitting');
+        }catch(e){az.settle(key,false);throw e;}
+        let hash;
+        try{
+          check();
+          hash=await _signAndSend(signer,provider,prep.rawTx,{...opts,scope:t.scope,executionId:key,
+            circle:prep.circle,grantId:remote?t.grant:undefined,recurring,
+            checkPermission:()=>{check();return az.checkHold(t.grant,key);}});
+        }catch(e){
+          if(e.beforeSubmission){
+            az.settle(key,false);
+            s=B.current(id);s.status='Failed';
+            save(i,{status:'failed',reason:'Authorization denied before submission'},'Review authorization');
+            return {status:'failed'};
+          }
+          save(i,{status:'unknown'},'Unknown outcome · check Circle');
+          return {status:'reconciling'};
+        }
+        save(i,{status:'submitted',txHash:/^0x[a-f0-9]{64}$/i.test(hash)?hash:null},'Waiting for verified receipt');
+        if(!await reconcile(i,true))return {status:'reconciling'};
+      }
+      B.complete(s);
+      return {status:'executed'};
+    }catch(e){
+      if(t.scope!==F.scope())return {status:'interrupted'};
+      s=B.current(id);
+      if(s.status==='Active'){
+        const pending=s.batch.items.some(B.uncertain);
+        const issue=/^(Review|Check|Session|Permission|Transfer|Insufficient|Circle|Gas |Balance |Pre-execution|Duplicate|Wallet |Verify |Identity |Scheduled |No active)/i.test(e.message)?
+          e.message:'Check session, network and authorization.';
+        if(!pending)s.status='Paused';
+        s.batch.phase=pending?'Reconciliation pending':issue;
+        B.persist(s);
+      }
+      return {status:'interrupted',reason:s.batch.phase};
+    }finally{
+      if(t.scope===F.scope()&&s.batch.items.some(i=>i.status==='confirmed'))
+        await Promise.allSettled([window.CircleAgent.refreshCard(),window.CircleAgent.getTransactions({resolveAmounts:false})]);
+    }
+  }
+
+  async function runDocumentBatch(id){
+    const s=_engine()?.getById(id);
+    if(!s?.batch||!isEligible(s)||_isEmergencyStopped())return {status:'not_due'};
+    return _executeSchedule(s);
+  }
+
   var API = {
+    runDocumentBatch,circleToken:_tokenInfo,
     runConfirmedPayment,checkPaymentStatus,
     changeFutureOccurrence,
     start: start,

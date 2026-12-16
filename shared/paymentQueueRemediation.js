@@ -96,6 +96,7 @@
    * Returns a stub so callers don't break, but does NOT create ScheduleEngine entries.
    */
   function enqueueCompat(opts) {
+    if(opts?.circleSchedule)return window.ExecutionQueue.getTask(opts.circleSchedule);
     return {
       id: 'q_' + Date.now(),
       _isSchedule: false,
@@ -128,6 +129,7 @@
     }
 
     if (!found) return null;
+    if(found.batch)return _scheduleToTaskView(found);
 
     // Map statuses
     var scheduleStatus = found.status;
@@ -205,6 +207,7 @@
         window.ExecutionQueue.retry = function(id) {
           var se = _getScheduleEngine();
           if (!se) return null;
+          if(se.getById(id)?.batch)return null;
           se.update(id, { status: 'Active' });
           return _scheduleToTaskView(se.getById(id));
         };
@@ -212,6 +215,7 @@
         window.ExecutionQueue.cancel = function(id) {
           var se = _getScheduleEngine();
           if (!se) return null;
+          if(se.getById(id)?.batch)return null;
           se.update(id, { status: 'Cancelled' });
           return _scheduleToTaskView(se.getById(id));
         };
@@ -236,6 +240,7 @@
   }
 
   function _scheduleToTaskView(schedule) {
+    if(schedule?.batch)return window.AgentDocumentBatch.task(schedule);
     if (!schedule) return null;
     return {
       id: schedule._originalQueueId || schedule.id,

@@ -3721,6 +3721,18 @@
     executeIntent: executeIntent,
     cancelIntent: cancelIntent,
     validateIntent: validateIntent,
+    recordCircleRow(s,key,row,txHash) {
+      syncOwner();
+      if(!s.batch || s.scope!==owner || !s.batch.items.some(i=>i.key===key&&i.rowId===row.rowId) ||
+         !/^0x[a-f0-9]{64}$/i.test(txHash))throw Error('Check the payment receipt.');
+      if(!lsLoad(K.history,history).some(e=>e.kind==='execution'&&e.txHash===txHash)){
+        const usd=usdAtoms(row.amount,row.token);
+        pushHistory({kind:'execution',status:'executed',op:'payment',network:'Arc_Mainnet',source:'autonoma',
+          schedId:s.id,intentId:key,txHash,to:row.addr,token:row.token,amount:row.amount,
+          usdAtoms:String(usd),amountUsd:Number(F.format(usd,36))});
+      }
+      if(!lsLoad(K.history,[]).some(e=>e.kind==='execution'&&e.txHash===txHash))throw Error('Check wallet history storage.');
+    },
     recordReviewedOperation(o) {
       syncOwner();
       if (o.scope!==owner || o.wallet!=='circle' || !window.AgentRouteReview?.verified(o) ||
