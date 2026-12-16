@@ -216,6 +216,33 @@
     const type=kind(s);
     const previous=chat.plan||(/^(?:resume (?:the )?plan|retome (?:o )?plano)/.test(s)?chat.pausedPlan:null);
     const old=previous?.scope===scope?previous:null;
+    // A count-only plan has no payees yet. Retain explicitly supplied
+    // addresses separately and never generate a placeholder recipient.
+    let slots=null;
+    if(old?.type==='split'){
+      if(/^(?:adicione este endereco|inclua este endereco|add this address|include this address)[.! ]*$/.test(s))
+        return intro(t('Informe o endereço a adicionar ao grupo.','Provide the address to add to the group.'));
+      const remove=s.match(/^(?:retire|remova|exclua|remove|delete) (?:o |a |the )?(?:(?:linha|row) )?(primeir[oa]|first|segund[oa]|second|terceir[oa]|third|quart[oa]|fourth|quint[oa]|fifth|\d+)(?: pessoa| destinatario| recipient)?[!. ]*$/);
+      const add=message.trim().match(/^(?:adicione|inclua|add|include)(?: (?:este (?:endereço|endereco)|this address|recipient))?\s+(0x[\da-f]{40})[.!]?$/i);
+      const more=/^(?:adicione mais uma pessoa|inclua mais um destinatario|add (?:one more|another) (?:person|recipient))[.! ]*$/.test(s);
+      const inspect=/^(?:quanto ficara para cada um|how much (?:will )?each(?: person)?(?: get)?|e quanto vou pagar de taxa|quanto vou gastar de taxas|how much (?:are|will i pay in) fees)[?! .]*$/.test(s);
+      if(remove||add||more||inspect){
+        const assigned={...old.assigned};
+        let count=old.count;
+        if(remove){
+          const pos=Number(remove[1])||1+[/primeir|first/,/segund|second/,/terceir|third/,/quart|fourth/,/quint|fifth/].findIndex(re=>re.test(remove[1]));
+          if(pos<1||pos>count||count<=2)return intro(t('Confira a posição e a quantidade de pessoas.','Check the position and number of recipients.'));
+          delete assigned[pos];
+          for(const key of Object.keys(assigned).map(Number).sort((a,b)=>a-b))if(key>pos){assigned[key-1]=assigned[key];delete assigned[key];}
+          count--;
+        }else if(more||add){
+          if(!Number.isSafeInteger(count+1))return intro(t('Confira a quantidade.','Check the number of recipients.'));
+          count++;
+          if(add)assigned[count]=F.normalize({addr:add[1],amount:old.amount,token:old.token}).addr;
+        }
+        slots=inspect?old:{...old,count,assigned,rev:old.rev+1};
+      }
+    }
     const noData=()=>intro(notReadyText(t));
     const unsafe=()=>intro(t('Confirme a origem, o ativo, os valores e a rede. Nenhuma operação foi enviada.','Check the source, asset, amounts and network. Nothing was submitted.'));
     const wait=t('pendente','pending');
@@ -279,7 +306,7 @@
       }
       return intro(...lines,t('Circle · transferência direta depende do gás. Sem estimativas atuais para todas as rotas não há menor custo comprovado.','Circle · direct transfer requires gas. The cheapest route is unknown without current estimates for every option.'))+open('send','Send Assets');
     }
-    if(type==='capacity'||type==='fee'){
+    if(!slots&&(type==='capacity'||type==='fee')){
       if(prior?.calendar||prior?.wallet==='personal'||prior?.op&&prior.op!=='payment'||/gateway|metamask|pessoal|personal|testnet|ethereum|sepolia|arbitrum|\bbase\b/.test(s))return unsafe();
       const names=s.match(tokenRe)||[],args=numbers(s);
       if(/\d/.test(s)&&!args.length)return unsafe();
@@ -313,11 +340,12 @@
       return intro(t('Plano descartado. Nada enviado.','Plan discarded. Nothing sent.'));
     }
     const follow=old&&(net.test(s)||resume.test(s)||edit.test(s)&&(/\d[.! ]*$/.test(s)||/%|\d+\s+(?:usdc|eurc|cirbtc)|\b(?:pessoas|destinatarios|recipients|people|usdc|eurc|cirbtc)\b/.test(s))&&!/\b(?:send|enviar?|envie|pay|pague|bridge)\b/.test(s));
-    const op=follow?old.type:type;
+    const op=slots?'split':follow?old.type:type;
     if(!['reserve','keep','split','exchange'].includes(op))return;
     if(F.chain()!==5042)return unsafe();
-    if(follow&&/\b(?:wallet|carteira|network|rede|chain|address|endereco)\b/.test(s)&&!resume.test(s))return unsafe();
-    const p=draftPlan(s,op,follow?old:null,scope);
+    if(!slots&&follow&&/\b(?:wallet|carteira|network|rede|chain|address|endereco)\b/.test(s)&&!resume.test(s))return unsafe();
+    const p=slots||draftPlan(s,op,follow?old:null,scope);
+    if(p.assigned&&Object.keys(p.assigned).some(k=>Number(k)>p.count))return unsafe();
     const digits=F.units[p.token],fmt=n=>F.format(n,digits)+' '+p.token;
     const lines=[t('Plano','Plan')+' · '+p.rev+' · Arc Mainnet (5042)'];
     let split;
@@ -348,7 +376,11 @@
           t('Débito antes do gás','Debit before gas')+' · '+(a.debit==null?wait:fmt(a.debit)),
           t('Sobra indivisível','Unassigned remainder')+' · '+fmt(a.remainder),
           t('Confirme a carteira de origem no módulo. Saldo Circle não garante fundos na carteira pessoal.','Verify the source wallet in the module. Circle funds do not establish a personal wallet balance.'));
-        if(!a.remainder&&op==='split'){
+        if(op==='split'&&p.assigned&&Object.keys(p.assigned).length){
+          lines.push(...Object.entries(p.assigned).map(([index,addr])=>index+' · '+addr));
+          lines.push(t('Faltam endereços','Missing addresses')+' · '+(p.count-Object.keys(p.assigned).length));
+          if(!a.remainder)split={token:p.token,count:p.count,each:F.format(a.each,digits),assigned:p.assigned};
+        }else if(!a.remainder&&op==='split'){
           split={token:p.token,count:p.count,each:F.format(a.each,digits)};
           lines.push(t('Informe os destinatários separados por ponto e vírgula.','Enter recipients separated by semicolons.'));
         }else lines.push(t('Revise o saldo, a sobra e o gás antes de distribuir.','Review balance, remainder and gas before allocating.'));

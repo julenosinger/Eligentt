@@ -3,7 +3,7 @@
 (function(w){
   'use strict';
   const F=w.AgentFinance,R=w.AgentRouteReview, C=()=>w.AutonomaConversation;
-  const fold=x=>String(x||'').normalize('NFD').replace(/\p{M}/gu,'').trim().toLowerCase();
+  const fold=x=>String(x||'').normalize('NFD').replace(/’/g,"'").replace(/\p{M}/gu,'').trim().toLowerCase();
   const personal=()=>w.__App?.walletAddress;
   const circle=()=>w.CircleAgent?.peekAddress();
   const symbols=/\b(usdc|eurc|cirbtc|eth)\b/gi;
@@ -11,7 +11,7 @@
   const network=/\b(ethereum|arc|base|arbitrum|optimism|polygon|avalanche)\b/g;
   const edit=/^(actually|instead|make it|change|refresh|remove|delete|exclude|select|use|replace|add|include|update|switch|recalculate|edit|set|now|slippage|agora|na verdade|retire|remova|exclua|selecione|use|inclua|troque para|mude|corrija|atualize|adicione|recalcule|altere|alterar|edite)\b/;
   const cancel=/^(?:cancel(?:e|ar)?|discard|descarte|nao quero mais|stop|never mind|esqueca)(?: (?:my |a |o |the |este |esta )?(?:bridge|swap|batch|payments|lote|rascunho|draft|operation|operacao|multisend))?[. !]*$/;
-  const info=/^(?:(?:me |please )?(?:como funciona|como fazer|what is|what are|how (?:does|do|can|to)|why|por que|e seguro|is it safe|difference between|qual a diferenca|explique|fale sobre|explain|define|o que (?:e|significa)|tell me about))\b/;
+  const info=/^(?:(?:me |please )?(?:como funciona|como fazer|what is|what are|how (?:does|do|can|to)|why|por que|e seguro|is it safe|difference between|qual (?:e )?a diferenca|explique|fale sobre|explain|define|o que (?:e|significa)|tell me about))\b/;
   const hypot=/\b(simule|simulacao|simular|simulate|simulation|estimate only|only (?:a )?quote|nao (?:envie|execute|pague)|sem (?:enviar|executar)|do not|don.t|hypothetical|se eu|what if|if i|apenas (?:cotacao|calcule|mostre))\b/;
   const tools=/\b(swap|swpa|trocar?|troque|converta|converter|convert|exchange|comprar|buy)\b/;
   const cross=/\b(bridge|brigde|ponte|cross.chain)\b/;
@@ -28,7 +28,9 @@
     network:'Check both networks and the active chain.',asset:'Verify the token and contract for each network.',
     amount:'Check the amount, precision and remaining units.',split:'Review the unallocated units before adding payments.',
     contract:'Verify the active contract and spender in the original module.',changed:'Terms changed. Refresh and review again.',
-    route:'This route requires provider review in the original module.',rate:'The quote service is busy. Refresh later.',
+    selection:'That route or comparison is unavailable. Review current alternatives.',
+    minimum:'This quote does not guarantee the requested output.',
+    route:'Check the provider, contract and minimum received. Choose another compatible route.',rate:'The quote service is busy. Refresh later.',
     providerAuth:'The provider rejected this quote request. Check the provider connection.',
     liquidity:'No available liquidity for these terms. Compare other routes.',timeout:'The quote timed out. Refresh to try again.',
     provider:'The provider did not return a usable quote. Try another route.',
@@ -60,18 +62,37 @@
     const p=/\b(metamask|walletconnect|connected wallet|personal wallet|external wallet|evm|carteira (?:que esta |que esta )?(?:conectada|pessoal|externa))\b/.test(s);
     return c&&p?'choose':c?'circle':p?'personal':null;
   }
+  const preference=/^(?:use|choose|select|escolha|prefiro|selecione) (?:the |a |o )?(?:route |rota )?(best return|maior retorno|fastest(?: route)?|mais rapida|lowest cost|menor custo|cheapest|mais barata|recommended|recomendada|[1-9]\d*)$/;
+  function routeChoice(s){
+    const m=s.replace(/[.!?]+$/,'').match(preference);
+    if(!m||/^\d+$/.test(m[1])&&!/\b(?:route|rota)\b/.test(s))return null;
+    return /^\d+$/.test(m[1])?{index:Number(m[1])-1}:{mode:/best|retorno/.test(m[1])?'return':
+      /fastest|rapida/.test(m[1])?'fastest':/cost|custo|cheap|barata/.test(m[1])?'cost':'recommended'};
+  }
+  const inverse=/^(?:reverse (?:the )?(?:pair|tokens)|swap (?:the )?tokens around|inverta (?:o par|os tokens|os ativos))\b/;
+  const wallets=/\b(which (?:of my )?wallets?|compare (?:my |both )?wallets|can i use (?:my )?circle|qual (?:das minhas )?carteiras?|consigo fazer (?:isso )?pela circle|compare (?:as |minhas )?carteiras|cada carteira|each wallet)\b/;
   function classify(text,prev){
     const s=fold(text).replace(/[?!.,]+$/,'');
+    if(prev&&/^what is (?:the |my )?(?:gas cost|net output(?: after fees)?|remaining balance)$/.test(s))return 'inspect';
     if(!s||info.test(s)||C().quotedDiscussion(text))return 'discussion';
     if(/\b(assunto|outra coisa|new topic|something else|change the subject|mudar de tema)\b/.test(s))return 'topic';
     if(cancel.test(s))return prev?'cancel':null;
     if(/\b(schedule|every (?:day|week)|recorrente|agendar?|agende|amanha|tomorrow|invoice|fatura|x402|liquidity|liquidez|payment link|turbo|withdraw|deposit|deposito|saque)\b/.test(s))return null;
+    if(prev&&/\b(andamento|ja chegou|ja caiu|foi recebida|has it arrived|did it arrive|has my transfer arrived|track my transfer)\b/.test(s))return 'track';
     if(status.test(s)&&!/\b(new|nova|novo)\b/.test(s))return prev?'track':null;
     const addrs=text.match(addresses)||[], chains=s.match(network)||[];
     const batch=multiple.test(s)||(send.test(s)&&(addrs.length>1||/\bcada\b|\beach\b/.test(s)||/\d[^,]*(?:,|\be\b|\band\b)\s*\d.*\b(para|to|for)\b/.test(s)));
     const swap=tools.test(s),bridge=cross.test(s)||(send.test(s)&&chains.length&&/\b(to|para|da|from)\b/.test(s)&&
       (chains.length>1||R.net(F.chain())?.shortName?.toLowerCase()!==chains[0]));
     if(prev&&!prev.submitted&&!R.terminal(prev.state)){
+      if(prev.op==='swap'&&/^(?:para|to) (?:eurc|usdc|cirbtc)$/.test(s))return 'edit';
+      if(wallets.test(s))return 'wallets';
+      if(/^(?:do not send|nao pague|don't send|simulacao apenas|simulation only|apenas simule)\b/.test(s))return 'edit';
+      if(prev.op!=='batch'&&(routeChoice(s)||inverse.test(s)))return 'edit';
+      if(/^(?:atualize (?:o )?preco|refresh (?:the )?price|recalcule (?:as )?rotas|update (?:the )?quote)\b/.test(s))return 'refresh';
+      if(/^(?:nao execute|nao envie|do not execute|don't execute|simulate only|apenas (?:uma )?simulacao|quero (?:usar|utilizar)|i want to use|nao quero conectar|i don't want to connect|troque o valor|vou receber quanto se enviar|quanto (?:vou )?receb[oe]r? (?:por|se enviar)|how much (?:if i send|will i get for)|por (?:eurc|usdc|cirbtc)|into (?:eurc|usdc|cirbtc))\b/.test(s))return 'edit';
+      if(prev.op==='batch'&&/^(?:divida metade|split half|troque o valor do|altere o valor do|change the (?:first|second|third) payment)\b/.test(s))return 'edit';
+      if(!/\d/.test(s)&&/\b(custa menos|mais barata|mais rapida|melhor opcao|mais economica|compare as cotacoes|best option|lowest cost|best return|quanto chega|saldo depois|saldo restante|remaining balance|quanto ficara|each person|cotar alternativas|quanto vou receber)\b/.test(s))return 'inspect';
       if(/^(?:resume|retome|retomar|continue|prepare for review|preparar para revisao|atualizar cotacao|atualize a cotacao|refresh quote)\b/.test(s))return 'refresh';
       if(prev.plan&&/^(?:change|edit|replace|mude|altere|edite) (?:a )?(?:step|etapa) [12]\b/.test(s))return 'edit';
       if(edit.test(s)&&(!send.test(s)||!/\b(para|to)\b/.test(s))&&(!swap&&!bridge||/^troque para/.test(s)))return 'edit';
@@ -132,11 +153,20 @@
   const lower=x=>String(x||'').toLowerCase();
   function makeBatch(o,text,s,list){
     let rows=o.rows||[],input=text.trim().replace(/\s+(?:using|with|via|usando|pela|com) (?:my |minha )?(?:circle|evm|metamask|connected wallet)(?: wallet)?[.!]?$/i,'');
+    const ordinal=s.match(/\b(primeir[oa]|first|segund[oa]|second|terceir[oa]|third|quart[oa]|fourth|quint[oa]|fifth)\b/);
+    const position=ordinal?1+[/primeir|first/,/segund|second/,/terceir|third/,/quart|fourth/,/quint|fifth/].findIndex(re=>re.test(ordinal[0])):null;
+    if(rows.length&&/^(?:divida metade do saldo|split half (?:of )?(?:the |my )?balance)\b/.test(s)){
+      requireValue(group(rows).length===1&&!/\d|0x/.test(s),'rows');
+      o.split={token:o.token,total:'50',percent:true};
+      delete o.remainder;
+      return;
+    }
     const remove=/^(?:retire|exclua|remova|remove|delete|exclude)\b/.test(s);
     const append=/^(?:adicione|inclua|add|include)\b/.test(s);
     const select=/^(?:select|selecione)\b/.test(s);
     if(rows.length&&(remove||select)){
-      const index=/(?:last|ultim[oa])/.test(s)?[rows.length]:/terceir|third/.test(s)?[3]:(s.match(/\d+/g)||[]).map(Number);
+      const index=/(?:last|ultim[oa])/.test(s)?[rows.length]:position?[position]:(s.match(/\d+/g)||[]).map(Number);
+      requireValue(!position||!(s.match(/\b(primeir[oa]|first|segund[oa]|second|terceir[oa]|third|quart[oa]|fourth|quint[oa]|fifth|\d+)\b/g)?.length>1),'rows');
       requireValue(index.length&&index.every(i=>i>0&&i<=rows.length),'rows');
       const keep=(_,i)=>select===index.includes(i+1);
       if(select){
@@ -144,8 +174,8 @@
         delete o.split; // selecting a subset never reallocates discarded money
       }else if(o.split?.weights)o.split.weights=o.split.weights.filter(keep);
       rows=rows.filter(keep);
-    }else if(rows.length&&/^(?:change|altere|corrija|edit|set|mude)/.test(s)){
-      const line=s.match(/\b(?:row|linha|recipient|destinatario)\s+(\d+)/);
+    }else if(rows.length&&/^(?:change|troque|altere|corrija|edit|set|mude)/.test(s)){
+      const line=position?[ordinal[0],String(position)]:s.match(/\b(?:row|linha|recipient|destinatario)\s+(\d+)/);
       const {amounts,names}=F.parts(s.replace(line?.[0]||'',''));
       const aa=input.match(addresses)||[];
       requireValue((line?rows[Number(line[1])-1]:/\b(?:todos|todas|all|each|cada)\b/.test(s))&&
@@ -222,6 +252,20 @@
       wallet:circle()&&personal()?'choose':circle()?'circle':personal()?'personal':'choose'}:JSON.parse(JSON.stringify(prev));
     requireValue(!o.submitted&&!R.terminal(o.state)&&scope===o.scope,'identity');
     o.rev++;o.lang=lang;
+    delete o.quoteLimited;
+    const pick=o.op==='batch'?null:routeChoice(s);
+    if(pick){
+      if(pick.index!=null){
+        const previous=prev.routes?.[pick.index];
+        requireValue(previous?.key&&previous.expires>Date.now(),'selection');
+        o.choice={key:previous.key};
+      }else o.choice=pick;
+    }
+    if(inverse.test(s)){
+      requireValue(o.op==='swap'&&o.token&&o.output,'asset');
+      [o.token,o.output]=[o.output,o.token];
+      delete o.exact;delete o.requestedOutput;delete o.choice;delete o.amount;delete o.percent;
+    }
     for(const k of ['review','routes','balance','feeAddress','fee','debit','remainder','reason','missing','armed'])delete o[k];
     o.simulation=!!o.simulation||hypot.test(s);
     if(/\b(?:prepare for review|preparar para revisao)\b/.test(s)&&!hypot.test(s))o.simulation=false;
@@ -231,12 +275,12 @@
       o.plan={next:stageEdit[1],status:'Awaiting actual settlement'};
     }
     const stages=(stageEdit?'':text).split(/\s+(?:e depois|depois|and then|then|after that|e (?=envie|enviar|divida)|and (?=send|split|transfer))\s+/i);
-    const primary=stages.shift(),p=fold(primary);
+    const first=stages.shift(),primary=pick||inverse.test(s)?'':first,p=fold(primary);
     if(stages.length){
       requireValue(stages.length===1&&/^(send|transfer|envie|enviar|split|divida|divide|distribua)\b/i.test(stages[0]),'amount');
       o.plan={next:stages[0],status:'Awaiting actual settlement'};
     }
-    const nextWallet=wallet(p);
+    const nextWallet=/^(?:nao quero conectar|i don't want to connect)\b/.test(p)?'choose':wallet(p);
     if(nextWallet)o.wallet=nextWallet;
     o.owner=o.wallet==='personal'?personal():o.wallet==='circle'?circle():null;
     const networks=C().networkList(p);
@@ -267,6 +311,8 @@
       const body=p.replace(slip?.[0]||'','').replace(/\b(?:step|etapa) [12]\b/,'');
       requireValue(!/\b(usdt|dai|btc|bnb|brl|eur|usd|wbtc|sol)\b/.test(body),'asset');
       const {names,amounts}=F.parts(body);
+      // Identify which side the number describes before assigning a token.
+      const requested=/\b(?:exact out(?:put)?|(?:receber|receive|para|por|for|into|to) (?:exatamente|exactly)|(?:buy|comprar) (?:(?:exactly|exatamente) )?\d+)\b/.test(body);
       const to=primary.match(addresses)||[];
       requireValue(to.length<=1&&to.length===(body.match(/0x/g)||[]).length,'target');
       requireValue(amounts.length<=1&&!/[-+]\s*\d/.test(body),'amount');
@@ -278,10 +324,10 @@
       if(/\b(?:other wallet|outra carteira|outro endereco|different recipient)\b/.test(p)&&!to.length){delete o.to;o.needsTarget=true;}
       if(/\b(?:mesma carteira|same wallet|own address)\b/.test(p)){delete o.to;delete o.needsTarget;}
       if(names.length===2){
-        if(/(?:comprar|buy)\s+\w+\s+(?:com|with)\s+\d/.test(body))[o.output,o.token]=names;
+        if(/(?:comprar|buy)\s+\w+\s+(?:com|with)\s+\d/.test(body)||requested&&/\b(?:with|using|com|usando|from|de)\s+(?:usdc|eurc|cirbtc|eth)\b/.test(body))[o.output,o.token]=names;
         else [o.token,o.output]=names;
       }else if(names.length===1){
-        const target=o.op==='swap'&&(!amounts.length&&(!o.output&&o.token||/\b(para|por|into|to|em|receive|output) (usdc|eurc|cirbtc|eth)/.test(body)));
+        const target=o.op==='swap'&&(requested||!amounts.length&&(!o.output&&o.token||/\b(para|por|into|to|em|receive|output) (usdc|eurc|cirbtc|eth)/.test(body)));
         if(target)o.output=names[0];else o.token=names[0];
       }
       if(o.op==='swap'&&o.token&&o.output===o.token)throw Error('asset');
@@ -290,17 +336,25 @@
         requireValue(!amounts.length||percent,'amount');
         o.percent=percent?F.decimal(percent[1],6):/\b(half|metade)\b/.test(body)?'50':'100';
         requireValue(F.atomic(o.percent,6)<=100000000n,'amount');delete o.amount;
-      }else if(amounts.length){o.amount=F.decimal(amounts[0],F.units[o.token]??18);delete o.percent;}
-      if(o.amount&&o.token)o.amount=F.decimal(o.amount,F.units[o.token]);
-      if(o.exact&&amounts.length&&!/\b(exact|exatamente|buy|comprar)\b/.test(body))delete o.exact;
-      if(/\b(exact out(?:put)?|receber exatamente|receive exactly|buy \d+|comprar \d+)\b/.test(body))o.exact=true;
-      if(o.exact)o.missing='exact';
+      }else if(amounts.length){
+        o.amount=F.decimal(amounts[0],F.units[requested?o.output:o.token]??18);delete o.percent;
+      }
+
+      if(o.exact&&(o.percent||amounts.length&&!requested))delete o.exact;
+      if(requested)o.exact=true;
+      if(o.exact){
+        if(amounts.length){o.requestedOutput=F.decimal(amounts[0],F.units[o.output]??18);delete o.amount;}
+        if(!w.LiFiAdapter?.getExactOutput||o.op!=='swap'||!o.requestedOutput)o.missing='exact';
+      }else{
+        delete o.requestedOutput;
+        if(o.amount&&o.token)o.amount=F.decimal(o.amount,F.units[o.token]);
+      }
       if(o.needsTarget&&!o.to)o.missing='target';
     }
     return finish(o);
   }
   function finish(o){
-    o.missing=o.missing||(o.groups?'mixed':!o.token?'token':!o.amount&&!o.percent?'amount':
+    o.missing=o.missing||(o.groups?'mixed':!o.token?'token':!o.amount&&!o.percent&&!o.requestedOutput?'amount':
       o.op==='swap'&&!o.output?'output':o.op==='bridge'&&!o.destination?'destination':
       o.wallet==='gateway'?'gateway':o.wallet==='choose'?'wallet':!o.owner?'identity':
       o.op==='bridge'&&o.wallet==='circle'&&!o.to?'target':null);
@@ -308,6 +362,10 @@
     return o;
   }
   const prompts={
+    selection:['A rota ou o critério escolhido está indisponível. Confira as alternativas atuais.','That route or comparison is unavailable. Check current alternatives.'],
+    minimum:['A cotação não garante a saída solicitada.','The requested minimum output is not guaranteed.'],
+    rate:['O provedor atingiu o limite de consultas. Aguarde antes de atualizar.','The provider is rate limited. Wait before refreshing.'],
+    timeout:['A consulta excedeu o prazo. Atualize a revisão.','The request timed out. Refresh the review.'],
     token:['Qual ativo deseja usar?','Which input asset?'],output:['Para qual ativo deseja converter?','Which asset should you receive?'],
     destination:['Qual é a rede de destino?','Which destination network?'],amount:['Informe o valor exato a gastar.','Enter the exact amount to spend.'],
     wallet:['Escolha a carteira Circle ou a carteira conectada.','Choose your Circle or connected wallet.'],
@@ -332,13 +390,29 @@
     if(o.submitted||R.terminal(o.state))return o.state==='Completed'?t('Recibo verificado.','Receipt verified.'):
       t('Consulte o andamento no cartão da operação.','Check progress on the operation card.');
     if(/duplic/.test(s))return o.duplicates?.length?t('Linhas repetidas ','Repeated rows ')+o.duplicates.join(', '):t('Não identifiquei duplicidades nas linhas válidas.','No duplicates found among validated rows.');
-    if(o.routes?.length&&/\b(rota|routes?|rapida|barata|cheapest|fastest|best|melhor)\b/.test(s)){
+    if(o.op==='batch'&&o.fee!=null&&/\b(taxa[s]?|fees?)\b/.test(s))
+      return t('Taxa da plataforma','Platform fee')+' · '+o.fee+' '+o.token+' · '+t('Total antes do gás','Total before gas')+' '+o.debit+' '+o.token;
+    if(o.rows?.length&&/quanto ficara|each person/.test(s))
+      return [...new Set(o.rows.map(r=>r.amount+' '+r.token))].join(' · ')+t(' por pagamento. Confira cada linha.',' per payment. Check each row.');
+    if(o.review?.remaining&&/saldo depois|saldo restante|remaining balance/.test(s)&&o.review.phase==='transfer')
+      return t('Saldo estimado','Estimated remaining')+' · '+o.review.remaining+' '+o.token;
+    if(o.review?.minimum&&/quanto chega|quanto vou receber|net output/.test(s))
+      return t('Mínimo estimado','Estimated minimum')+' · '+o.review.minimum+' '+(o.output||o.token);
+    if(o.routes?.length&&/\b(rotas?|routes?|rapida|barata|cheapest|fastest|best|melhor|custa menos|lowest cost|cotacoes|economica)\b/.test(s)){
       if(o.review?.expires<=Date.now())return t('Cotação expirada. Atualize antes de comparar.','Quote expired. Refresh before comparing.');
+      const fresh=o.routes.filter(x=>x.expires>Date.now());
+      if(!fresh.length)return t('Atualize as rotas.','Refresh the routes.');
+      if(/cheapest|barata|lowest cost|custa menos|economica/.test(s)){
+        const priced=R.ranked(fresh,'cost',F.units[o.output||o.token]);
+        return priced.length?t('Menor custo informado entre as rotas com dados completos','Lowest reported cost among priced routes')+
+          ' · '+priced[0].provider+' · '+priced[0].cost+' USD ('+priced.length+'/'+fresh.length+')':
+          t('Faltam dados de taxas ou gás para comparar custos.','Fee or gas data is missing for cost comparison.');
+      }
       if(/fastest|rapida/.test(s)){
-        const r=o.routes.filter(x=>Number.isFinite(x.seconds)&&x.seconds>0).sort((a,b)=>a.seconds-b.seconds)[0];
+        const r=fresh.filter(x=>Number.isFinite(x.seconds)&&x.seconds>0).sort((a,b)=>a.seconds-b.seconds)[0];
         return r?t('Menor tempo informado','Shortest reported time')+' · '+r.provider+' · '+r.seconds+' s':t('Sem tempo verificado.','No verified timing.');
       }
-      const r=o.routes[0];
+      const r=fresh[0];
       return t('Maior mínimo informado','Highest reported minimum')+' · '+r.provider+' · '+r.minimum+' '+(o.output||o.token)+
         t('. A comparação de custo total exige todas as taxas e gás.','. Comparing total cost requires complete gas and fee data.');
     }
@@ -357,19 +431,12 @@
     const candidate=JSON.parse(JSON.stringify(o));
     // Only the live draft gets a signing ticket. A timed-out promise stays detached.
     let active=true;
+    const controller=typeof AbortController==='function'?new AbortController():null;
     try{
-      if(o.split?.percent){
-        requireValue(o.wallet==='circle'&&F.chain()===5042&&o.source===5042,'wallet');
-        const funds=await ctx.bounded(w.AIWallet.readOperational(o.token));
-        requireValue(funds?.available>0n&&F.atomic(o.split.total,6)<=100000000n,'funds');
-        const budget=funds.available*F.atomic(o.split.total,6)/100000000n;
-        const total=w.AgentIntelligence.allocate(budget,1,w.AgentIntelligence.policy('MULTISEND'),true).principal;
-        allocateRows(candidate,total);summarize(candidate);
-      }
-      await ctx.bounded(R.prepare(candidate,()=>active&&ctx.current(),ctx.mark));
+      await ctx.bounded(R.prepare(candidate,()=>active&&ctx.current(),ctx.mark,null,controller?.signal));
       requireValue(ctx.current(),'identity');
     }catch(e){
-      active=false;R.revoke(candidate);
+      active=false;controller?.abort();R.revoke(candidate);
       const key=Object.hasOwn(reasons,e.message)?e.message:'rpc';
       R.change(candidate,candidate.review?'Quote ready':'Draft',key);
     }
@@ -407,7 +474,7 @@
     delete chat.flowReply;
     const kind=classify(text,prev);
     if(kind==='discussion'){
-      if(info.test(s)&&(tools.test(s)||cross.test(s)||multiple.test(s))){
+      if(info.test(s)&&(tools.test(s)||cross.test(s)||multiple.test(s)||/\b(eoa|smart wallet)\b/.test(s)&&/\b(difference|diferenca)\b/.test(s))){
         ctx.discuss?.();return null;
       }
       return;
@@ -426,6 +493,16 @@
       R.revoke(prev);R.change(prev,'Cancelled','cancelled');delete chat.operationId;
       return message(prev,ctx,s);
     }
+    if(kind==='wallets'){
+      if(!prev.token||prev.groups)return intro(t('Escolha um ativo para comparar.','Choose an asset to compare.'));
+      const rows=await ctx.bounded(R.compareWallets(prev,current,/simul/.test(s)));
+      if(!current())return;
+      ctx.mark?.('balance','wallet comparison');
+      return intro(...rows.map(r=>(r.wallet==='circle'?'Circle':t('Carteira conectada','Connected wallet'))+
+        ' · '+(r.available==null?'':r.available+' '+prev.token+' · '+(r.gas!=null?t('Saldo de gás','Gas balance')+' '+r.gas+' '+R.net(prev.source).nativeCurrency.symbol+' · ':''))+
+        t(({'Not connected':'Não conectada','Insufficient funds':'Saldo insuficiente','No gas':'Sem gás','Unavailable':'Indisponível',
+          'Select Arc for Circle':'Escolha Arc para Circle','Check quote and gas':'Confira cotação e gás','Covers input · check gas and permission':'Cobre o valor inicial · confira gás e permissão'})[r.status],r.status)+(r.estimate?' · '+t('Simulação','Simulation')+' '+r.estimate:'')));
+    }
     if(kind==='track'||kind==='inspect'){
       if(kind==='track'&&prev.submitted&&ctx.track)await ctx.track(prev);
       ctx.mark?.(prev.op,'review details');return message(prev,ctx,s);
@@ -433,7 +510,7 @@
     let o;
     try{
       o=draft(text,kind,prev,scope,chat.lang,book());
-      if(o.op==='batch'&&o.split?.percent&&o.wallet!=='circle')o.missing='wallet';
+      if(prev&&!prev.submitted)R.revoke(prev);
     }catch(e){
       if(prev&&!prev.submitted)R.revoke(prev);
       return intro(translate(Object.hasOwn(reasons,e.message)?e.message:'amount',t));
@@ -498,6 +575,8 @@
     node(head,'b',title.toUpperCase()+(done?' RECEIPT':' REVIEW'));
     const state=node(head,'strong',!final&&!o.submitted&&o.state==='Ready for review'&&!canConfirm?'Refresh required':o.state);
     state.setAttribute('role','status');
+    if(o.requestedOutput)field(el,'Requested minimum',o.requestedOutput+' '+(o.output||''));
+    if(o.quoteLimited&&!o.submitted&&!final)node(el,'small',r?'Single quote rate limited · Advanced route':'Single quote rate limited');
     if(o.simulation)node(el,'small','Simulation only · No payment or permission used');
     field(el,'From',o.amount?o.amount+asset:(o.percent?o.percent+'%':'Amount required'));
     field(el,'Network',C().chainName(o.source)+(o.destination?' → '+C().chainName(o.destination):''));
@@ -507,6 +586,10 @@
       if(o.excluded?.length)field(el,'Excluded from payment',o.excluded.length);
       for(const g of o.groups||[])field(el,g.key,g.total);
       field(el,'Platform fee',o.fee!=null?o.fee+asset:null);
+      if(o.feeAddress&&!done){
+        field(el,'Configured fee recipient',o.feeAddress);
+        node(el,'small','ERC-20 transfer · Address ownership not independently verified');
+      }
       field(el,'Total required',o.debit?o.debit+asset+' + gas':null);
       if(o.remainder&&o.remainder!=='0')field(el,'Remainder',o.remainder+asset);
       if(o.duplicates?.length)field(el,'Repeated rows',o.duplicates.join(', ')+' · Each row pays separately');
@@ -518,6 +601,7 @@
       if(r)field(el,'Route',r.provider);
       if(r?.seconds)field(el,'Estimated arrival',r.seconds+' s');
     }
+    if(o.updatedBalance!==undefined)field(el,'Available after refresh',o.updatedBalance==null?'Unavailable':o.updatedBalance+asset);
     if(o.balance!=null)field(el,'Available at review',o.balance+asset);
     if(r?.gas)field(el,o.actualGas?'Source gas paid':r.phase==='approval'?'Estimated approval gas':'Estimated source gas',(o.actualGas||r.gas)+' '+r.native);
     if(o.submitted&&o.op==='bridge'){
@@ -525,6 +609,7 @@
       progress.setAttribute('aria-label','Bridge progress');
       node(el,'small',done?'Destination confirmed':o.sourceConfirmed?'Source confirmed · Waiting for destination':'Awaiting source confirmation');
     }
+    if(o.op==='bridge'&&o.submitted&&!done&&o.bridgeStatus)field(el,'Provider status',o.bridgeStatus);
     if(o.reason&&reasons[o.reason])node(el,'div',reasons[o.reason],'aut-route-note');
     if(o.plan){
       node(el,'div','Step 2 of 2 · '+o.plan.next,'aut-route-note');
@@ -544,13 +629,18 @@
       o.rows.forEach(row=>node(list,'li',(row.name?row.name+' · ':'')+row.addr+' · '+row.amount+' '+row.token+' · '+
         C().chainName(row.chainId)+' · '+(done?'Confirmed':o.state==='Failed'?'Failed':o.submitted?.phase==='transfer'?o.state:'Not started')));
     }
-    for(const route of o.routes||[])field(details,route.provider,route.estimate+' · min '+route.minimum+' '+(o.output||o.token)+(route.seconds?' · '+route.seconds+' s':''));
+    if(o.routes?.length){
+      node(details,'small',o.submitted||final?'Estimates at review':'Recommended by highest minimum among compatible routes. Cost includes reported fees and gas.');
+      o.routes.forEach((route,i)=>field(details,(i+1)+'. '+route.provider,route.estimate+' · min '+route.minimum+' '+(o.output||o.token)+
+        (route.seconds?' · '+route.seconds+' s':'')+(route.cost!=null?' · $'+route.cost:' · Cost incomplete')+
+        (route.key?'':' · Original module')));
+    }
     if(r){
       if(o.op!=='batch'&&r.estimate&&o.amount){
         const num=F.atomic(r.estimate,F.units[o.output||o.token])*10n**BigInt(F.units[o.token]+12);
         const den=F.atomic(o.amount,F.units[o.token])*10n**BigInt(F.units[o.output||o.token]);
         if(den>0n)field(details,'Estimated rate',num/den?F.format(num/den,12)+' '+(o.output||o.token)+' / '+o.token:'< 0.000000000001');
-        field(details,'Platform fee','Check the provider breakdown');
+        field(details,'Fee treatment','Provider costs shown below · Included costs are counted once');
       }
       if(o.feeAddress)field(details,'Fee recipient',o.feeAddress);
       field(details,'Quote ID',r.quoteId);field(details,'Target contract',r.contract);
@@ -580,7 +670,7 @@
     explorer(o.source,o.approved,'Approval');
     explorer(o.source,o.submitted?.hash,'Source');
     explorer(o.destination,o.destinationHash,'Destination');
-    if(r&&!o.submitted&&!final){
+    if(r&&!o.submitted&&!final&&o.state!=='Expired'){
       const ttl=node(el,'small');
       const tick=()=>{
         if(!ttl.isConnected)return;
@@ -605,6 +695,21 @@
     };
     const request=msg=>ui.command(o,msg);
     if(canEdit){
+      const options=o.routes?.filter(x=>x.key&&x.expires>Date.now())||[];
+      if(options.length>1&&!o.exact){
+        const selection=node(details,'div',null,'aut-route-actions');
+        const choose=(label,command)=>{
+          const action=button(label,()=>request(command));
+          selection.appendChild(action);
+        };
+        choose('Recommended','Choose recommended');
+        choose('Best Return','Choose best return');
+        if(options.some(x=>x.cost!=null))choose('Lowest Cost','Choose lowest cost');
+        if(options.some(x=>x.seconds>0))choose('Fastest Route','Choose fastest');
+        o.routes.forEach((item,i)=>{
+          if(options.includes(item))choose('Route '+(i+1)+' · '+item.provider,'Choose route '+(i+1));
+        });
+      }
       if(o.wallet==='choose'){
         button('Circle wallet',()=>request('Use my Circle wallet'));
         button('Connected wallet',()=>request('Use my connected wallet'));
@@ -645,5 +750,5 @@
     if(o.reason==='permission'||o.reason==='policy')button('Permissions',()=>w.AgentPayment.open('chat'));
     button('Open '+(o.wallet==='gateway'?'Capital Hub':o.op==='batch'?'Batch Payments':title),()=>w.showPage(o.wallet==='gateway'?'capital-hub':modules[o.op]));
   }
-  w.AgentOrchestration=Object.freeze({classify,draft,respond,modelQuote,followup,group,distribute,duplicates,summarize,render,source,finish});
+  w.AgentOrchestration=Object.freeze({classify,draft,respond,modelQuote,followup,group,distribute,allocateRows,duplicates,summarize,render,source,finish});
 })(window);

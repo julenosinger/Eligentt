@@ -1,3 +1,5 @@
+import { verifyTicket, reviewStep } from '../../lib/lifi-step.mjs';
+import { lifiRead } from '../../lib/lifi-read.mjs';
 /**
  * LI.FI — /advanced/stepTransaction proxy (server-side only).
  * ═══════════════════════════════════════════════════════════════════════
@@ -30,7 +32,7 @@ function corsHeaders(env, request) {
 function json(data, status, env, request) {
   return new Response(JSON.stringify(data), {
     status: status || 200,
-    headers: Object.assign({ 'Content-Type': 'application/json' }, corsHeaders(env, request)),
+    headers: Object.assign({ 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' }, corsHeaders(env, request)),
   });
 }
 
@@ -57,6 +59,9 @@ export async function onRequestPost(context) {
   if (!step.id || !step.action) {
     return json({ ok: false, error: 'Invalid step: missing id or action', code: 'INVALID_STEP' }, 400, env, request);
   }
+  if(body.ticket!=null && !(await verifyTicket(env,step,body.ticket))) {
+    return json({ok:false,code:'INVALID_ROUTE',error:'Refresh the route'},409,env,request);
+  }
   // Derive tool from toolDetails or id if missing (LI.FI requires this field)
   if (!step.tool) {
     if (step.toolDetails) {
@@ -70,25 +75,14 @@ export async function onRequestPost(context) {
   const key = (env && env.LIFI_API_KEY) || '';
   if (key) headers['x-lifi-api-key'] = key;
 
-  let upstream;
-  try {
-    // LI.FI /advanced/stepTransaction expects the step object directly (NOT wrapped in { step: ... })
-    upstream = await fetch(LIFI_BASE + '/advanced/stepTransaction', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(step),
-    });
-  } catch (e) {
-    return json({ ok: false, error: 'LI.FI upstream unreachable: ' + (e.message || e), code: 'UPSTREAM_UNAVAILABLE' }, 502, env, request);
+  const {data,failure}=await lifiRead('step',LIFI_BASE + '/advanced/stepTransaction',{
+    method:'POST',headers,body:JSON.stringify(step)
+  },request.signal,corsHeaders(env,request));
+  if(failure)return failure;
+  if(body.ticket!=null) {
+    const verified=await reviewStep(env,step,body.ticket,data);
+    if(!verified)return json({ok:false,code:'ROUTE_CHANGED',error:'Review the updated route'},409,env,request);
+    return json({ok:true,step:data,...verified},200,env,request);
   }
-
-  const data = await upstream.json().catch(() => null);
-  if (upstream.status !== 200 || !data) {
-    const code = (upstream.status === 401 || upstream.status === 403) ? 'AUTH'
-      : upstream.status === 429 ? 'RATE_LIMIT' : 'STEP_TX_FAILED';
-    return json({ ok: false, error: (data && data.message) || 'LI.FI stepTransaction failed', code }, 502, env, request);
-  }
-
-  // data is the step with transactionRequest populated
   return json({ ok: true, step: data }, 200, env, request);
 }

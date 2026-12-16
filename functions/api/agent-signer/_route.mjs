@@ -12,9 +12,9 @@ function tuple(q){
   return [q.from,q.to,q.asset,q.output,q.digits,q.raw,q.chain,q.recipient,q.router,q.minimum,q.expires,q.data];
 }
 
-// Only called on the response of the existing, fixed upstream quote URL.
+// Only called on the response of the fixed quote endpoint or a verified provider step.
 // Never sign a user-supplied transaction or an arbitrary proxy URL.
-export async function reviewQuote(env,body,step,now=Date.now()){
+export async function reviewQuote(env,body,step,now=Date.now(),deadline=Infinity){
   const a=step?.action, tr=step?.transactionRequest, e=step?.estimate;
   if(!proofAvailable(env)||body.integrator!=='elligentt'||body.simulate!==true||!a||!e||!tr||
      Number(body.fromChain)!==5042||Number(a.fromChainId)!==5042||Number(tr.chainId)!==5042||
@@ -29,7 +29,7 @@ export async function reviewQuote(env,body,step,now=Date.now()){
      ![6,8].includes(a.fromToken.decimals))return null;
   const q={from:a.fromAddress,to:a.toChainId,asset:a.fromToken.address,output:a.toToken.address,
     digits:a.fromToken.decimals,raw:a.fromAmount,chain:5042,recipient:a.toAddress,router:tr.to,
-    minimum:e.toAmountMin,expires:now+PROOF_TTL_MS,data:tr.data};
+    minimum:e.toAmountMin,expires:Math.min(deadline,now+PROOF_TTL_MS),data:tr.data};
   const seal=await sign(env,tuple(q));
   delete q.data;
   return {...q,seal};
