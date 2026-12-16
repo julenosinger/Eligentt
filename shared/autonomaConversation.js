@@ -839,6 +839,12 @@
     try {
       const archive=w.AgentMemory?.archive?.(message,ctx.archives?.()||[],lang);
       if(archive)return intro(...archive);
+      if(w.AgentOrchestration){
+        const result=await w.AgentOrchestration.respond(message,s,{chat,scope,t,current,bounded,prior,mark:ctx.mark,track:ctx.track,discuss:ctx.discuss,
+          intro:(...lines)=>intro(...lines.map(escape))});
+        if(!current())return notReady(t);
+        if(result!==undefined)return result;
+      }
       if(w.AgentIntelligence){
         const result=await w.AgentIntelligence.respond(message,s,{
           chat,t,intro,open,prior,current,bounded,scope,quote,render,owner:agent,personal,
@@ -1043,6 +1049,6 @@
       return html && ctx.current() && scope===F.scope()?html:notReady(t);
     }catch{return notReady(t);}
   }
-  w.AutonomaConversation=Object.freeze({quotedDiscussion,toolRead,language,detect,translate,interpret,calendar,nextOccurrence,recipient,
+  w.AutonomaConversation=Object.freeze({networkList,quotedDiscussion,toolRead,language,detect,translate,interpret,calendar,nextOccurrence,recipient,
     percent,parseRows,splitPayment,chainName,rowsCard,quote,render,respond,reviewable,revalidate,readBalances,activity});
 })(window);

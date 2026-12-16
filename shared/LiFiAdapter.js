@@ -172,6 +172,7 @@
         // Quote Simulation: ask LI.FI to pre-simulate and filter routes that
         // would revert, so only executable quotes reach the user.
         simulate: true,
+        ...(opts.review===true?{review:true}:{}),
       });
     } catch (e) {
       return { source: 'lifi', ok: false, error: (e && e.message) || String(e) };
@@ -235,6 +236,7 @@
       priceImpactBps: null,
       feeBps: feeBps,
       route: step,
+      ...(opts.review===true?{review:res.review||null}:{}),
       calldata: (tr && tr.data) || null,
       to: (tr && tr.to) || null,
       spender: (est.approvalAddress) || null,

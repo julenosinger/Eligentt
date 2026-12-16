@@ -44,7 +44,7 @@
     var lines = text.split(/\r?\n/).filter(function(l){ return l.trim(); });
     if (!lines.length) return { rows: [], errors: ['Empty file'], headers: [] };
 
-    const separator = lines[0].includes(';') ? ';' : lines[0].includes('\t') ? '\t' : ',';
+    const separator = lines[0].includes(';') ? ';' : lines[0].includes('\t') ? '\t' : lines[0].includes('|') ? '|' : ',';
     var firstParts = _splitCSVLine(lines[0],separator);
     var hasHeader = true;
     if (isAddr(firstParts[0]) || /^\d+(\.\d+)?$/.test(firstParts[1] || '')) {
@@ -298,7 +298,7 @@
       else if (h.indexOf('amount') !== -1 || h === 'value' || h === 'amt' || h === 'sum' || h === 'total') map[i] = 'amount';
       else if (h.indexOf('token') !== -1 || h === 'asset' || h === 'symbol' || h === 'currency') map[i] = 'token';
       else if (h.indexOf('chain') !== -1 || h === 'network' || h === 'chainid') map[i] = 'chain';
-      else if (h.indexOf('note') !== -1 || h === 'name' || h === 'label' || h === 'description' || h === 'desc' || h === 'memo') map[i] = 'note';
+      else if (h.indexOf('note') !== -1 || ['name','label','nome','ref','reference','referencia','descricao'].includes(h) || h === 'description' || h === 'desc' || h === 'memo') map[i] = 'note';
       else if (h.indexOf('date') !== -1 || h === 'time' || h === 'schedule' || h === 'when') map[i] = 'date';
       else if (h.indexOf('freq') !== -1 || h === 'frequency' || h === 'recurrence' || h === 'repeat') map[i] = 'frequency';
     }

@@ -467,7 +467,7 @@
         } else {
           var av = (preview && AgentAuthorization.preview ? AgentAuthorization.preview : AgentAuthorization.validateExecution)({
             operation: authOp, amount: it.amount, asset: it.token,
-            network: (net && net.label) || 'Arc Mainnet', contract: arcTokens()[it.token]?.address || '', destination: it.to || '',
+            network: (net && net.label) || 'Arc Mainnet', contract: (preview && it.manualConfirmation && it.reviewedTarget) || arcTokens()[it.token]?.address || '', destination: it.to || '',
             recipients:it.recipients,authId:it.authId,scheduled:!!it.startAt || (it.freq && it.freq!=='once')
           });
           add('Permission Engine', !!(av && av.valid), (av && av.reason) || (av && av.valid ? 'Authorized' : 'Denied by authorization scope'));
@@ -3721,6 +3721,16 @@
     executeIntent: executeIntent,
     cancelIntent: cancelIntent,
     validateIntent: validateIntent,
+    recordReviewedOperation(o) {
+      syncOwner();
+      if (o.scope!==owner || o.wallet!=='circle' || !window.AgentRouteReview?.verified(o) ||
+        o.submitted?.phase!=='transfer' || !o.sourceConfirmed)throw Error('Unverified operation');
+      const txHash=o.submitted.hash,amount=o.review.required;
+      const seen=lsLoad(K.history,history).some(e=>e.txHash===txHash&&e.kind==='execution');
+      if(!seen)pushHistory({kind:'execution',status:'executed',intentId:o.id,txHash,op:o.op==='batch'?'multisend':o.op,
+        amount,token:o.token,usdAtoms:String(usdAtoms(amount,o.token)),amountUsd:Number(F.format(usdAtoms(amount,o.token),36)),
+        network:'Arc_Mainnet',source:'autonoma',stage:'source'});
+    },
     /* modes & security */
     setMode: setMode,
     setEmergencyStop: setEmergencyStop,

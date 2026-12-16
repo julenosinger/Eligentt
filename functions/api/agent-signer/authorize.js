@@ -12,6 +12,7 @@ import {hashRequest} from './_execution.mjs';
  * FAIL-CLOSED: no valid session → 401; misconfigured → 503.
  */
 import { isConfigured, getCredentials, getUserCredentials, json, err, mapStructuredRequest, CHAIN_RPC } from './_circle.js';
+import { reviewedDescriptor } from './_route.mjs';
 import { issueProof, proofAvailable } from './_proof.mjs';
 import { checkSignerWallet } from './_wallet.mjs';
 import { verifySession } from './_session.mjs';
@@ -174,7 +175,9 @@ export async function onRequestPost(context) {
 
   let descriptor;
   try {
-    descriptor = mapStructuredRequest(body && body.request);
+    descriptor = body.request?.type==='reviewedQuote'
+      ? await reviewedDescriptor(env,body,getUserCredentials(env,session.user)?.walletAddress)
+      : mapStructuredRequest(body && body.request);
   } catch (e) {
     return err('Invalid structured request: ' + (e.message || e), 400, env, request);
   }
