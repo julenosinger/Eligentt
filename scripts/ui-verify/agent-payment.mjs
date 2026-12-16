@@ -4,6 +4,30 @@ import {chromium} from 'playwright';
 import {serveOffline} from '../offline-assets.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {crc32,deflateRawSync} from 'node:zlib';
+
+// One genuine ZIP/Deflate worksheet and a shared string table, offline.
+function workbook(cell){
+  const xml='<worksheet><sheetData><row><c r="A1" t="s"><v>0</v></c><c r="B1">'+cell+'</c>'+
+    '<c r="C1" t="inlineStr"><is><t>USDC</t></is></c></row></sheetData></worksheet>';
+  const files=[['xl/worksheets/sheet1.xml',xml],['xl/sharedStrings.xml','<sst><si><t>0x'+'3'.repeat(40)+'</t></si></sst>']];
+  const parts=[],index=[];
+  let offset=0;
+  for(const [name,data] of files){
+    const body=deflateRawSync(data),head=Buffer.alloc(30),dir=Buffer.alloc(46);
+    head.writeUInt32LE(0x04034b50);head.writeUInt16LE(20,4);head.writeUInt16LE(8,8);
+    head.writeUInt32LE(crc32(data),14);head.writeUInt32LE(body.length,18);head.writeUInt32LE(data.length,22);
+    head.writeUInt16LE(name.length,26);
+    dir.writeUInt32LE(0x02014b50);dir.writeUInt16LE(20,4);head.copy(dir,6,4);
+    dir.writeUInt32LE(offset,42);
+    parts.push(head,Buffer.from(name),body);index.push(dir,Buffer.from(name));
+    offset+=head.length+name.length+body.length;
+  }
+  const end=Buffer.alloc(22),central=Buffer.concat(index);
+  end.writeUInt32LE(0x06054b50);end.writeUInt16LE(2,8);end.writeUInt16LE(2,10);
+  end.writeUInt32LE(central.length,12);end.writeUInt32LE(offset,16);
+  return [...Buffer.concat([...parts,central,end])];
+}
 import path from 'node:path';
 
 const browser=await chromium.launch({executablePath:process.env.CHROME_BIN});
@@ -101,6 +125,10 @@ try{
     assert.deepEqual(await page.evaluate(()=>testCalls),[['20000','0x'+'3'.repeat(40),true]]);
     assert.equal(await page.evaluate(()=>AIWallet.getIntents().length),1);
     assert.equal(await page.locator('#aut-messages button[onclick*="autReviewDraft"]').count(),0);
+    const card=page.locator('#aut-messages [data-payment-receipt]').last();
+    await card.waitFor();
+    assert.doesNotMatch(await card.innerText(),/Confirmed|Draft|Rascunho/);
+    assert.equal(await card.locator('a').count(),0);
     await capture('light-unknown');
     await review.locator('[data-action="refresh"]').click();
     assert.equal(await page.evaluate(()=>testCalls.length),1);
@@ -108,7 +136,41 @@ try{
     await page.locator('#aiw-panel-permissions').getByRole('button',{name:'Permission Center'}).click();
     await page.locator('#wallet-permissions').getByText(/1 pending/).first().waitFor();
     await capture('light-wallet');
-    console.log(JSON.stringify({width,locale,confirmed:false,simulatedRequests:1}));
+    // Replace only the read surface with an isolated receipt. No signer
+    // callback, backend write, chain activity or remote permission.
+    await page.evaluate(()=>{
+      const original=AIWallet.getIntents();
+      AIWallet.getIntents=()=>original.map(x=>({...x,status:'executed',confirmed:true,txHash:'0x'+'9'.repeat(64)}));
+      CircleAgent.refreshCard=async()=>{};
+      CircleAgent.getTransactions=async()=>({ok:true,transactions:[]});
+      showPage('autonoma');
+      dispatchEvent(new Event('agent:payment-status'));
+    });
+    const link=card.locator('a');
+    await link.waitFor();
+    assert.equal(await link.getAttribute('href'),'https://explorer.arc.io/tx/0x'+'9'.repeat(64));
+    assert.match(await card.innerText(),/Confirmed/);
+    assert.equal(await page.locator('#aut-messages button[onclick*="autReviewDraft"]').count(),0);
+    assert.equal(await page.evaluate(()=>testCalls.length),1);
+    await page.locator('.aut-hist-item.active').evaluate(el=>el.click());
+    await link.waitFor();
+    assert.match(await card.innerText(),/Confirmed/);
+    assert.equal(await page.locator('#aut-messages button[onclick*="autReviewDraft"]').count(),0);
+    await capture('light-fixture-receipt');
+    if(width===360){
+      const amounts=await page.evaluate(async inputs=>{
+        const results=[];
+        for(const input of inputs){
+          try{
+            const parsed=await AutonomaDocIntel.workbook(new Uint8Array(input).buffer);
+            results.push(String(parsed.rows[0]._rawAmount));
+          }catch(e){results.push(e.message);}
+        }
+        return results;
+      },[workbook('<v>0.000001</v>'),workbook('<f>2+2</f><v>4</v>')]);
+      assert.deepEqual(amounts,['1','Use visible literal values']);
+    }
+    console.log(JSON.stringify({width,locale,confirmed:false,syntheticReceipt:true,simulatedRequests:1}));
     await page.close();
   }
   assert.deepEqual({errors,writes,missing},{errors:[],writes:[],missing:[]});

@@ -25,12 +25,10 @@
 
   function normChain(s) {
     var t = String(s||'').toUpperCase().replace(/[_ ]/g,'');
-    if (t.indexOf('ARC') === 0) return 'Arc_Mainnet';
-    if (t.indexOf('BASE') === 0) return 'Base';
-    if (t.indexOf('ARBITRUM') === 0 || t.indexOf('ARB') === 0) return 'Arbitrum';
-    if (t.indexOf('ETHEREUM') === 0 || t.indexOf('ETH') === 0) return 'Ethereum';
-    if (t.indexOf('OPTIMISM') === 0) return 'Optimism';
-    if (t.indexOf('POLYGON') === 0 || t.indexOf('MATIC') === 0) return 'Polygon';
+    const networks={ARC:'Arc_Mainnet',5042:'Arc_Mainnet',BASE:'Base',8453:'Base',ARBITRUM:'Arbitrum',ARB:'Arbitrum',ARBITRUMONE:'Arbitrum',42161:'Arbitrum',
+      ETHEREUM:'Ethereum',ETH:'Ethereum',1:'Ethereum',OPTIMISM:'Optimism',10:'Optimism',POLYGON:'Polygon',MATIC:'Polygon',137:'Polygon'};
+    const name=t.replace(/MAINNET$/,'');
+    if(Object.hasOwn(networks,name))return networks[name];
     return null;
   }
 
@@ -55,7 +53,7 @@
 
     var headers, dataStart;
     if (hasHeader) {
-      headers = firstParts.map(function(h){ return h.trim().toLowerCase().replace(/[^a-z0-9]/gi,'_'); });
+      headers = firstParts.map(function(h){ return h.trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/gi,'_'); });
       dataStart = 1;
     } else {
       headers = ['address', 'amount', 'token', 'chain', 'note'];
@@ -63,6 +61,8 @@
     }
 
     var colMap = detectColumns(headers);
+    if(['address','amount','token','chain'].some(key=>colMap.filter(x=>x===key).length>1))
+      return {rows:[],headers,errors:['Duplicate payment column. Identify a single value for each field.']};
     var rows = [];
     var errors = [];
     var seenAddrs = {};
@@ -222,9 +222,14 @@
         if (q === addrIdx || q === amtIdx) continue;
         var nt = normToken(parts[q]);
         if (nt) token = nt;
-        else { var nc = normChain(parts[q]); if (nc) chain = nc; }
+        else {
+          if(/testnet|sepolia|amoy|5042002/i.test(parts[q])){chain=null;break;}
+          var nc = normChain(parts[q]);
+          if (nc) chain = nc;
+        }
       }
       var amount;
+      if(!chain){errors.push('Line '+(i+1)+': Verify the network in Batch Payments');continue;}
       try { amount = exact(parts[amtIdx],token); }
       catch (_) { errors.push('Line '+(i+1)+': Check amount and token'); continue; }
       var addr = parts[addrIdx];
@@ -240,7 +245,13 @@
   ════════════════════════════════════════ */
   function parseJSON(text) {
     try {
-      var data = JSON.parse(text);
+      // Preserve the lexical decimal, even above Number.MAX_SAFE_INTEGER.
+      var data = JSON.parse(text,(k,v,context)=>{
+        if(typeof v!=='number'||!['amount','value','amt'].includes(k))return v;
+        if(context?.source)return context.source;
+        if(!Number.isSafeInteger(v))throw Error('Use a decimal string for payment amounts');
+        return String(v);
+      });
       var arr = Array.isArray(data) ? data : [data];
       var rows = [];
       var errors = [];
@@ -279,7 +290,11 @@
     var map = [];
     for (var i = 0; i < headers.length; i++) {
       var h = headers[i].toLowerCase().replace(/[^a-z0-9]/g,'');
-      if (h.indexOf('address') !== -1 || h.indexOf('addr') !== -1 || h === 'wallet' || h === 'to' || h === 'recipient') map[i] = 'address';
+      if(['endereco','destinatario','carteira'].includes(h))map[i]='address';
+      else if(['valor','quantia'].includes(h))map[i]='amount';
+      else if(['moeda','ativo'].includes(h))map[i]='token';
+      else if(h==='rede')map[i]='chain';
+      else if (h.indexOf('address') !== -1 || h.indexOf('addr') !== -1 || h === 'wallet' || h === 'to' || h === 'recipient') map[i] = 'address';
       else if (h.indexOf('amount') !== -1 || h === 'value' || h === 'amt' || h === 'sum' || h === 'total') map[i] = 'amount';
       else if (h.indexOf('token') !== -1 || h === 'asset' || h === 'symbol' || h === 'currency') map[i] = 'token';
       else if (h.indexOf('chain') !== -1 || h === 'network' || h === 'chainid') map[i] = 'chain';
@@ -388,6 +403,8 @@
   ════════════════════════════════════════ */
   function detectFileType(name, data, isBinary) {
     var n = (name||'').toLowerCase();
+    if(n.endsWith('.json'))return 'json';
+    if(n.endsWith('.txt'))return 'txt';
     if (n.endsWith('.csv') || (typeof data === 'string' && data.indexOf(',') !== -1 && data.split('\n').length > 1)) return 'csv';
     if (n.endsWith('.xlsx') || n.endsWith('.xls') || isBinary) return 'xlsx';
     if (n.endsWith('.txt') || (typeof data === 'string' && data.indexOf('0x') !== -1)) return 'txt';
@@ -567,7 +584,102 @@
   /* ════════════════════════════════════════
      EXPORTS
   ════════════════════════════════════════ */
+  // Browser-only import. Read a single, explicit worksheet without evaluating
+  // formulas, following relationships, handling macros or contacting a host.
+  async function expand(bytes,method,budget){
+    if(method==='stored'){
+      budget.left-=bytes.length;
+      if(budget.left<0)throw Error('Document too large');
+      return bytes;
+    }
+    const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream(method)).getReader();
+    const chunks=[];
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      budget.left-=value.length;
+      if(budget.left<0){await reader.cancel();throw Error('Document too large');}
+      chunks.push(value);
+    }
+    return new Uint8Array(await new Blob(chunks).arrayBuffer());
+  }
+  async function workbook(buffer){
+    const v=new DataView(buffer),bytes=new Uint8Array(buffer),budget={left:16*1024*1024};
+    const u16=i=>v.getUint16(i,true),u32=i=>v.getUint32(i,true);
+    const decoder=new TextDecoder('utf-8',{fatal:true});
+    let end=bytes.length-22;
+    while(end>=0&&u32(end)!==0x06054b50)end--;
+    if(end<0||u16(end+4)||u16(end+6)||u16(end+10)>4096)throw Error('Invalid workbook');
+    let pos=u32(end+16);
+    const docs={};
+    for(let i=0;i<u16(end+10);i++){
+      if(u32(pos)!==0x02014b50)throw Error('Invalid directory');
+      const entry=pos,name=decoder.decode(bytes.subarray(pos+46,pos+46+u16(pos+28)));
+      pos+=46+u16(pos+28)+u16(pos+30)+u16(pos+32);
+      const key=name==='xl/sharedStrings.xml'?'strings':/^xl\/worksheets\/sheet\d+\.xml$/.test(name)?'sheet':null;
+      if(!key)continue;
+      const method=u16(entry+10),start=u32(entry+42),size=u32(entry+20);
+      if(docs[key]||u32(start)!==0x04034b50||u16(entry+8)&1||![0,8].includes(method))throw Error('Use a single worksheet');
+      const offset=start+30+u16(start+26)+u16(start+28);
+      if(offset+size>u32(end+16))throw Error('Invalid sheet');
+      const data=await expand(bytes.subarray(offset,offset+size),method?'deflate-raw':'stored',budget);
+      let crc=-1;
+      for(const byte of data){
+        crc^=byte;
+        for(let j=0;j<8;j++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+      }
+      if(data.length!==u32(entry+24)||(~crc>>>0)!==u32(entry+16))throw Error('Workbook integrity');
+      const xml=decoder.decode(data);
+      if(/<!DOCTYPE|<!ENTITY/i.test(xml))throw Error('Unsupported sheet');
+      const doc=new DOMParser().parseFromString(xml,'application/xml');
+      if(doc.querySelector('parsererror, f, mergeCell, row[hidden="1"]'))throw Error('Use visible literal values');
+      docs[key]=doc;
+    }
+    if(!docs.sheet)throw Error('Missing worksheet');
+    const shared=Array.from(docs.strings?.querySelectorAll('si')||[],n=>n.textContent);
+    const lines=[];
+    for(const row of docs.sheet.querySelectorAll('sheetData > row')){
+      const fields=[];
+      for(const cell of row.querySelectorAll('c')){
+        const ref=cell.getAttribute('r')?.match(/^([A-Z]{1,2})\d+$/);
+        if(!ref)throw Error('Missing reference');
+        const col=[...ref[1]].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0)-1;
+        const type=cell.getAttribute('t')||'n';
+        if(!['s','str','n','inlineStr'].includes(type)||fields[col]!=null)throw Error('Unsupported data');
+        const v=cell.querySelector(type==='inlineStr'?'is':'v')?.textContent??'';
+        const s=type==='s'&&/^\d+$/.test(v)?shared[Number(v)]:v;
+        if(s==null||/[\r\n;"\t]/.test(s))throw Error('Ambiguous field');
+        fields[col]=s;
+      }
+      if(fields.length)lines.push(fields.join(';'));
+    }
+    return parseFile('payments.csv',lines.join('\n'),false,'');
+  }
+  // PDFs can contain hidden or non-visible text. A matching literal line is
+  // only an informational candidate. Never create an executable batch here.
+  async function pdfReview(buffer){
+    const bytes=new Uint8Array(buffer),budget={left:16*1024*1024},decode=b=>new TextDecoder('latin1').decode(b);
+    const pdf=decode(bytes);
+    if(!pdf.startsWith('%PDF-')||/\/Encrypt\b/.test(pdf))throw Error('Unsupported PDF');
+    const scan=/\bstream\r?\n/g,lines=[];
+    let hit;
+    while((hit=scan.exec(pdf))){
+      const start=scan.lastIndex,stop=pdf.indexOf('endstream',start);
+      if(stop<start)break;
+      scan.lastIndex=stop+9;
+      const header=pdf.slice(Math.max(0,hit.index-512),hit.index).split('obj').at(-1);
+      if(/\/Image\b/.test(header)||/\/Filter/.test(header)&&!/\/FlateDecode/.test(header))continue;
+      const length=header.match(/\/Length\s+(\d+)\s*\//)?.[1];
+      const end=length&&Number(length)<=stop-start?start+Number(length):stop-(pdf[stop-1]==='\n'?(pdf[stop-2]==='\r'?2:1):0);
+      const data=await expand(bytes.subarray(start,end),/\/FlateDecode/.test(header)?'deflate':'stored',budget);
+      for(const m of decode(data).matchAll(/\((0x[a-f0-9]{40}\s+\d+(?:[.,]\d+)?\s+(?:USDC|EURC|cirBTC)(?:\s+\w+)?)\)\s*Tj\b/ig))lines.push(m[1]);
+    }
+    const parsed=parseTXT(lines.join('\n'));
+    return {count:parsed.rows.length,totals:byToken(parsed.rows),warnings:parsed.errors.length};
+  }
+
   var API = {
+    workbook, pdfReview,
     parseFile: parseFile,
     parseCSV: parseCSV,
     parseXLSX: parseXLSX,

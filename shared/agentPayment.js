@@ -99,6 +99,9 @@
           return '<div class="ap-record">'+field(state+' · '+(a.mode||'Legacy'),(a.allowedOperations?.length?a.allowedOperations.join(', '):az.fmtAllowedOps(a))+
             ' · '+a.allowedTokens.join(', ')+' · '+a.allowedNetworks.join(', '))+
             field('Recipients',a.allowedRecipients.join(', '))+field('Remaining allowance',allowance(a))+
+            field('Used / Total spending limit',String(a.usedSpending??'Unavailable')+' / '+allowed(a.maxSpending))+
+            field('Reserved',F.format(Object.values(a.holds||{}).reduce((n,v)=>n+F.atomic(v.amount,18),0n),18))+
+            field('Storage',a.remote?'Account coordinator':a.mode==='session'?'This tab':'Local permission')+
             field('Per transaction / Expiration',allowed(a.maxPerTx)+' / '+date(a.expiresAt))+
             (a.version===2 && ['active','expired'].includes(a.status)?action('edit'+i,state==='Expired'?'Renew authorization':'Edit permissions'):'')+
             (a.status==='active'?action('revoke'+i,'Revoke authorization'):'')+'</div>';
@@ -183,9 +186,11 @@
 
   function status(it,entry){
     const hash=[it?.txHash,entry?.txHash].find(x=>/^0x[a-f0-9]{64}$/i.test(x));
-    const confirmed=it?.status==='executed' && !!it.confirmed && hash===it.txHash && !!hash;
+    const conflict=hash&&entry?.txHash&&hash.toLowerCase()!==String(entry.txHash).toLowerCase();
+    if(conflict)return {state:'Pending verification',confirmed:false};
+    const confirmed=it?.status==='executed' && it.confirmed===true && hash===it.txHash && !!hash;
     const state=confirmed?'Confirmed':it?.status==='expired'?'Expired':it?.status==='cancelled'?'Cancelled':
-      ['failed','rejected'].includes(it?.status)||['blocked','failed'].includes(entry?.status)?'Failed':
+      ['failed','reverted','rejected'].includes(it?.status)||['blocked','failed'].includes(entry?.status)?'Failed':
       hash?'Submitted · Pending confirmation':entry?.status==='execution_unknown'||entry?.status==='submitted'?
       'Pending confirmation · Submission not yet verified':entry?.status==='awaiting_auth'?'Authorization required':
       it?.status==='approved'?'Authorized · Not dispatched':it?'Processing':'Status unavailable';
@@ -258,7 +263,9 @@
     const d=ctx.d,version=++ticket;
     draft=ctx;
     clearTimeout(monitor);
-    const panel=byId('aut-payment'),current=()=>isCurrent(ctx)&&ticket===version;
+    let accepted;
+    const panel=byId('aut-payment'),current=()=>ticket===version&&
+      (accepted&&ctx.tracking?ctx===draft&&ctx.scope===F.scope()&&ctx.tracking(accepted):isCurrent(ctx));
     byId('aut-permissions').replaceChildren();
     delete panel.dataset.intent;
     panel.onclick=null;
@@ -279,6 +286,10 @@
         const id=w.AIWallet.submitIntent({...opts,...confirm,op:'payment',executionMode:'instant',network:'Arc_Mainnet',
           freq:'once',source:'autonoma',idempotencyKey:key});
         if(!id)throw Error('Check for an existing request in AI Smart Wallet before retrying.');
+        // Persist the accepted request before awaiting validation. A tab
+        // close or transport timeout cannot turn it into a second draft.
+        accepted=d.submitted=id;
+        ctx.save();
         const validated=await w.AIWallet.whenValidated(id);
         if(!current())return;
         if((validated?.status==='approved' || retryLocal && validated?.status==='rejected') &&
@@ -287,10 +298,9 @@
         if(!current())return;
         const result=w.AIWallet.getIntents().find(it=>it.id===id);
         if(result?.status==='rejected' && !result.schedId){
-          d.lastCheck=reason(result);ctx.save();
+          accepted=null;delete d.submitted;d.lastCheck=reason(result);ctx.save();
           throw Error(d.lastCheck||'Permission changed. Review the transaction.');
         }
-        d.submitted=id;
         ctx.save();
         track(id);
         return;

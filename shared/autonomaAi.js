@@ -68,6 +68,8 @@
         if (words.length>=length && window.ethers.Mnemonic.isValidMnemonic(words.slice(-length).join(' ')))return true;
       }
     }
+    if(/\b(?:otp|one[ -]time (?:code|password)|verification code|c[oó]digo (?:de )?(?:acesso|verifica[cç][aã]o))\D{0,20}\d(?:[ -]?\d){3,9}\b/i.test(text)||
+       /\b(?:senha|password|chave privada|private key|entity[ _-]?secret|api[ _-]?key|access[ _-]?token|session token)\s+(?:is|[eé])\s+\S+/i.test(text))return true;
     return /(?:\b(?:elligente_sid|elligente_st|authorization|circle_entity_secret|entity[ _-]?secret|cookie|auth_secret|access[ _-]?token|refresh[ _-]?token)\s*[:=]\s*\S+|\beyJ[\w-]+\.[\w-]+\.[\w-]+)/i.test(text) ||
       /\b(?:bearer\s+\S+|(?:sk|sk_live|sk_test|re)[_-][\w-]{12,}|(?:0x)?[a-f0-9]{64}|(?:password|senha|private key|chave privada|recovery phrase|seed phrase|frase de recupera[cç][aã]o|api[_ ]?key|session[_ ]?token|otp)\s*[:=]\s*\S+)/i.test(text) ||
       /^(?:\d{6}|(?:[a-z]+\s+){11,23}[a-z]+)$/i.test(text.trim()) && !/[A-Z]/.test(text) && !/\b(?:o|a|to|and|the|my|de|para|em|me|do|is|eu|por|um|que|no|na|com|how|what|can|please|como)\b/i.test(text);
@@ -88,7 +90,7 @@
       const eligible=turns.filter(h=>historyText(h.content)&&h.content.trim()&&window.AgentMemory.safe(h.content)
         &&(h.role!=='assistant'||safeAnswer(h.content))).map(h=>({...h,content:h.content
           .replace(/\d[\d,.]*(?=\s*(usdc|eurc|cirbtc|eth|usd)\b)/ig,'[amount]')}));
-      return window.AgentMemory.select(msg,eligible,window.AgentSync?.preferences(),history?.draft,window.AGENT_CONTEXT_BUDGET).concat(latest);
+      return window.AgentMemory.select(msg,eligible,window.AgentSync?.preferences(),history?.draft,window.AGENT_CONTEXT_BUDGET,history?.contextKey).concat(latest);
     }
     // Standalone compatibility when the optional context module is not loaded.
     let remaining = 12288;
