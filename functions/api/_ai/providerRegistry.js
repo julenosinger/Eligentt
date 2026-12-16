@@ -15,6 +15,24 @@ export const AI_PROVIDER_IDS = ['deepseek', 'openai', 'anthropic'];
 
 const DEFAULT_MODEL = 'deepseek-flash';
 
+// Chat Completions accepts letters, digits, "_" and "-" in tool names.
+// Keep the internal registry and execution gate canonical. Map only the
+// six dotted read names, including assistant turns in a tool round trip.
+const wireNames = new Map(['contacts.list','contacts.search','contacts.get',
+  'queue.list','invoices.list','paymentLinks.list'].map(name=>[name,name.replace('.', '_')]));
+const canonicalNames = new Map([...wireNames].map(([internal,wire])=>[wire,internal]));
+function wireTool(tool) {
+  const name = wireNames.get(tool?.function?.name);
+  return name ? {...tool,function:{...tool.function,name}} : tool;
+}
+function wireTurn(turn) {
+  if (turn.role === 'system') return {...turn,content:turn.content.replace(
+    /\b(?:contacts\.(?:list|get|search)|(?:queue|invoices|paymentLinks)\.list)\b/g,n=>wireNames.get(n))};
+  if (turn.role === 'assistant' && Array.isArray(turn.tool_calls))
+    return {...turn,tool_calls:turn.tool_calls.map(wireTool)};
+  return turn;
+}
+
 // ── OpenAI-compatible adapter factory (DeepSeek + OpenAI share the chat/completions shape) ──
 function openAiCompatibleAdapter(cfg) {
   return {
@@ -33,7 +51,7 @@ function openAiCompatibleAdapter(cfg) {
     buildRequest({ model, messages, tools, temperature, maxTokens, stream, toolChoice }) {
       const body = {
         model: model || cfg.defaultModel,
-        messages,
+        messages: cfg.id === 'deepseek' ? messages.map(wireTurn) : messages,
         temperature: (temperature === undefined || temperature === null) ? 0.3 : temperature,
         max_tokens: maxTokens || 1024,
         stream: !!stream,
@@ -44,8 +62,9 @@ function openAiCompatibleAdapter(cfg) {
         body.thinking = {type:'disabled'};
       }
       if (tools && tools.length) {
-        body.tools = tools;
-        body.tool_choice = _normalizeToolChoice(toolChoice);
+        body.tools = cfg.id === 'deepseek' ? tools.map(wireTool) : tools;
+        const choice = _normalizeToolChoice(toolChoice);
+        body.tool_choice = cfg.id === 'deepseek' ? wireTool(choice) : choice;
       }
       // Request a trailing usage chunk on streaming so the server can record
       // provider-confirmed token counts (OpenAI-compatible `stream_options`).
@@ -58,7 +77,7 @@ function openAiCompatibleAdapter(cfg) {
       const msg = (choice && choice.message) || {};
       const toolCalls = (msg.tool_calls || []).map((tc) => ({
         id: tc.id || null,
-        name: (tc.function && tc.function.name) || null,
+        name: (cfg.id === 'deepseek' && canonicalNames.get(tc.function?.name)) || tc.function?.name || null,
         arguments: _safeParseArgs(tc.function && tc.function.arguments),
       })).filter((tc) => tc.name);
       const u = json && json.usage;

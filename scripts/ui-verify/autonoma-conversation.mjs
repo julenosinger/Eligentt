@@ -13,6 +13,11 @@ try {
   await page.routeWebSocket('**/*',ws=>ws.close());
   await page.route('**/*',async route=>{
     const req=route.request(),u=new URL(req.url());
+    if(req.method()==='POST' && ['/api/invoice','/api/payment-links'].includes(u.pathname)){
+      const data=req.postDataJSON();
+      assert.ok(!('chatOwner' in data));
+      return route.fulfill({json:{ok:true,link:{...data,id:data.id||'link-fixture',status:'Active'}}});
+    }
     if(u.pathname==='/api/autonoma2/chat'){
       const body=req.postDataJSON();
       const text=body.messages.at(-1).content;
@@ -69,12 +74,37 @@ try {
       document.querySelectorAll('#aut-messages .aut-msg.ai').length>n,count);
     assert.match(await page.locator('#aut-messages .aut-msg.ai').last().innerText(),match);
   }
+  // Exercise the existing Charge serialization and privileged chat reads.
+  await page.evaluate(async()=>{
+    for(const type of ['link','invoice']){
+      const result=await CapitalHubCharge.create({type,recipient:'0x'+'2'.repeat(40),amount:'1.25',label:'Fixture-A'});
+      if(!result.ok || result.charge.chatOwner)throw Error('Invalid local charge scope');
+    }
+    const links=JSON.parse(localStorage.getItem('arcpay_links'));
+    links.push({label:'other-owner',recipient:walletAddress,status:'Active'},
+      {...links[0],label:'other-network',chain:'Arc Testnet'});
+    localStorage.setItem('arcpay_links',JSON.stringify(links));
+  });
+  await say('Show pending charges',/Fixture-A/);
+  const billing=await page.locator('#aut-messages .aut-msg.ai').last().innerText();
+  assert.match(billing,/inv_/);
+  assert.doesNotMatch(billing,/other-owner|other-network/);
+  await page.evaluate(()=>{fixture.id='B';dispatchEvent(new Event('autonoma:identity'));autonomaNewChat();});
+  await say('Show pending charges',/No matching records/);
+  assert.doesNotMatch(await page.locator('#aut-messages').innerText(),/Fixture-A|inv_/);
+  await page.evaluate(()=>{fixture.id='A';dispatchEvent(new Event('autonoma:identity'));autonomaNewChat();});
   await say('Quero enviar 10 USDC.',/Para quem/);
   await say('Para João.',/João/);
   assert.equal(await page.locator('.aut-hist-item .aut-rc-badge').count(),0);
-  const old=page.locator('#aut-messages button[onclick*="autReviewDraft"]').first();
+  const controls=page.locator('#aut-messages button[onclick*="autReviewDraft"]');
+  const old=await controls.first().elementHandle();
+  assert.equal(await old.innerText(),'Authorize via AI Smart Wallet');
   await say('Altere para 15.',/15 USDC/);
   assert.equal(await old.innerText(),'Authorize via AI Smart Wallet');
+  assert.equal(await old.evaluate(button=>button.isConnected),false);
+  assert.equal(await controls.count(),1);
+  assert.notEqual(await controls.first().getAttribute('onclick'),await old.getAttribute('onclick'));
+  // A retained handler must still reject the stale revision.
   await old.evaluate(button=>button.click());
   assert.match(await page.locator('#aut-messages .aut-msg.ai').last().innerText(),/current draft/);
   await say('Amanhã às 10 horas.',/10:00/);

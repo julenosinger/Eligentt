@@ -18,6 +18,7 @@
   function enqueue(opts){
     var id = 'task_' + Date.now() + '_' + Math.random().toString(36).substr(2,4);
     var task = {
+      scope: typeof window!=='undefined' ? window.AgentFinance?.scope?.() : undefined,
       id: id, type: opts.type || 'unknown', operation: opts.operation || '',
       amount: opts.amount || 0, asset: opts.asset || 'USDC',
       chain: opts.chain || 'Arc Mainnet', destination: opts.destination || '',

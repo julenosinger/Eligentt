@@ -31664,6 +31664,16 @@ const Store = {
   save(k, v)      { localStorage.setItem('arcpay_'+k, JSON.stringify(v)); },
 };
 
+// Local chat visibility only. Payment beneficiaries and creators can differ.
+// Snapshot the issuer before any asynchronous call. Never send this key to Billing.
+function billingChatOwner() {
+  const auth = window.AuthManager;
+  const id = auth?.isAuthenticated?.() && auth.getProfile?.()?.id;
+  const addr = window.CapitalHub?.wallet?.() || (typeof walletAddress === 'string' && walletAddress.toLowerCase());
+  const source = addr || window.CircleAgent?.peekAddress?.()?.toLowerCase();
+  return id && source ? JSON.stringify([id,source]) : null;
+}
+
 let payLinks     = Store.load('links',   []);
 let invoiceList  = Store.load('invoices',[]);
 let contacts     = Store.load('contacts',[]);
@@ -32084,6 +32094,7 @@ function createPayLink() {
     cctpv2Status: null
   };
 
+  link.chatOwner = billingChatOwner();
   link.persistence = 'pending';
   payLinks.unshift(link);
   Store.save('links', payLinks);
@@ -32983,6 +32994,7 @@ function createInvoice() {
     recurring: null,
     splitRecipients: invfiGetSplitRecipients()
   };
+  inv.chatOwner = billingChatOwner();
   invoiceList.unshift(inv);
 
   // Persist to backend KV so the public /pay/<token> checkout can load this
@@ -33070,6 +33082,7 @@ window.CapitalHubCharge = {
   },
 
   _createLink: async function (opts) {
+    var chatOwner = typeof billingChatOwner === 'function' ? billingChatOwner() : null;
     var amount = typeof opts.amount === 'string' ? opts.amount.trim() : opts.amount;
     var label  = opts.label || 'Payment';
     var addr   = opts.recipient || (typeof walletAddress !== 'undefined' ? walletAddress : '');
@@ -33089,12 +33102,13 @@ window.CapitalHubCharge = {
       if (!r.ok || !res.ok || !res.link?.id) return { ok: false, error: (res && res.error) || 'creation_failed' };
       var link = res.link;
       link.url = (typeof buildPayLinkUrl === 'function') ? buildPayLinkUrl(link.id) : ('/pay/' + link.id);
-      try { if (typeof payLinks !== 'undefined' && typeof Store !== 'undefined') { payLinks.unshift(link); Store.save('links', payLinks); } } catch (_) {}
+      try { if (typeof payLinks !== 'undefined' && typeof Store !== 'undefined') { payLinks.unshift(chatOwner ? {...link,chatOwner} : link); Store.save('links', payLinks); } } catch (_) {}
       return { ok: true, type: 'link', charge: link, id: link.id, url: link.url };
     } catch (_) { return { ok: false, error: 'backend_unavailable' }; }
   },
 
   _createInvoice: async function (opts) {
+    var chatOwner = typeof billingChatOwner === 'function' ? billingChatOwner() : null;
     var amount = typeof opts.amount === 'string' ? opts.amount.trim() : opts.amount;
     var addr   = opts.recipient || (typeof walletAddress !== 'undefined' ? walletAddress : '');
     var name   = opts.customerName || 'Client';
@@ -33116,7 +33130,7 @@ window.CapitalHubCharge = {
       if (!r.ok || !res.ok || res.link?.id !== publicToken) return { ok: false, error: (res && res.error) || 'creation_failed' };
       var inv = res.link;
       var url = (typeof buildPublicPayUrl === 'function') ? buildPublicPayUrl(inv.id || publicToken) : ('/pay/' + (inv.id || publicToken));
-      try { if (typeof invoiceList !== 'undefined' && typeof Store !== 'undefined') { invoiceList.unshift(inv); Store.save('invoices', invoiceList); } } catch (_) {}
+      try { if (typeof invoiceList !== 'undefined' && typeof Store !== 'undefined') { invoiceList.unshift(chatOwner ? {...inv,chatOwner} : inv); Store.save('invoices', invoiceList); } } catch (_) {}
       return { ok: true, type: 'invoice', charge: inv, id: inv.id || publicToken, url: url };
     } catch (_) { return { ok: false, error: 'backend_unavailable' }; }
   },
@@ -60635,6 +60649,30 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     }
     autUI('ai',R.intro(t('Verifique os dados e a rede. Use uma nova conversa para outro lote.','Check the data and network. Use a new chat for another batch.')));
   };
+  // Messages are durable history. An action belongs to the one live
+  // revision only, including after a reload or an interrupted review.
+  function autRefreshActions(chat){
+    if(!chat || chat.id!==autCurId || autScope!==autStorageKey())return;
+    const d=chat.draft;
+    const nodes=document.querySelectorAll('#aut-messages button[onclick^="autReviewDraft("]');
+    let kept=false;
+    for(const button of Array.from(nodes).reverse()){
+      const code=button.getAttribute('onclick');
+      if(!kept && d && code==="autReviewDraft('"+d.id+"',"+d.rev+")" && Conversation.reviewable(d,d.id,d.rev))kept=true;
+      else button.remove();
+    }
+    if(!d?.submitted || d.op!=='payment' || d.calendar)return;
+    const it=AIWallet.getIntents().find(x=>x.id===d.submitted && x.scope===AgentFinance.scope());
+    const status=window.AgentPayment.status(it);
+    const next=status.confirmed?'completed':['Failed','Expired','Cancelled'].includes(status.state)?'failed':'pending';
+    if(chat.meta?.status!==next){
+      chat.meta={...chat.meta,status:next};
+      autSave();autRenderSidebar();
+    }
+  }
+  window.addEventListener('agent:payment-status',()=>{
+    autRefreshActions(autChats.find(x=>x.id===autCurId));
+  });
   window.autReviewDraft=async function(id,rev){
     const chat=autChats.find(c=>c.id===autCurId),d=chat?.draft;
     const t=Conversation.translate(Conversation.language());
@@ -60657,7 +60695,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       if(d.op==='payment' && !d.calendar){
         return await AgentPayment.review({d,scope:AgentFinance.scope(),
           current:()=>current() && !autTurn && Conversation.reviewable(d,id,rev),
-          revalidate:()=>Conversation.revalidate(d),save:()=>{if(current()){autSave();autRenderSidebar();}}});
+          revalidate:()=>Conversation.revalidate(d),save:()=>{if(current()){autRefreshActions(chat);autSave();autRenderSidebar();}}});
       }
       const key='autonoma:'+d.id;
       const op=d.calendar && d.calendar.freq!=='once'?'recurring':d.op;
@@ -60670,6 +60708,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         executionMode:d.calendar?'scheduled':'instant'});
       if(!intent)throw Error('rejected');
       d.submitted=intent;
+      autRefreshActions(chat);
       chat.meta={...chat.meta,status:'pending'};
       autRenderSidebar();
       autSave();
@@ -60692,11 +60731,12 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   };
 
 
-  function autUI(role, html) {
+  function autUI(role, html, provider) {
     const c = document.getElementById('aut-messages'); if(!c) return;
     const d = document.createElement('div'); d.className = 'aut-msg '+role;
     const icon = role==='ai' ? '<i class="ti ti-brain"></i>' : '<i class="ti ti-user"></i>';
-    const name = role==='ai' ? 'Autonoma' : Conversation.translate(Conversation.language())('Você','You');
+    const label=({deepseek:'DeepSeek',openai:'OpenAI',anthropic:'Anthropic'})[provider];
+    const name = role==='ai' ? (label && typeof label==='string'?'Autonoma · '+label:'Autonoma') : Conversation.translate(Conversation.language())('Você','You');
     const meta = '<div class="aut-msg-meta"><span class="aut-msg-name"'+(role==='user'?' style="color:var(--blue)"':'')+'>'+name+'</span><span class="aut-msg-time">'+fmtTime()+'</span></div>';
     d.innerHTML = '<div class="aut-msg-avatar">'+icon+'</div><div class="aut-msg-body">'+meta+html+'</div>';
     c.appendChild(d); c.scrollTop = c.scrollHeight;
@@ -60985,7 +61025,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           r=R.intro(_autAiIssue(turn))+r;
         if(!turn.current()) return;
         autTurn=null;autHideTyping();
-        chat.messages.push({role:'ai',content:r,providerText:turn.providerText,ts:Date.now()});
+        chat.messages.push({role:'ai',content:r,providerText:turn.providerText,provider:turn.provider,ts:Date.now()});
         // A response, even one containing the word "sent", is not a receipt.
         chat.meta=chat.meta||{};
         chat.meta.status=chat.draft?.submitted?'pending':null;
@@ -60994,7 +61034,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           chat.meta.asset=chat.draft.token;
           chat.meta.op=chat.draft.calendar?'schedule':chat.draft.op;
         }
-        autUI('ai',r); autSave(); autRenderSidebar();
+        autUI('ai',r,turn.provider); autRefreshActions(chat); autSave(); autRenderSidebar();
       }catch(e){
         if(!turn.current()) return;
         autTurn=null;autHideTyping();
@@ -61311,9 +61351,13 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       } else {
         autUI('ai','<div class="aut-intro" style="color:#22c55e"><i class="ti ti-check"></i> Permission granted: ' + maxAmount + ' ' + asset + ' until ' + PermitEngine.fmtTimeLeft(permit.expiresAt) + '</div>');
       }
-      // Auto-retry the original operation now that permit is active
-      if(retryPhrase && typeof autonomaSendQuick === 'function'){
-        setTimeout(function(){ autonomaSendQuick(retryPhrase); }, 800);
+      // Granting a permission cannot replay a financial order. Keep the
+      // original terms available for the user to review and send explicitly.
+      const input=document.getElementById('aut-input');
+      if(input && !input.value && retryPhrase){
+        input.value=retryPhrase;
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+        input.focus();
       }
     } catch(e){
       autUI('ai','<div class="aut-intro" style="color:#ef4444">Approve error: ' + (e.message || String(e)).substring(0,100) + '</div>');
@@ -61329,14 +61373,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         PermitEngine.grant({ type:'spend', maxAmount:Number(newLimit), asset:asset, allowedOps:allowedOps, durationMs:Number(durationMs)||1800000, purpose:'Escalated limit' });
       }
       autUI('ai','<div class="aut-intro" style="color:#22c55e"><i class="ti ti-check"></i> Limit increased to <strong>' + newLimit + ' ' + (asset||'USDC') + '</strong>. You can now proceed.</div>');
-      // Auto-retry the original operation
-      setTimeout(function(){
-        if(typeof autonomaSendQuick === 'function'){
-          if(permType === 'bridge') autonomaSendQuick('Bridge ' + newLimit + ' ' + (asset||'USDC'));
-          else if(permType === 'swap') autonomaSendQuick('Swap ' + newLimit + ' ' + (asset||'USDC'));
-          else autonomaSendQuick('Send ' + newLimit + ' ' + (asset||'USDC'));
-        }
-      }, 800);
+      // A spending ceiling is not a transaction amount.
+      document.getElementById('aut-input')?.focus();
     } catch(e){
       autUI('ai','<div class="aut-intro" style="color:#ef4444">Escalate failed: ' + (e.message || '') + '</div>');
     }
@@ -61348,7 +61386,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     const c=document.getElementById('aut-messages'); if(!c) return; c.innerHTML='';
     const chat=autChats.find(x=>x.id===autCurId);
     if(!chat||!chat.messages.length){c.appendChild(mkWelcome());return;}
-    for(const m of chat.messages) autUI(m.role, m.role==='user'?esc(m.content):m.content);
+    for(const m of chat.messages) autUI(m.role, m.role==='user'?esc(m.content):m.content,m.provider);
+    autRefreshActions(chat);
     if(chat.draft?.submitted && chat.draft.op==='payment' && !chat.draft.calendar)
       window.AgentPayment?.track(chat.draft.submitted);
   }
@@ -61876,8 +61915,24 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   function _autContactChainName(c){ return c && c.chainId === 'Arc_Mainnet' ? 'Arc Mainnet' : (c && c.chainId || 'Unknown'); }
   function _autShortAddr(a){ return (a && a.length > 14) ? a.slice(0,8) + '…' + a.slice(-6) : (a || ''); }
 
+  function autBillingRecords(key){
+    const viewer=billingChatOwner();
+    const owners=[window.CapitalHub?.wallet?.(),window.CircleAgent?.peekAddress?.()].filter(Boolean).map(a=>a.toLowerCase());
+    const rows=Store.load(key,[]);
+    if(!Array.isArray(rows))return [];
+    return rows.filter(x=>{
+      if(!x || (x.scope && x.scope!==AgentFinance.scope()))return false;
+      const owner=x.walletAddress||x.ownerWallet||x.owner||x.creator||x.merchant||x.createdByWallet;
+      if(Object.hasOwn(x,'chatOwner')){
+        if(!viewer || x.chatOwner!==viewer)return false;
+      } else if(typeof owner!=='string' || !owners.includes(owner.toLowerCase()))return false;
+      const chain=x.chainId || x.chain || x.chainName;
+      return (chain==null && !!x.scope) || Number(chain)===AgentFinance.chain() ||
+        String(chain).replace(/_/g,' ').toLowerCase()===Conversation.chainName(AgentFinance.chain()).toLowerCase();
+    });
+  }
   function _autReadSurface(name, args){
-    const pt=Conversation.language()==='pt';
+    const pt=(autTurn?.chat.lang||Conversation.language())==='pt';
     args = args || {};
     try {
       // ── Contacts (P0) ────────────────────────────────────────────────
@@ -61919,7 +61974,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         var tasks = [];
         try { if (typeof ExecutionQueue !== 'undefined' && ExecutionQueue.getQueue) tasks = ExecutionQueue.getQueue(); } catch(_e){}
         if (!Array.isArray(tasks)) tasks = [];
-        if (!tasks.length) return R.intro(pt?'Sua fila de pagamentos está vazia.':'Your payment queue is empty.');
+        const scope=AgentFinance.scope();
+        tasks=tasks.filter(item=>item.scope===scope);
+        if (!tasks.length) return R.intro(pt?'Sem tarefas vinculadas a esta identidade.':'No tasks associated with this identity.')+
+          '<button class="das-btn review" onclick="showPage(\'queue\')">Queue</button>';
+
         var active = tasks.filter(function(t){ return ['pending','running','waiting_permit','waiting_confirm'].indexOf(t.status) !== -1; });
         var qbody = tasks.slice(0, 20).map(function(t){
           var st = t.status || 'pending';
@@ -61935,13 +61994,13 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
 
       // ── Invoices ─────────────────────────────────────────────────────
       if (name === 'invoices.list') {
-        var invs = (typeof Store !== 'undefined' && Store.load) ? Store.load('invoices', []) : [];
+        var invs = autBillingRecords('invoices');
         if (!Array.isArray(invs)) invs = [];
-        if (!invs.length)return R.intro(pt?'Você não tem faturas cadastradas.':'No invoices found.');
+        if (!invs.length)return R.intro(pt?'Sem faturas vinculadas a esta conta.':'No invoices linked to this account.');
         var ibody = invs.slice(0, 20).map(function(i){
           return '<div style="font-size:10px">• <strong>#' + esc(String(i.id || '')) + '</strong>' +
             (i.toName ? ' · ' + esc(i.toName) : '') +
-            ' · ' + esc(String(i.total != null ? i.total : '')) + ' ' + esc(i.currency || 'USDC') +
+            ' · ' + esc(String(i.total ?? i.amount ?? '')) + ' ' + esc(i.currency || i.token || 'USDC') +
             ' · <span style="color:var(--muted)">' + esc(i.status || 'Outstanding') + '</span></div>';
         }).join('');
         if(!pt)return R.intro('Invoices · '+invs.length)+ibody;
@@ -61950,9 +62009,9 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
 
       // ── Payment links ─────────────────────────────────────────────────
       if (name === 'paymentLinks.list') {
-        var links = (typeof Store !== 'undefined' && Store.load) ? Store.load('links', []) : [];
+        var links = autBillingRecords('links');
         if (!Array.isArray(links)) links = [];
-        if (!links.length)return R.intro(pt?'Você não tem links de pagamento criados.':'No payment links found.');
+        if (!links.length)return R.intro(pt?'Sem links vinculados a esta conta.':'No payment links linked to this account.');
         var lb = links.slice(0, 20).map(function(l){
           return '<div style="font-size:10px">• <strong>' + esc(l.label || 'Link') + '</strong>' +
             ' · ' + esc(String(l.amount != null ? l.amount : '')) + ' ' + esc(l.token || l.currency || 'USDC') +
@@ -61978,7 +62037,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       return t('Provedor de IA indisponível. Verifique a configuração do serviço.','AI provider unavailable. Check service configuration.');
     if(code==='invalid_request')return t('Pedido inválido. Reformule a pergunta.','Invalid request. Rephrase the question.');
     if(code==='forbidden')return t('Acesso à IA negado. Confira sua sessão.','AI access denied. Check your session.');
-    if(['malformed_response','interrupted','incomplete'].includes(code))return t('Resposta incompleta. A conversa foi preservada.','Incomplete reply. Your conversation is saved.');
+    if(['malformed_response','interrupted','incomplete','empty_response','invalid_tool'].includes(code))return t('Resposta incompleta. A conversa foi preservada.','Incomplete reply. Your conversation is saved.');
     if(['network','network_error'].includes(code))return t('Falha de conexão com o assistente.','I couldn\'t reach the AI service. Check your connection.');
     return t('Falha no serviço de IA. A conversa foi preservada.','AI service error. Your conversation is saved.');
   }
@@ -62020,9 +62079,9 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           let progress=el.querySelector('.aut-receiving');
           if(!progress){progress=document.createElement('div');progress.className='aut-intro aut-receiving';el.appendChild(progress);}
           // Do not render an unfinished claim or tool proposal as evidence.
-          progress.textContent=t('Recebendo resposta','Receiving reply')+' · '+text.length;
+          progress.textContent='Receiving reply · '+text.length;
         }});
-    }catch{return null;}
+    }catch{if(turn)turn.fallback='network';return null;}
     if(turn && !turn.current())return null;
     if (originalScope !== window.AgentFinance?.scope()) return R.intro('Wallet changed.');
     if (!out) return null;
@@ -62032,9 +62091,9 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if (out.error) {
       if(turn)turn.fallback=out.code||'network';
       if(out.code==='unauthorized'){
-        const signIn=Conversation.translate(Conversation.language());
+        const signIn=t;
         return R.intro(signIn('Entre novamente para usar a IA. A carteira pessoal continua independente.','Sign in again to use AI. The personal wallet remains independent.'))+
-          '<button class="das-btn review" onclick="authOpen(true)">'+signIn('Entrar','Sign in')+'</button>';
+          '<button class="das-btn review" onclick="authOpen(true)">Sign in again</button>';
       }
       console.warn('[AutonomaAi] AI unavailable, falling back to legacy pipeline:', out.code || out.error);
       return null;
@@ -62043,12 +62102,33 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if (out.text) {
       if(!AutonomaAi.safeAnswer(out.text))
         return R.intro(t('Sem confirmação verificável. Consulte a carteira ou o histórico.','No verified confirmation. Check the wallet or history.'));
-      if(turn)turn.providerText=out.text;
+      if(turn){turn.providerText=out.text;turn.provider=out.provider;}
       return '<div class="aut-intro">' + _autAiFormat(out.text) + '</div>';
     }
 
     if(readOnly)return R.intro(t('Faça uma nova pergunta para consultar dados da carteira.','Ask a new question to check wallet data.'));
     if (Array.isArray(out.toolCalls) && out.toolCalls.length) {
+      // All requested data stays local. A combination of independent
+      // read tools is safe. Mixing reads and writes never grants authority.
+      const scopedReads=['balance','history','wallet_info','schedules'];
+      if(out.toolCalls.some(c=>scopedReads.includes(c.name)) &&
+         out.toolCalls.every(c=>scopedReads.includes(c.name)||_autIsClientReadTool(c.name))){
+        const results=[];
+        for(const call of out.toolCalls){
+          if(!turn?.current())return null;
+          if(_autIsClientReadTool(call.name)){
+            const html=_autReadSurface(call.name,call.arguments);
+            if(html)results.push(html);
+            continue;
+          }
+          if(!AutonomaAi.matchesRequest(msg,call))return R.intro(t('Consulta inválida.','Invalid query.'));
+          const answer=await Conversation.toolRead(call,t,{lang:turn.chat.lang,schedules:autScopedSchedules,
+            chat:turn.chat,current:turn.current});
+          if(!turn.current())return null;
+          results.push(answer);
+        }
+        return results.join('');
+      }
       // ── Phase 3.0: all-client-read tool calls resolve locally (contacts/queue/
       //    invoices/paymentLinks). Render each and combine (multi-tool support).
       var _readCalls = out.toolCalls.filter(function(_tc){ return _autIsClientReadTool(_tc && _tc.name); });
@@ -62213,17 +62293,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           const prices=await VaultChain.engine.updatePrices();
           return TreasuryIntegrity.quote(prices[symbol.toLowerCase()],TreasuryIntegrity.profile,Date.now());
         },
-        records:key=>{
-          const personal=window.CapitalHub?.wallet?.();
-          const owners=[personal,window.CircleAgent?.peekAddress?.()].filter(Boolean).map(a=>a.toLowerCase());
-          return (Store.load(key,[])||[]).filter(x=>{
-            const owner=x.walletAddress||x.owner||x.creator||x.merchant||x.addr||x.recipient||x.toAddr;
-            const chain=x.chainId || x.chain || x.chainName;
-            return typeof owner==='string' && owners.includes(owner.toLowerCase()) &&
-              (chain==null || Number(chain)===AgentFinance.chain() ||
-              String(chain).replace(/_/g,' ').toLowerCase()===Conversation.chainName(AgentFinance.chain()).toLowerCase());
-          });
-        }
+        records:autBillingRecords
       });
   }
   async function autProcess(msg){
@@ -62273,6 +62343,9 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     // is NEVER silently re-interpreted as a payment intent by the legacy
     // classifier ("I understood you want to default… Missing Information").
     if(!_fastTrack && !_hasDocData){
+      const localQuery=/^(?:mostre|exiba|listar?|show|list|open)\b/i.test(msg);
+      if(localQuery && /\b(?:my queue|fila (?:de pagamentos|atual)|minha fila)\b/i.test(msg))return _autReadSurface('queue.list',{});
+      if(localQuery && /\b(?:meus contatos|my contacts)\b[.!? ]*$/i.test(msg))return _autReadSurface('contacts.list',{});
       var _aiOut = await _autAiProcess(msg);
       if(requestTurn && !requestTurn.current())return '';
       if (_aiOut) return _aiOut;
@@ -64129,7 +64202,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   };
 
   // ── Permit-aware execution guard ─────────────────────
-  // retryPhrase: the ORIGINAL user command — replayed verbatim after approval
+  // retryPhrase: original request for explicit review after approval
   // so the exact operation resumes (fallback builds a synthetic phrase).
   function _requirePermit(operation, amount, asset, network, contract, purpose, retryPhrase){
     if(typeof PermitEngine==='undefined') return null;

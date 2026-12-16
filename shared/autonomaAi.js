@@ -68,10 +68,14 @@
         if (words.length>=length && window.ethers.Mnemonic.isValidMnemonic(words.slice(-length).join(' ')))return true;
       }
     }
-    return /\b(?:bearer\s+\S+|(?:sk|sk_live|sk_test|re)[_-][\w-]{12,}|(?:0x)?[a-f0-9]{64}|(?:password|senha|private key|chave privada|recovery phrase|seed phrase|frase de recupera[cç][aã]o|api[_ ]?key|session[_ ]?token|otp)\s*[:=]\s*\S+)/i.test(text) ||
+    return /(?:\b(?:elligente_sid|elligente_st|authorization|circle_entity_secret|entity[ _-]?secret|cookie|auth_secret|access[ _-]?token|refresh[ _-]?token)\s*[:=]\s*\S+|\beyJ[\w-]+\.[\w-]+\.[\w-]+)/i.test(text) ||
+      /\b(?:bearer\s+\S+|(?:sk|sk_live|sk_test|re)[_-][\w-]{12,}|(?:0x)?[a-f0-9]{64}|(?:password|senha|private key|chave privada|recovery phrase|seed phrase|frase de recupera[cç][aã]o|api[_ ]?key|session[_ ]?token|otp)\s*[:=]\s*\S+)/i.test(text) ||
       /^(?:\d{6}|(?:[a-z]+\s+){11,23}[a-z]+)$/i.test(text.trim()) && !/[A-Z]/.test(text) && !/\b(?:o|a|to|and|the|my|de|para|em|me|do|is|eu|por|um|que|no|na|com|how|what|can|please|como)\b/i.test(text);
   }
 
+  // Never include earlier ledger values, cookies or pasted credentials in context.
+  const wireReads=new Map(['contacts.list','contacts.search','contacts.get','queue.list',
+    'invoices.list','paymentLinks.list'].map(n=>[n.replace('.','_'),n]));
   function historyText(text) {
     return !sensitive(text) && !/ignore (?:all|previous)|ignore (?:as|todas)|\b(?:linha|row) \d+\b|[\n\r]/i.test(text) && !/(?:0x[a-f\d]{40}|\b[\w.+-]+@[\w.-]+|[\r\n].*[,;\t])/i.test(text);
   }
@@ -85,7 +89,7 @@
       if (!historyText(h.content) || !h.content.trim() || (h.role==='assistant' && !safeAnswer(h.content))) continue;
       if (h.content.length > remaining || context.length === 8) break;
       remaining -= h.content.length;
-      context.unshift(h);
+      context.unshift({...h,content:h.content.replace(/\d[\d,.]*(?=\s*(usdc|eurc|cirbtc|eth|usd)\b)/ig,'[amount]')});
     }
     return context.concat(latest);
   }
@@ -155,7 +159,8 @@
       }
       if (!done) return failure('interrupted');
       const seen=new Map(), toolCalls=[];
-      for (const {id,name,args} of calls.values()) {
+      for (const {id,name:wire,args} of calls.values()) {
+        const name=wireReads.get(wire)||wire;
         const data=JSON.parse(args || '{}');
         if (!name || !data || Array.isArray(data) || typeof data!=='object' ||
             Object.keys(data).some(k=>k.startsWith('_') || ['constructor','prototype'].includes(k)))
@@ -206,6 +211,8 @@
         return failure(code || 'provider_error');
       }
       const result=await readStream(resp.body,opts.onText);
+      const upstream=resp.headers?.get?.('X-AI-Provider');
+      if (result.completed && ['deepseek','openai','anthropic'].includes(upstream)) result.provider=upstream;
       return ctrl.signal.aborted ? failure('timeout') : result;
     } catch (err) {
       return failure(err.name==='AbortError'?'timeout':'network');
