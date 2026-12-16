@@ -288,3 +288,36 @@ it('revises the next step without replacing the swap and never carries an estima
   expect(A.followup(o)).toBe('send 9.100001 EURC to João');
   expect(submit).toHaveBeenCalledTimes(1);
 });
+
+// Run the actual proxy in workerd. A Node mock accepts redirect modes that
+// Workers reject before any request is sent. No network traffic can leave.
+it('contacts LI.FI once per request in workerd and never follows or seals a redirect',async()=>{
+  const {Miniflare}=await import('miniflare');
+  const {buildSync}=await import('esbuild');
+  const bundled=buildSync({bundle:true,format:'esm',write:false,platform:'browser',
+    stdin:{contents:"import {onRequestPost} from './functions/api/lifi/quote.js'; export default {fetch(request,env){return onRequestPost({request,env})}}",resolveDir:process.cwd()}});
+  const calls=[],s=step();
+  let redirect=false;
+  const mf=new Miniflare({modules:true,script:bundled.outputFiles[0].text,compatibilityDate:'2024-01-01',
+    bindings:{AGENT_SIGNER_PROOF_SECRET:crypto.randomUUID()},
+    outboundService:async req=>{
+      const url=new URL(req.url);calls.push(url.origin+url.pathname);
+      if(redirect)return new Response(null,{status:307,headers:{Location:'https://untrusted.invalid/'}});
+      return Response.json(s);
+    }});
+  const body=JSON.stringify({review:true,simulate:true,integrator:'elligentt',fromChain:5042,toChain:5042,
+    fromToken:addr(1),toToken:addr(2),fromAmount:'10000000',fromAddress:addr(8)});
+  const run=()=>mf.dispatchFetch('http://localhost/api/lifi/quote',{method:'POST',body});
+  try{
+    const response=await run();
+    expect(response.status).toBe(200);
+    expect((await response.json()).review.seal).toMatch(/^[0-9a-f]{64}$/);
+    redirect=true;
+    const denied=await run();
+    expect(denied.status).toBe(502);
+    const result=await denied.json();
+    expect(result).toMatchObject({ok:false,code:'UPSTREAM_REDIRECT'});
+    expect(result.review).toBeUndefined();
+    expect(calls).toEqual(['https://li.quest/v1/quote','https://li.quest/v1/quote']);
+  }finally{await mf.dispose();}
+});
