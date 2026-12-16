@@ -239,9 +239,26 @@
         !Number.isSafeInteger(mirror.index) || mirror.index<0 || mirror.index===log.index ||
         mirror.topics.length!==3 || lower(mirror.topics[1])!==from || lower(mirror.topics[2])!==to ||
         !/^0x[a-f0-9]{64}$/i.test(mirror.data) || BigInt(mirror.data)!==raw*10n**12n)) return t;
-    const known=t.tokenId && s.balances?.find(b=>b.token?.id===t.tokenId)?.token;
-    if (known && (F.token(known.symbol)!==symbol || known.isNative ||
+    const matches=t.tokenId ? s.balances?.filter(b=>b.token?.id===t.tokenId) : null;
+    if (matches?.length>1) return t;
+    const known=matches?.[0]?.token;
+    if (known && (F.token(known.symbol)!==symbol || (known.blockchain && known.blockchain!=='ARC') ||
         (known.tokenAddress && lower(known.tokenAddress)!==lower(address)))) return t;
+    // Circle can identify an Arc deposit by the native token ID and omit
+    // the token object. Require both logs and the original 18-place value.
+    // Keep the ERC-20 index as the single event key across the two views.
+    if (known?.isNative) {
+      if (outgoing || t.token!=null || !mirror || !raw || known.isNative!==true ||
+          known.decimals!==18 || t.blockchain!=='ARC' ||
+          lower(t.sourceAddress)!=='0x'+from.slice(-40) || lower(t.destinationAddress)!==who ||
+          (t.blockHeight!=null && String(t.blockHeight)!==String(receipt.blockNumber)) ||
+          (t.blockHash!=null && (!/^0x[a-f0-9]{64}$/.test(lower(t.blockHash)) ||
+            lower(t.blockHash)!==lower(receipt.blockHash))) ||
+          !Array.isArray(t.amounts) || t.amounts.length!==1 || typeof t.amounts[0]!=='string' ||
+          !/^\d+(?:\.\d{1,18})?$/.test(t.amounts[0]) || F.atomic(t.amounts[0],18)!==BigInt(mirror.data)) return t;
+      return {...t,logIndex:log.index,amounts:[F.format(BigInt(mirror.data),18)],amountSource:'arc_receipt',
+        token:{symbol,decimals:18,isNative:true,blockchain:'ARC'}};
+    }
     const token=t.token || {};
     if (!raw || (token.symbol && F.token(token.symbol)!==symbol) || token.isNative ||
         (token.blockchain && token.blockchain!=='ARC') || (token.decimals!=null && token.decimals!==decimals) ||

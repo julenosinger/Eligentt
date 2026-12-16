@@ -170,3 +170,65 @@ it.each(['amount','hash','index','removed','unknown','recipient','asset','triple
     if (fault==='native only') r.logs.pop();
     expect((await A.getTransactions()).transactions).toEqual(rows);
   });
+
+function circleDeposit(id=2) {
+  add(id,50000,true);
+  const t=rows.at(-1),r=receipts.get(t.txHash);
+  r.blockHash=word(100+id);
+  const m=addNative(r);
+  const native={id:'arc-native',symbol:'USDC',blockchain:'ARC',isNative:true,decimals:18};
+  status.balances=[{token:native,amount:'0.1961706015'},
+    {token:{id:'erc',symbol:'USDC',blockchain:'ARC',isNative:false,decimals:6,tokenAddress:address(3)},amount:'0.19617'}];
+  Object.assign(t,{tokenId:native.id,sourceAddress:address(1),destinationAddress:status.walletAddress,
+    operation:'TRANSFER',amounts:['0.05'],blockHeight:r.blockNumber,blockHash:r.blockHash});
+  return {t,r,m,native};
+}
+it('resolves Circle native token IDs for mirrored Arc deposits once in both cards and the chat subtotal',async()=>{
+  const first=circleDeposit();
+  const {t,r,m}=circleDeposit(3);
+  r.logs[1].data=word(200000);m.data=word(200000n*10n**12n);
+  t.amounts=['0.200000000000000000'];
+  rows.push({...first.t,id:'duplicate'});
+  add(4,20000);add(5,20000);
+  await A.getStatus(true);
+  const {transactions}=await A.getTransactions();
+  expect(transactions[1]).toMatchObject({token:{symbol:'USDC',decimals:18,isNative:true,blockchain:'ARC'},
+    amounts:['0.05'],amountSource:'arc_receipt',logIndex:2});
+  expect(transactions[1].token.tokenAddress).toBeUndefined();
+  expect(transactions[2].amounts).toEqual(['0.2']);
+  expect(await run('How much have I received this week?')).toContain('0.25 USDC');
+  expect(await run('Quanto enviei nesta semana?')).toContain('0.05 USDC');
+  for(const id of ['aut','aiw']){
+    await A.mount('#'+id);
+    await A.action(w.document.querySelector('#'+id+' [data-circle="history"]'));
+    const text=w.document.querySelector('#'+id+' .caw-history').textContent;
+    expect(text).toContain('0.05 USDC · Arc receipt');
+    expect(text).toContain('0.2 USDC · Arc receipt');
+  }
+  expect(t.token).toBeUndefined();
+  expect(t.amounts).toEqual(['0.200000000000000000']);
+});
+it.each(['missing mirror','precision','fraction','multiple amounts','different symbol','wrong chain','wrong contract',
+  'wrong destination','wrong source','wrong height','wrong block','duplicate token ID','conflicting metadata','no amount'])(
+  'leaves Circle native deposits unverified on %s',async fault=>{
+    const {t,r,native}=circleDeposit();
+    switch(fault) {
+      case 'missing mirror':r.logs.shift();break;
+      case 'precision':native.decimals=6;break;
+      case 'fraction':t.amounts=['0.050000000000000001'];break;
+      case 'multiple amounts':t.amounts=['0.05','0.05'];break;
+      case 'different symbol':native.symbol='EURC';break;
+      case 'wrong chain':native.blockchain='BASE';break;
+      case 'wrong contract':native.tokenAddress=address(7);break;
+      case 'wrong destination':t.destinationAddress=address(7);break;
+      case 'wrong source':t.sourceAddress=address(7);break;
+      case 'wrong height':t.blockHeight++;break;
+      case 'wrong block':t.blockHash=word(999);break;
+      case 'duplicate token ID':status.balances[1].token.id=native.id;break;
+      case 'conflicting metadata':t.token={isNative:false,decimals:6};break;
+      case 'no amount':t.amounts=[];break;
+    }
+    await A.getStatus(true);
+    expect((await A.getTransactions()).transactions[1]).toEqual(t);
+    expect(await run('How much have I received this week?')).not.toContain('0.05 USDC');
+  });
