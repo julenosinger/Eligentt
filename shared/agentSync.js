@@ -92,6 +92,9 @@
       if(seen.has(m.id))continue;
       seen.add(m.id);
       c.messages.push({role:m.role,ts:m.ts,mid:m.id,synced:true,lang:m.lang,provider:m.provider,
+        // Keep approved prose as context across devices. The DOM always
+        // receives escaped text, never markup or controls from a remote event.
+        providerText:m.role==='ai'&&m.provider&&w.AutonomaAi?.safeAnswer(m.text)&&w.AutonomaAi.historyText(m.text)?m.text:undefined,
         trace:m.trace,txHash:m.reference,content:m.role==='ai'?escape(m.text):m.text});
     }
     c.messages.sort((a,b)=>a.ts-b.ts);

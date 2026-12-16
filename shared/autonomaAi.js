@@ -238,6 +238,26 @@
     return !/(?:0x[\da-f]{40}|(?:\d[\d,.]*\s*(?:usdc|eurc|cirbtc|eth|usd|%))|(?:usdc|eurc|cirbtc|usd|eth|[$€])\s*[:=]?\s*\d|(?:your balance|seu saldo|available funds|taxa|price|preco|saldo disponivel).{0,60}\d)/.test(s)
       && !/\b(?:enviei|transferi|executei|agendei|efetuei|paguei|i (?:have )?(?:sent|paid|scheduled|executed|transferred)|successfully (?:sent|executed|scheduled)|(?:transaction|payment|transfer|swap|bridge|schedule|pagamento|operacao|transferencia|transacao|agendamento)\b.{0,36}\b(?:sent|completed?|paid|scheduled|succeeded|confirmed|successful|processed|approved|enviad[ao]|realizad[ao]|concluid[ao]|aprovad[ao]|confirmad[ao]|efetuad[ao]))\b/.test(s);
   }
+  // A model may propose several unrelated reads from earlier turns.
+  // Check the subject of *this* request before opening any private surface.
+  // Intent matching is independent of argument and identity validation.
+  function requestedRead(message,name) {
+    const s=String(message).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+    if(window.AutonomaConversation?.quotedDiscussion?.(message))return false;
+    switch(name){
+      case 'balance': return /\b(?:balances?|holdings?|funds?|assets?|portfolio|cash|available|spendable|money|worth|how much|saldos?|fundos?|ativos?|carteira de investimentos|quanto|disponivel|patrimonio|recursos|reservas?|gas|usdc|eurc|cirbtc)\b/.test(s);
+      case 'history': return /\b(?:history|activity|movements?|transfers?|transactions?|entries|records?|debits?|credits?|deposits?|withdrawals?|incoming|outgoing|inbound|outbound|spent|paid|received|sent|receipts?|payments?|historico|atividades?|movimentacoes|movimentacao|extrato|transferencias?|transacoes|transacao|depositos?|saques?|entradas?|saidas?|debitos?|creditos?|recebi|enviei|paguei|gastei|pagamentos?|comprovantes?)\b/.test(
+        s.replace(/\b(?:(?:scheduled|recurring|upcoming) payments?|payment links?|pagamentos? (?:agendados?|recorrentes?)|links? de pagamento)\b/g,' '));
+      case 'wallet_info': return /\b(?:wallets?|addresses|address|carteiras?|enderecos?|conta|network|rede|identidade|identity|deposit address)\b/.test(s);
+      case 'schedules': return /\b(?:schedul\w*|recurr\w*|upcoming|automatic|autopay|agend\w*|programad\w*|recorrent\w*|automat\w*|amanha|tomorrow)\b/.test(s);
+      case 'contacts.list': case 'contacts.get': case 'contacts.search':
+        return /\b(?:contacts?|address book|recipients?|saved|contatos?|agenda|destinatarios?|salv[oa]s?|beneficiarios?)\b/.test(s);
+      case 'queue.list': return /\b(?:queue|queued|fila|pending executions?|execucoes pendentes)\b/.test(s);
+      case 'invoices.list': return /\b(?:invoices?|billing|bills?|charges?|faturas?|cobrancas?)\b/.test(s);
+      case 'paymentLinks.list': return /\b(?:links?|billing|charges?|cobrancas?)\b/.test(s);
+      default: return false;
+    }
+  }
   function matchesRequest(message,call) {
     const F=window.AgentFinance, a=call.arguments;
     if(!F || !a || Object.keys(a).some(k=>k.startsWith('_') || /^(constructor|prototype|calldata|signature|execToken|approved)$/i.test(k)))return false;
@@ -266,5 +286,5 @@
   }
 
 
-  window.AutonomaAi = {matchesRequest,safeAnswer,chat,getProvider,setProvider,sensitive,historyText,messagesFor};
+  window.AutonomaAi = {requestedRead,matchesRequest,safeAnswer,chat,getProvider,setProvider,sensitive,historyText,messagesFor};
 })();

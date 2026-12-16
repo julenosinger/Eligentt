@@ -7,6 +7,8 @@ const traceKey=async (user,id)=>'agent-trace:v1:'+await digest(['preview',user,i
 export async function observe(stream,env,user,requestId,provider,model,start,tools){
   const reader=stream.pipeThrough(new TextDecoderStream()).getReader();
   const calls=new Map(),names=new Set((tools||[]).map(t=>t.function?.name));
+  // DeepSeek uses underscores for the registry's dotted function names.
+  const wireNames=new Map([...names].filter(n=>n?.includes('.')).map(n=>[n.replace('.', '_'),n]));
   let tail='',bytes=0,complete=false,status='incomplete';
   try{
     while(!complete){
@@ -27,7 +29,8 @@ export async function observe(stream,env,user,requestId,provider,model,start,too
           const ix=part.index??0;
           const entry=calls.get(ix)||{};
           if(part.id && /^[\w.-]{1,128}$/.test(part.id))entry.id=part.id;
-          const name=part.function?.name;
+          const rawName=part.function?.name;
+          const name=provider==='deepseek' ? (wireNames.get(rawName)||rawName) : rawName;
           if(name&&names.has(name))entry.name=name;
           if(calls.size<24)calls.set(ix,entry);
         }

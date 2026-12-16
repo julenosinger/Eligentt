@@ -3,6 +3,7 @@
 import {chromium} from 'playwright';
 import {Miniflare} from 'miniflare';
 import {serveOffline} from '../offline-assets.mjs';
+import {observe} from '../../functions/lib/agent-trace.mjs';
 import {onRequestPost} from '../../functions/api/agent-state.js';
 import assert from 'node:assert/strict';
 import {mkdirSync} from 'node:fs';
@@ -27,6 +28,17 @@ async function setup(page,profile){
   await page.route('**/*',async r=>{
     const q=r.request(),u=new URL(q.url());
     if(u.pathname==='/autonoma'&&q.isNavigationRequest())return r.fulfill({path:'public/index.html'});
+    if(u.pathname==='/api/autonoma2/chat'&&q.method()==='POST'){
+      const id=crypto.randomUUID();
+      const msg=q.postDataJSON().messages.at(-1).content;
+      const reads=msg.includes('movement')||msg.includes('eclipse');
+      const delta=reads?{tool_calls:['balance','history','invoices_list'].map((name,index)=>({
+        index,id:'call'+index,function:{name,arguments:'{}'}}))}:{content:'Block finality under consensus.'};
+      const body='data: '+JSON.stringify({choices:[{delta}]})+'\n\ndata: [DONE]\n\n';
+      await observe(new Response(body).body,env,profile.userId,id,'deepseek','fixture',Date.now(),
+        ['balance','history','invoices.list'].map(name=>({function:{name}})));
+      return r.fulfill({contentType:'text/event-stream',headers:{'X-AI-Provider':'deepseek','X-AI-Request-ID':id},body});
+    }
     if(u.pathname==='/api/agent-state'&&q.method()==='POST'){
       const request=new Request(q.url(),{method:'POST',headers:await q.allHeaders(),body:q.postData()});
       const res=await onRequestPost({request,env});
@@ -88,6 +100,38 @@ try{
   await login(second,secondLogin);
   assert.equal(await second.locator('.aut-hist-item').count(),1);
   if(path)await first.screenshot({path:path+'/session1.png'});
+  await second.evaluate(()=>{
+    document.querySelector('.aut-hist-item').click();
+    window.readCounts={balances:0,history:0};
+    CircleAgent.getBalance=async()=>{readCounts.balances++;throw Error('Unexpected balance read')};
+    CircleAgent.getTransactions=async()=>{
+      readCounts.history++;
+      return {ok:true,isPerUser:true,chainId:5042,walletId:'fixture4',walletAddress:CircleAgent.peekAddress(),transactions:[]};
+    };
+  });
+  async function query(text){
+    const replies=second.locator('#aut-messages .aut-msg.ai');
+    const count=await replies.count();
+    await second.locator('#aut-input').fill(text);
+    await second.locator('#aut-input').press('Enter');
+    await second.waitForFunction(n=>!document.querySelector('#aut-typing') &&
+      document.querySelectorAll('#aut-messages .aut-msg.ai').length>n,count);
+    return replies.last();
+  }
+  const discussion=await query('The observatory is called “Bridge 731”. Explain block finality.');
+  assert.match(await discussion.innerText(),/Block finality under consensus/);
+  await discussion.getByRole('button',{name:'Source',exact:true}).click();
+  await discussion.getByText(/Model text/).waitFor();
+  const unrelated=await query('Explain a lunar eclipse in a sentence.');
+  assert.match(await unrelated.innerText(),/specify which records/i);
+  assert.deepEqual(await second.evaluate(()=>readCounts),{balances:0,history:0});
+  const recent=await query('What was my most recent outgoing movement on Arc?');
+  assert.deepEqual(await second.evaluate(()=>readCounts),{balances:0,history:1});
+  assert.doesNotMatch(await recent.innerText(),/invoices|0\.19617/i);
+  await recent.getByRole('button',{name:'Source',exact:true}).click();
+  await recent.getByText(/Model selected balance, history, invoices\.list/).waitFor();
+  assert.equal(activity.filter(([op])=>op==='trace').length,2);
+  assert.ok(await second.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   assert.deepEqual({errors,writes,missing},{errors:[],writes:[],missing:[]});
   assert.ok(activity.filter(([op])=>op==='save').length>=2);
   console.log(JSON.stringify({tabs:3,contexts:2,profiles:2,activity,errors,writes,missing}));

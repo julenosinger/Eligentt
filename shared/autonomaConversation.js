@@ -157,7 +157,17 @@
     if(test)Object.assign(ids,{arc:5042002,ethereum:11155111,base:84532,polygon:80002,arbitrum:421614,optimism:11155420});
     return [...s.matchAll(/\b(arc|ethereum|base|polygon|optimism|arbitrum|avalanche)\b/g)].map(x=>ids[x[1]]);
   }
+  // A quoted name can include a currency, number or a command word. Keep
+  // a discussion out of every draft parser, including the legacy fallback.
+  function quotedDiscussion(message) {
+    if(/^\[CSV\]|[\r\n\t]|0x[a-f0-9]{40}/i.test(message))return false;
+    const s=fold(message);
+    const prose=s.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|«[^»\n]+»/g,' ');
+    if(prose===s || !/\b(?:apelido|apelidei|nome|expressao|titulo|metafora|nickname|named|called|title|phrase|metaphor|explain|explique)\b/.test(prose))return false;
+    return !/\b(?:send|pay|bridge|swap|schedule|transfer|envie|enviar|pague|pagamento|ponte|troque|agende|transferir|transfira|simule|quote|simulate)\b/.test(prose);
+  }
   function interpret(message,last,ctx={}) {
+    if(quotedDiscussion(message))return null;
     const s=normalized(message),lang=detect(s,last?.lang);
     if (last && last.scope!==(ctx.scope || F.scope()))last=null;
     if (/\b(?:usdt|dai|btc|wbtc|sol|doge|bnb|xrp|avax|brl|usd|eur)\b/i.test(s) && !/cotacao|preco|price/.test(s))throw Error('asset');
@@ -805,6 +815,7 @@
     ctx.lang=chat.lang=lang;
     const recalled=w.AgentMemory?.recall(message,chat,lang);
     if(recalled)return intro(recalled);
+    if(quotedDiscussion(message))return null;
     const current=()=>ctx.current() && scope===F.scope();
     try {
       if (/^(?:cancele?|cancelar|discard|descarte)\b/.test(s) && chat.documentRows){
@@ -974,6 +985,6 @@
       return html && ctx.current() && scope===F.scope()?html:notReady(t);
     }catch{return notReady(t);}
   }
-  w.AutonomaConversation=Object.freeze({toolRead,language,detect,translate,interpret,calendar,nextOccurrence,recipient,
+  w.AutonomaConversation=Object.freeze({quotedDiscussion,toolRead,language,detect,translate,interpret,calendar,nextOccurrence,recipient,
     percent,parseRows,splitPayment,chainName,rowsCard,quote,render,respond,reviewable,revalidate,readBalances,activity});
 })(window);

@@ -60737,7 +60737,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   };
 
 
-  function autUI(role, html, provider, timestamp=Date.now()) {
+  function autUI(role, html, provider, timestamp=Date.now(), trace) {
     const c = document.getElementById('aut-messages'); if(!c) return;
     const d = document.createElement('div'); d.className = 'aut-msg '+role;
     const icon = role==='ai' ? '<i class="ti ti-brain"></i>' : '<i class="ti ti-user"></i>';
@@ -60745,6 +60745,39 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     const name = role==='ai' ? (label && typeof label==='string'?'Autonoma · '+label:'Autonoma') : Conversation.translate(Conversation.language())('Você','You');
     const meta = '<div class="aut-msg-meta"><span class="aut-msg-name"'+(role==='user'?' style="color:var(--blue)"':'')+'>'+name+'</span><span class="aut-msg-time" title="Message time (local)">'+fmtTime(timestamp)+'</span></div>';
     d.innerHTML = '<div class="aut-msg-avatar">'+icon+'</div><div class="aut-msg-body">'+meta+html+'</div>';
+    // Fetch server-observed selection only on demand, for the signed-in
+    // account. A tool suggestion is neither proof of a read nor a receipt.
+    if(role==='ai' && window.AgentSync && /^[a-f0-9-]{36}$/.test(trace)){
+      const source=document.createElement('button');
+      source.type='button';source.textContent='Source';
+      source.style.cssText='border:0;background:transparent;color:inherit;font:inherit;text-decoration:underline;cursor:pointer';
+      source.setAttribute('aria-expanded','false');
+      const detail=document.createElement('div');
+      detail.style.cssText='overflow-wrap:anywhere;font-size:11px;color:var(--muted)';
+      detail.hidden=true;
+      source.onclick=async()=>{
+        detail.hidden=!detail.hidden;
+        source.setAttribute('aria-expanded',String(!detail.hidden));
+        if(detail.hidden)return;
+        const epoch=autEpoch;
+        detail.textContent='Checking source…';
+        source.disabled=true;
+        try{
+          const record=await window.AgentSync.trace(trace);
+          if(!autCurrent(epoch)||!d.isConnected)return;
+          if(record.requestId!==trace||record.status!=='complete')throw Error('Incomplete trace');
+          const names=record.events.map(e=>e.name);
+          const kind=record.selection==='model_tool'&&names.length?'Model selected '+names.join(', '):
+            record.selection==='model_text'?'Model text':'Unverified selection';
+          detail.textContent=[record.provider,record.model,kind,new Date(record.at).toISOString(),record.latencyMs+' ms',
+            'Ref '+trace.slice(0,8),'Selection only. No execution proof.'].join(' · ');
+        }catch{
+          if(autCurrent(epoch)&&d.isConnected)detail.textContent='Source unavailable or expired. Try again later.';
+        }finally{source.disabled=false}
+      };
+      d.querySelector('.aut-msg-meta').append(source);
+      d.querySelector('.aut-msg-body').append(detail);
+    }
     c.appendChild(d); c.scrollTop = c.scrollHeight;
   }
 
@@ -61044,7 +61077,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           chat.meta.asset=chat.draft.token;
           chat.meta.op=chat.draft.calendar?'schedule':chat.draft.op;
         }
-        autUI('ai',r,turn.provider); autRefreshActions(chat); autSave(); autRenderSidebar();
+        autUI('ai',r,turn.provider,Date.now(),turn.trace); autRefreshActions(chat); autSave(); autRenderSidebar();
       }catch(e){
         if(!turn.current()) return;
         autTurn=null;autHideTyping();
@@ -61396,7 +61429,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     const c=document.getElementById('aut-messages'); if(!c) return; c.innerHTML='';
     const chat=autChats.find(x=>x.id===autCurId);
     if(!chat||!chat.messages.length){c.appendChild(mkWelcome());return;}
-    for(const m of chat.messages) autUI(m.role, m.role==='user'?esc(m.content):m.content,m.provider,m.ts??null);
+    for(const m of chat.messages) autUI(m.role, m.role==='user'?esc(m.content):m.content,m.provider,m.ts??null,m.trace);
     autRefreshActions(chat);
     if(chat.draft?.submitted && chat.draft.op==='payment' && !chat.draft.calendar)
       window.AgentPayment?.track(chat.draft.submitted);
@@ -61558,6 +61591,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   /* ── Extract chat metadata from user message ── */
   function _extractChatMeta(msg){
     var meta = {title: msg.length > 35 ? msg.substring(0,35) + '...' : msg};
+    if(Conversation.quotedDiscussion(msg))return meta;
     var low = msg.toLowerCase();
     var amt = _extractNumber(msg);
     if(amt) meta.amount = amt;
@@ -62208,6 +62242,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       // All requested data stays local. A combination of independent
       // read tools is safe. Mixing reads and writes never grants authority.
       const scopedReads=['balance','history','wallet_info','schedules'];
+      if(out.toolCalls.every(c=>scopedReads.includes(c.name)||_autIsClientReadTool(c.name))){
+        const requested=out.toolCalls.filter(c=>AutonomaAi.requestedRead(msg,c.name));
+        if(!requested.length)return R.intro(t('Especifique quais dados deseja consultar.','Please specify which records you want to check.'));
+        out={...out,toolCalls:requested};
+      }
       if(out.toolCalls.some(c=>scopedReads.includes(c.name)) &&
          out.toolCalls.every(c=>scopedReads.includes(c.name)||_autIsClientReadTool(c.name))){
         const results=[];
@@ -62417,6 +62456,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     // Only fast-track when no document is loaded (preserves DocIntel CSV flow)
     var _hasDocData = !!(typeof autDocData !== 'undefined' && autDocData && autDocData.rows);
     var _fastTrack = (_isBatchCmd || _isCrossChainCmd || _hasMultiAddr) && !_hasDocData;
+    if(!_hasDocData && !_fastTrack && Conversation.quotedDiscussion(msg))
+      return (await _autAiProcess(msg,true))||_autAiUnavailable(msg);
 
     // ── Expose executeIntent globally for AgentCapabilityRouter ──
     if (typeof window.__autExecuteIntent === 'undefined') {

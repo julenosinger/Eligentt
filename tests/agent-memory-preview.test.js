@@ -159,3 +159,13 @@ it('reads only an existing, same-scope association and never initiates a job',()
   expect(clock.create).not.toHaveBeenCalled();
   expect(clock.run).not.toHaveBeenCalled();
 });
+
+it('traces canonical names for DeepSeek wire aliases without retaining arguments',async()=>{
+  const {env}=setup(),id=crypto.randomUUID();
+  const parts=['contacts_list','paymentLinks_list','history'].map((name,index)=>({index,id:'c'+index,function:{name,arguments:'private'}}));
+  const stream=new Response('data: '+JSON.stringify({choices:[{delta:{tool_calls:parts}}]})+'\n\ndata: [DONE]\n\n').body;
+  await observe(stream,env,'account',id,'deepseek','fixture',Date.now(),['contacts.list','paymentLinks.list','history'].map(name=>({function:{name}})));
+  const trace=await readTrace(env,'account',id);
+  expect(trace.events.map(e=>e.name)).toEqual(['contacts.list','paymentLinks.list','history']);
+  expect(JSON.stringify(trace)).not.toContain('private');
+});
