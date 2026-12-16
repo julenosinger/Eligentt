@@ -1,3 +1,4 @@
+import { reviewQuote } from '../agent-signer/_route.mjs';
 /**
  * LI.FI — quote proxy (server-side only).
  * ═══════════════════════════════════════════════════════════════════════
@@ -117,9 +118,14 @@ export async function onRequestPost(context) {
 
   let upstream;
   try {
-    upstream = await fetch(LIFI_BASE + '/quote?' + params.toString(), { method: 'GET', headers });
+    // workerd accepts manual/follow. Never send provider headers to another
+    // origin or attest a response reached through an upstream redirect.
+    upstream = await fetch(LIFI_BASE + '/quote?' + params.toString(), { method: 'GET', headers, redirect:'manual' });
+    if (upstream.status >= 300 && upstream.status < 400) {
+      return json({ ok: false, error: 'Unexpected LI.FI redirect', code: 'UPSTREAM_REDIRECT' }, 502, env, request);
+    }
   } catch (e) {
-    return json({ ok: false, error: 'LI.FI upstream unreachable: ' + (e.message || e), code: 'UPSTREAM_UNAVAILABLE' }, 502, env, request);
+    return json({ ok: false, error: 'LI.FI upstream unreachable', code: 'UPSTREAM_UNAVAILABLE' }, 502, env, request);
   }
 
   if (upstream.status === 404) {
@@ -133,5 +139,10 @@ export async function onRequestPost(context) {
     return json({ ok: false, error: (data && data.message) || 'LI.FI quote failed', code }, 502, env, request);
   }
 
+  // Keep ordinary quotes independent of Circle signing availability.
+  if (body.review === true && body.fromChain === 5042) {
+    const review = await reviewQuote(env, body, data);
+    return json({ ok: true, data, review }, 200, env, request);
+  }
   return json({ ok: true, data }, 200, env, request);
 }

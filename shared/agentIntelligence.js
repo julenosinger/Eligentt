@@ -9,11 +9,11 @@
     ['Wallet information','wallet_info','aiwallet','READ'],
     ['Transaction history','history','aiwallet','READ ANALYZE TRACK'],
     ['Send Assets','send','send','SIMULATE PREPARE'],
-    ['Batch Payments','batch','batch','ANALYZE SIMULATE PREPARE'],
+    ['Batch Payments','batch','batch','ANALYZE SIMULATE PREPARE TRACK'],
     ['Payment Links','paymentLinks.list','invoices','READ PREPARE TRACK'],
     ['Invoices','invoices.list','invoices','READ PREPARE TRACK'],
-    ['Swap','swap','swap','QUOTE PREPARE'],
-    ['Bridge','bridge','bridge','QUOTE PREPARE'],
+    ['Swap','swap','swap','QUOTE SIMULATE PREPARE TRACK'],
+    ['Bridge','bridge','bridge','QUOTE SIMULATE PREPARE TRACK'],
     ['Capital Hub','capital','capital-hub','READ TRACK'],
     ['Circle Gateway','gateway','capital-hub','READ TRACK'],
     ['Schedule','schedules','schedule','READ PREPARE TRACK'],
@@ -27,6 +27,8 @@
     ['x402 Payments','x402','send','READ'],
     ['AI Smart Wallet','wallet','aiwallet','READ AUTHORIZE EXECUTE TRACK']
   ].map(([label,key,page,ops])=>Object.freeze({label,key,page,ops:Object.freeze(ops.split(' ')),
+    // Only a wallet can execute. These proposal tools request a wallet review.
+    requiresWalletReview:['batch','swap','bridge'].includes(key),
     moduleOnly:['templates','reports','tax','liquidity','rwa','x402'].includes(key)})));
   // The backend still owns the actual model tool definitions. Only the
   // matching subset may read local data, with independently typed arguments.

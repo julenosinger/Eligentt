@@ -234,7 +234,8 @@
     try {
       vres = az.validateExecution({
         operation: operation, amount: amount, asset: asset,
-        network: network, destination: destination || '', contract: ''
+        network: network, destination: destination || '', contract: intent.contract || '',
+        ...(intent.authId ? {authId:intent.authId,recipients:intent.recipients}: {})
       });
     } catch (e) { return _block('authorization_error'); }
     if (vres?.wrongWallet) return _block('user_wallet_mismatch');
@@ -278,10 +279,10 @@
     try {
       pReport = pol.validateExecution({
         operation: operation, amount: amount, asset: asset, network: network,
-        contract: '', destination: '',
+        contract: intent.contract || '', destination: destination || '',
         simulationHash: intent.simulationHash || null,
         authId: auth.id, maxRiskLevel: auth.maxRiskLevel || 'MEDIUM',
-        estimatedGas: 0.01, slippage: null
+        estimatedGas: intent.estimatedGas ?? 0.01, slippage: intent.slippage ?? null
       });
     } catch (e) { return _block('policy_error'); }
     if (!pReport || !pReport.valid) {

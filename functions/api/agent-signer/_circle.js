@@ -160,6 +160,15 @@ async function createContractExecution(env, req) {
     feeLevel: 'MEDIUM',
     entitySecretCiphertext,
   };
+  if (req.abiFunctionSignature === '@reviewed-li.fi') {
+    if (!isReviewedRouter(req.contractAddress) || !req.reviewed || req.value)
+      throw Error('Invalid reviewed route');
+    // Circle expects either callData or an ABI. Wrapping router calldata in
+    // execute(bytes) changes its selector and invalidates the reviewed step.
+    delete body.abiFunctionSignature;
+    delete body.abiParameters;
+    body.callData = req.abiParameters[0];
+  }
   if (req.value && req.value !== '0x0' && req.value !== '0') body.value = req.value;
 
   const resp = await fetch(W3S_BASE + '/developer/transactions/contractExecution', {
@@ -278,6 +287,8 @@ async function getReceipt(chainId, txHash) {
 
 // Known/allowlisted contracts (mirror functions/api/shared-config.mjs SIGN_ALLOWLIST,
 // lowercased). A contractExecution request may ONLY target one of these.
+const LI_FI_DIAMOND = '0xa4072583658fae592a3506a42431cb6316a8d40b'; // arc-studio-allow-onchain-literal
+export function isReviewedRouter(target) { return typeof target==='string' && target.toLowerCase()===LI_FI_DIAMOND; }
 const SIGN_ALLOWLIST = [
   '0x3600000000000000000000000000000000000000', // USDC
   '0xbef5f6d51cb62b58e6a8f77868681825c6fe21c1', // EURC
@@ -292,7 +303,7 @@ const SIGN_ALLOWLIST = [
   '0xfd78ee919681417d192449715b2594ab58f5d002', // CCTP TokenMinter
   '0x5294e9927c3306dcbadb03fe70b92e01ccede505', // Memo
   '0x0000000000000000000000000000000000000001', // SwapRouter // arc-studio-allow-onchain-literal
-  '0xa4072583658fae592a3506a42431cb6316a8d40b', // LI.FI Diamond (Arc Mainnet) // arc-studio-allow-onchain-literal
+  LI_FI_DIAMOND, // LI.FI Diamond (Arc Mainnet) // arc-studio-allow-onchain-literal
 ].map((a) => a.toLowerCase());
 
 const KNOWN_CONTRACTS = {

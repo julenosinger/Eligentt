@@ -38,6 +38,7 @@ import {
   mapStructuredRequest, createContractExecution, fetchNonce,
 } from './_circle.js';
 import {coordinate} from '../../lib/agent-state.mjs';
+import { reviewedDescriptor } from './_route.mjs';
 import { verifyProof, consumeProof, proofAvailable } from './_proof.mjs';
 import { isPaused, getExecution, reserveNonce, releaseNonce, recordExecution, audit, hashRequest } from './_execution.mjs';
 import { check as breakerCheck, guard as breakerGuard } from '../core/circuit-breaker.mjs';
@@ -130,7 +131,9 @@ export async function onRequestPost(context) {
 
   let descriptor;
   try {
-    descriptor = mapStructuredRequest(body.request);
+    descriptor = body.request?.type==='reviewedQuote'
+      ? await reviewedDescriptor(env,{...body,amount:p.amount,destination:p.destination},serverWallet)
+      : mapStructuredRequest(body.request);
   } catch (e) {
     return err('Invalid structured request: ' + (e.message || e), 400, env, request);
   }
@@ -220,6 +223,7 @@ export async function onRequestPost(context) {
   let circleRes;
   try {
     circleRes = await breakerGuard(env, 'circle', () => createContractExecution(env, {
+      reviewed: body.request?.type==='reviewedQuote',
       walletIdOverride: creds.walletId,
       idempotencyKey,
       contractAddress: descriptor.contractAddress,

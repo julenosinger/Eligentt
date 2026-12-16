@@ -130,6 +130,8 @@
 <script src="/shared/agentMemory.js"></script>
 <script src="/shared/autonomaAi.js"></script>
 <script src="/shared/agentIntelligence.js"></script>
+<script src="/shared/agentRouteReview.js"></script>
+<script src="/shared/agentOrchestration.js"></script>
 <script src="/shared/autonomaConversation.js"></script>
 <script src="/shared/autonomaAgentBrain.js"></script>
 <script src="/shared/agentCapabilityRouter.js"></script>
@@ -8539,6 +8541,20 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
   #page-swap.swp-standard.swp-routes .swp-side-col > .swp-info-col{flex:0 0 auto}
 }
 /* Stacked (<=960px): the selector keeps its own max-height + inner scroll (unchanged), only the scrollbar look is shared */
+</style>
+<style>
+#aut-messages .aut-route{box-sizing:border-box;width:min(100%,440px);max-width:100%;min-width:0;border:1px solid var(--border);border-radius:12px;margin:8px 0 3px;padding:12px;font-size:12px;line-height:1.5;overflow-wrap:anywhere;white-space:normal}
+#aut-messages .aut-route-row{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:6px;align-items:baseline;padding:3px 0}
+#aut-messages .aut-route-row strong{font-weight:500;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#aut-messages .aut-route-row span,#aut-messages .aut-route small{color:var(--muted)}
+#aut-messages .aut-route-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+#aut-messages .aut-route button{white-space:normal;max-width:100%;min-height:32px}
+#aut-messages .aut-route summary{cursor:pointer;margin:6px 0}
+#aut-messages .aut-route a{display:block;white-space:normal;word-break:break-all;color:var(--blue)}
+#aut-messages .aut-route-note{border-left:2px solid var(--blue);padding-left:7px;margin:6px 0}
+#aut-messages .aut-route progress{width:100%;height:5px}
+#aut-messages .aut-route-list{max-height:210px;overflow-y:auto;padding-left:23px;overscroll-behavior:contain}
+@media(max-width:430px){#aut-messages .aut-route{padding:8px}#aut-messages .aut-route button{flex:1 1 90px}}
 </style>
 </head>
 <body>
@@ -41143,7 +41159,7 @@ function updateQueueStats() {
 }
 
 function gatherQueueTasks() {
-  var tasks = [];
+  var tasks = window.autRouteQueue?.()||[];
   if (typeof ExecutionQueue !== 'undefined' && ExecutionQueue.getAll) {
     var eq = ExecutionQueue.getAll();
     eq.forEach(function(t) { tasks.push({
@@ -41190,6 +41206,11 @@ function renderQueue() {
   var statusColor = { pending: 'var(--yellow)', processing: 'var(--blue)', running: 'var(--blue)', completed: 'var(--green)', confirmed: 'var(--green)', failed: 'var(--red)', reverted: 'var(--red)', cancelled: 'var(--muted2)' };
   tbody.innerHTML = filtered.map(function(t) {
     var sc = statusColor[t.status] || 'var(--muted2)';
+    if(t.route){
+      const cells=[t.id,t.type,t.recipient,t.amount+' '+t.asset,t.status,t.progress+'%'];
+      return '<tr>'+cells.map(x=>'<td>'+String(x).replace(/[&<>"']/g,'')+'</td>').join('')+
+        '<td><button class="btn" onclick="autOpenRoute(\''+t.id+'\')">View in chat</button></td></tr>';
+    }
     var pgPct = t.progress || 0;
     return '<tr><td style="font-size:8.5px;font-family:monospace;color:var(--muted2)">' + t.id + '</td><td><span style="font-size:8px;padding:2px 6px;background:rgba(79,142,247,.1);border:1px solid rgba(79,142,247,.2);border-radius:3px;color:var(--blue)">' + (t.type || 'task') + '</span></td><td style="font-size:9px">' + (t.recipient || '—') + '</td><td style="font-weight:600">' + (Number(t.amount) || 0).toFixed(2) + ' USDC</td><td><span style="color:' + sc + ';font-weight:600;font-size:8.5px">' + t.status + '</span></td><td><div style="background:rgba(255,255,255,.05);border-radius:3px;height:4px;width:50px;overflow:hidden"><div style="background:linear-gradient(90deg,var(--blue),var(--teal));height:100%;width:' + pgPct + '%"></div></div></td><td><div style="display:flex;gap:3px"><button class="btn" style="padding:2px 5px;font-size:8px" onclick="queueRetry(\'' + t.id + '\')" title="Retry"><i class="ti ti-refresh"></i></button><button class="btn" style="padding:2px 5px;font-size:8px;color:var(--red)" onclick="queueCancel(\'' + t.id + '\')" title="Cancel"><i class="ti ti-x"></i></button></div></td></tr>';
   }).join('');
@@ -60706,8 +60727,132 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     const detail=node.sourceDetail;
     if(detail)body.append(detail);
   }
+  // Cards are re-rendered from the local encrypted conversation, never from
+  // model text or server-synchronized HTML. No action exists on an archived quote.
+  const autChecks=new Map();
+  function autFlowUI(chat){
+    const scope=autScope;
+    const belongs=o=>scope===autScope&&scope===autStorageKey()&&autChats.includes(chat)&&
+      chat.operations?.includes(o)&&o.scope===AgentFinance.scope();
+    const current=o=>belongs(o)&&autCurId===chat.id&&o.id===chat.operationId&&!autTurn&&!reviewing&&!chat.archived&&
+      (!o.documentId||!o.rows.some(row=>{
+        const lock=_autDocDispatched[o.documentId+':'+row.sourceIndex];
+        return lock&&lock!==o.id;
+      }));
+    const save=async o=>{
+      if(!belongs(o))return;
+      if(o.submitted&&o.documentId&&o.submitted.phase==='transfer'){
+        for(const row of o.rows)if(row.sourceIndex!=null)_autDocDispatched[o.documentId+':'+row.sourceIndex]=o.id;
+      }
+      if(o.sourceConfirmed&&o.wallet==='personal'&&o.submitted?.hash){
+        const hash=o.submitted.hash;
+        if(o.op==='swap')swpLocalRecord({txHash:hash,tokenIn:o.token,tokenOut:o.output,amountIn:o.amount,amountOut:o.received,
+          chainId:o.source,provider:o.review.provider,status:'done',timestamp:o.submitted.time,explorerBase:getChainById(o.source)?.explorer});
+        if(o.op==='bridge')updateBridgeHistory(o.id,{txHash:hash,fromChain:o.source,toChain:o.destination,amount:o.amount,
+          token:o.token,recipient:o.to||o.owner,txHashDst:o.destinationHash,status:o.destinationHash?'completed':'pending',timestamp:o.submitted.time});
+        // logToReports also resolves a manual schedule and coerces all assets
+        // to USDC. Route receipts instead stay in the scoped chat and Queue.
+      }
+      if(o.state==='Completed'&&!o.refreshed){
+        o.refreshed=true;
+        Promise.allSettled(o.wallet==='circle'?[CircleAgent.refreshCard(),CircleAgent.getTransactions({resolveAmounts:false})]:
+          [typeof refreshBalances==='function'?refreshBalances():Promise.resolve()]).then(results=>{
+          if(results.some(r=>r.status==='rejected'))console.warn('Refresh wallet history to verify the latest activity.');
+        });
+      }
+      if(chat.id===autCurId)autFlowCards(chat);
+      if(await autSave()!==true)throw Error('storage');
+      if(document.querySelector('#page-queue.active'))renderQueue();
+    };
+    const track=async(o,iteration=0)=>{
+      if(!belongs(o)||AgentRouteReview.terminal(o.state))return;
+      const prior=autChecks.get(o.id);
+      if(prior?.pending)return;
+      clearTimeout(prior?.timer);
+      autChecks.set(o.id,{pending:true});
+      try{await AgentRouteReview.track(o,()=>belongs(o),()=>save(o));}
+      catch{if(belongs(o))console.warn('Check transaction status and local storage.');}
+      finally{
+        autChecks.delete(o.id);
+        if(belongs(o)&&o.submitted&&!AgentRouteReview.terminal(o.state)&&iteration<12){
+          const timer=setTimeout(()=>track(o,iteration+1),Math.min(30000,3000*2**iteration));
+          autChecks.set(o.id,{timer});
+        }
+      }
+    };
+    return {current,save,track,
+      compose:(o,text)=>{
+        const box=document.getElementById('aut-input');
+        if(!box||box.value||!belongs(o)||autCurId!==chat.id||autTurn||reviewing||chat.archived)return false;
+        box.value=text;box.focus();window.autGrowComposer();return true;
+      },
+      command:(o,command)=>{if(current(o))window.autonomaSendQuick(command);},
+      input:(o,add)=>{
+        if(!current(o))return;
+        const box=document.getElementById('aut-input');
+        if(!box.value)box.value=add?'Add ':o.rows?'Change row ':'Change amount to ';
+        box.focus();
+      }};
+  }
+  // Read-only projection. Opening the queue must not enqueue an executable
+  // task, re-run a batch or mark a scheduled payment as paid.
+  window.autRouteQueue=function(){
+    if(!autScope||autScope!==autStorageKey())return [];
+    const scope=AgentFinance.scope();
+    return autChats.flatMap(chat=>(chat.operations||[]).flatMap(o=>{
+      if(o.scope!==scope||!o.submitted||!/^[0-9a-f-]{36}$/.test(o.id)||!['batch','bridge','swap'].includes(o.op)||
+          !AgentFinance.token(o.token)||!/^\d+(?:\.\d+)?$/.test(o.amount))return [];
+      const status=({Completed:'confirmed',Cancelled:'cancelled',Failed:'failed'})[o.state]||'processing';
+      return [{route:true,id:o.id,type:o.op,recipient:o.rows?o.rows.length+' recipients':shortAddr(o.to||o.owner),
+        amount:o.amount,asset:AgentFinance.token(o.token),status,progress:status==='confirmed'?100:o.sourceConfirmed?50:0}];
+    }));
+  };
+  window.autOpenRoute=function(id){
+    const chat=autChats.find(c=>c.operations?.some(o=>o.id===id&&o.scope===AgentFinance.scope()));
+    if(!chat||autScope!==autStorageKey())return;
+    showPage('autonoma');window.autSelectChat(chat.id);
+    const node=[...document.querySelectorAll('#aut-messages [data-flow]')].find(d=>d.dataset.flow===id&&d.querySelector('.aut-route'));
+    node?.scrollIntoView({block:'center'});
+  };
+  function autFlowCards(chat){
+    if(!chat?.operations?.length||chat.id!==autCurId)return;
+    const ui=autFlowUI(chat),seen=new Set();
+    for(const d of Array.from(document.querySelectorAll('#aut-messages .aut-msg.ai[data-flow]')).reverse()){
+      const o=chat.operations.find(x=>x.id===d.dataset.flow&&x.scope===AgentFinance.scope());
+      let card=d.querySelector('.aut-route');
+      if(!o||seen.has(o.id)){card?.remove();continue;}
+      seen.add(o.id);
+      if(!card){card=document.createElement('section');d.querySelector('.aut-msg-body').append(card);}
+      AgentOrchestration.render(card,o,ui);
+    }
+  }
+  window.autImportReview=function(){
+    const chat=autChats.find(c=>c.id===autCurId),doc=autDocData;
+    if(!chat||!doc||autTurn||reviewing||doc.scope!==AgentFinance.scope()||autScope!==autStorageKey())return;
+    try{
+      if(doc.summary.errors?.length||!doc.rows?.length||doc.readOnly||doc.format==='pdf'||doc.previewOnly||
+        doc.rows.some((r,i)=>_autDocDispatched[doc.requestId+':'+i]))throw Error('document');
+      const existing=chat.operations?.find(o=>o.documentId===doc.requestId);
+      if(existing){autFlowCards(chat);return;}
+      const rows=doc.rows.map((r,i)=>{
+        const net=Object.values(CHAIN_REGISTRY).find(n=>n.id===r._chain);
+        if(!net||net.chainId!==AgentFinance.chain()||!r._token||!r._amount)throw Error('network');
+        return {...AgentFinance.normalize({addr:r.address,token:r._token,amount:r._amount}),
+          chainId:net.chainId,sourceIndex:i};
+      });
+      const o={op:'batch',id:crypto.randomUUID(),rev:1,documentId:doc.requestId,scope:doc.scope,source:AgentFinance.chain(),
+        rows,wallet:'choose',lang:chat.lang,events:[],state:'Draft'};
+      AgentOrchestration.summarize(o);AgentOrchestration.finish(o);
+      (chat.operations||=[]).push(o);chat.operationId=o.id;
+      const reply={role:'ai',content:R.intro('Check the imported rows and select a source wallet.'),ts:Date.now(),
+        flowId:o.id,observed:[{name:'batch',outcome:'imported for review'}]};
+      chat.messages.push(reply);autUI('ai',reply.content,null,reply.ts,null,reply);autFlowCards(chat);autSave();
+    }catch{autUI('ai',R.intro('Check invalid, pending or unsupported rows in the original document before preparing a batch.'));}
+  };
+
   function autRefreshActions(chat){
     if(!chat || chat.id!==autCurId || autScope!==autStorageKey())return;
+    autFlowCards(chat);
     autReceiptCards(chat);
     const d=chat.draft;
     const nodes=document.querySelectorAll('#aut-messages button[onclick^="autReviewDraft("]');
@@ -60806,6 +60951,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     d.innerHTML = '<div class="aut-msg-avatar">'+icon+'</div><div class="aut-msg-body">'+meta+html+'</div>';
     // Fetch server-observed selection only on demand, for the signed-in
     // account. A tool suggestion is neither proof of a read nor a receipt.
+    if(message?.flowId)d.dataset.flow=message.flowId;
     if(message?.review){d.dataset.review=message.review;d.dataset.rev=message.rev;}
     const hasTrace=window.AgentSync&&/^[a-f0-9-]{36}$/.test(trace);
     if(role==='ai' && (hasTrace||message?.observed?.length||message?.review)){
@@ -60822,9 +60968,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         source.setAttribute('aria-expanded',String(!detail.hidden));
         if(detail.hidden)return;
         const epoch=autEpoch;
-        const local=(message?.observed||[]).map(o=>'Called '+o.name+' · '+o.outcome);
+        const local=(message?.observed||[]).map(o=>(message?.flowId?'Local step · ':'Called ')+o.name+' · '+o.outcome);
         const receipt=message?.receipt;
-        local.push(receipt?.confirmed&&/^0x[a-f0-9]{64}$/i.test(receipt.hash)?'Confirmed · Arc receipt '+receipt.hash:
+        const operation=message?.flowId&&autChats.find(c=>c.id===autCurId)?.operations?.find(o=>o.id===message.flowId&&o.scope===AgentFinance.scope());
+        if(operation)local.push(...AgentOrchestration.source(operation));
+        else local.push(receipt?.confirmed&&/^0x[a-f0-9]{64}$/i.test(receipt.hash)?'Confirmed · Arc receipt '+receipt.hash:
           receipt?'Wallet · '+receipt.state:'No financial execution evidence');
         if(!hasTrace){detail.textContent=['Local application',...local].join(' · ');return;}
         detail.textContent='Checking source…';
@@ -60888,7 +61036,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     const epoch=autEpoch;
     const turn={chat,msg,controller:new AbortController(),
       current:()=>autTurn===turn && autCurrent(epoch) && chat.id===autCurId};
-    autTurn=turn;
+    autTurn=turn;delete chat.flowReply;
     return turn;
   }
   function legacyChatKey() {
@@ -61140,6 +61288,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         if(chat.draft?.op==='payment'&&r?.includes("autReviewDraft('"+chat.draft.id+"',"+chat.draft.rev+")")){
           reply.review=chat.draft.id;reply.rev=chat.draft.rev;
         }
+        if(chat.flowReply){reply.flowId=chat.flowReply;delete chat.flowReply;}
         chat.messages.push(reply);
         // A response, even one containing the word "sent", is not a receipt.
         chat.meta=chat.meta||{};
@@ -61515,6 +61664,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if(!chat||!chat.messages.length){c.appendChild(mkWelcome());return;}
     for(const m of chat.messages) autUI(m.role, m.role==='user'?esc(m.content):m.content,m.provider,m.ts??null,m.trace,m);
     autRefreshActions(chat);
+    if(chat.operations)for(const o of chat.operations){
+      if(o.scope===AgentFinance.scope()&&!AgentRouteReview.terminal(o.state)&&
+        (o.submitted||['Awaiting authorization','Awaiting signature'].includes(o.state))&&!autChecks.has(o.id))
+        autFlowUI(chat).track(o);
+    }
     if(chat.draft?.submitted && chat.draft.op==='payment' && !chat.draft.calendar)
       window.AgentPayment?.track(chat.draft.submitted);
   }
@@ -61732,7 +61886,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       const iv=crypto.getRandomValues(new Uint8Array(12));
       const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(chats)));
       localStorage.setItem(scope,JSON.stringify({v:1,iv:Array.from(iv).join(','),ct:Array.from(new Uint8Array(ct)).join(',')}));
-    }).catch(()=>console.warn('Autonoma history could not be saved'));
+      return true;
+    }).catch(()=>{console.warn('Autonoma history could not be saved');return false;});
     return autWrites;
   }
   async function autLoad(scope,epoch,target){
@@ -62383,8 +62538,16 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         case 'history':
         case 'schedules':
           return Conversation.activity(name,t,{lang:turn?.chat.lang,schedules:autScopedSchedules});
-        case 'routes':
-          return R.intro(t('Informe os ativos, as redes e o valor para consultar rotas.','Specify the assets, networks and amount to request routes.'));
+        case 'routes': {
+          let live;
+          try{
+            live=await AgentOrchestration.modelQuote(msg,args,turn.current,(key,result)=>autObservation(turn,key,result));
+          }catch{autObservation(turn,'routes','unavailable');}
+          if(!turn.current())return null;
+          if(!live)return R.intro(t('Sem cotação verificada. Confira os ativos, as redes, a carteira e o valor.','No verified quote. Check assets, networks, wallet and amount.'));
+          return R.intro(t('Estimativa do provedor','Provider estimate')+' · '+live.estimated+' '+live.asset+
+            ' · '+t('mínimo','minimum')+' '+live.minimum+' '+live.asset+' · '+t('Nenhum envio.','Nothing submitted.'));
+        }
         case 'send':
           intent = 'SEND_PAYMENT';
           params = { amount: args.amount, token: args.token, address: args.to || args.recipient };
@@ -62495,7 +62658,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   async function autLocalResponse(msg,requestTurn){
       // A document row is data only. Recompute the plan from exact amounts,
       // keep the original network and never edit an already dispatched batch.
-      if(autDocData?.rows && /^(?:(?:corrija|altere|change|correct)\s+)?(?:a )?(?:linha|row)\s+\d+/i.test(msg)){
+      if(!requestTurn.chat.operations?.some(o=>o.documentId===autDocData?.requestId&&o.documentId&&o.id===requestTurn.chat.operationId)&&autDocData?.rows && /^(?:(?:corrija|altere|change|correct)\s+)?(?:a )?(?:linha|row)\s+\d+/i.test(msg)){
         const edit=msg.match(/(?:linha|row)\s+(\d+)\s*(?:para |to |: *)?(.+)$/i);
         const batch=edit && Conversation.parseRows(edit[2],RecipientRegistry.list());
         const i=Number(edit?.[1])-1,doc=autDocData;
@@ -62516,6 +62679,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       }
       return Conversation.respond(msg,{
         chat:requestTurn.chat,current:requestTurn.current,
+        track:o=>autFlowUI(requestTurn.chat).track(o),
         archives:()=>requestTurn.current()&&autScope===autStorageKey()?autChats:[],
         mark:(name,outcome)=>autObservation(requestTurn,name,outcome),
         discuss:()=>{requestTurn.discuss=true;},
@@ -64907,6 +65071,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         (items.length ? R.sep() + R.section('Preview ('+(items.length+more)+' entries)') + '<table style="width:100%;font-size:8.5px;border-collapse:collapse">' + entryHtml + (more > 0 ? '<tr><td colspan="5" style="padding:4px;text-align:center;color:var(--muted2);font-size:8.5px">+ '+more+' more entries...</td></tr>' : '') + '</table>' : '') +
         planHtml,
         R.actions.apply(null, [
+          {icon:'list',label:'Review batch in chat',cls:'',action:'autImportReview()'},
           {icon:'bolt',label:'Execute Now',cls:'primary',action:"autDocExecute('execute')"},
           {icon:'calendar-event',label:'Schedule',cls:'',action:"autDocExecute('schedule')"},
           {icon:'repeat',label:'Recurring',cls:'',action:"autDocExecute('recurring')"},

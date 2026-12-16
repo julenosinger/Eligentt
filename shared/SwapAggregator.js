@@ -249,6 +249,7 @@
           fromChainId: lifiFromChain,
           toChainId:   lifiToChain,
           fromAddress: opts.userAddress,
+          ...(opts.review===true?{review:true,toAddress:opts.userAddress}:{}),
         })
       : Promise.resolve({ source: 'lifi', ok: false, error: isCrossChain ? 'USE_GETROUTES' : 'LIFI_UNAVAILABLE' });
 

@@ -180,7 +180,7 @@
 
   // Charge a permission only once. A pending Circle operation occupies its
   // allowance until a receipt or a definite pre-submission rejection resolves it.
-  function checkHold(id,key){
+  function checkHold(id,key,operation='payment'){
     if(id?.startsWith('srv-')){
       const a=projected().find(g=>g.id===id);
       return !!(holds.get(key)===id&&a?.status==='active'&&a.expiresAt>Date.now()&&ownerMatches(a));
@@ -188,7 +188,7 @@
     const list=JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
     const a=list.find(x=>x.id===id);
     return !!(a?.holds?.[key] && a.status==='active' && a.expiresAt>Date.now() &&
-      ownerMatches(a) && checkOperationPermission(a,'payment'));
+      ownerMatches(a) && checkOperationPermission(a,operation) && (a.holds[key].operation||'payment')===operation);
   }
   function reserve(id,key,opts){
     authorizations=JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
@@ -200,7 +200,7 @@
       holds.set(key,id);return true;
     }
     if(a.holds?.[key] || a.settled?.[key])throw Error('Transaction already submitted');
-    const next={...a,holds:{...a.holds,[key]:{amount:opts.amount,at:Date.now()}}};
+    const next={...a,holds:{...a.holds,[key]:{amount:opts.amount,at:Date.now(),operation:opts.operation||'payment'}}};
     const list=authorizations.map(x=>x===a?next:x);
     persist(list); authorizations=list;
     return true;
@@ -228,7 +228,7 @@
     }
     const list=authorizations.map(x=>x===a?n:x);
     persist(list);authorizations=list;
-    recordAuthHistory(a.id,confirmed?'USED':'RELEASED','payment '+amount);
+    recordAuthHistory(a.id,confirmed?'USED':'RELEASED',(a.holds[key].operation||'payment')+' '+amount);
     return true;
   }
 
