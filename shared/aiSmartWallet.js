@@ -1713,7 +1713,7 @@
         }
       } catch (_e) { /* ignore */ }
       const take = hashes.slice(0, 8);
-      if (!take.length) { gasCache = { at: Date.now(), text: 'no on-chain txs yet', running: false }; const el0 = $id('aiw-stat-gas'); if (el0) el0.textContent = gasCache.text; return; }
+      if (!take.length) { gasCache = { at: Date.now(), text: 'no local receipts', running: false }; const el0 = $id('aiw-stat-gas'); if (el0) el0.textContent = gasCache.text; return; }
       let total = 0n;
       let counted = 0;
       for (let i = 0; i < take.length; i++) {
@@ -1751,7 +1751,7 @@
       stat('Executed', executed, 'var(--green)') +
       stat('Failed / Rejected', failed, failed ? 'var(--red)' : 'var(--text)') +
       stat('Pending', pending, pending ? 'var(--yellow)' : 'var(--text)') +
-      stat('On-chain Txs', onchain, 'var(--blue)') +
+      stat('Local On-chain Txs', onchain, 'var(--blue)') +
       stat('Agent Audit Ops', auditTotal, 'var(--purple)') +
       '<div style="flex:1.6;min-width:150px;background:rgba(0,0,0,.18);border:1px solid var(--border);border-radius:6px;padding:8px"><div class="st-lbl">Gas Spent (real, from receipts)</div><div id="aiw-stat-gas" style="font-size:11px;font-weight:600;color:var(--teal);margin-top:2px">calculating…</div></div>';
     computeGasSpent();
@@ -2626,11 +2626,11 @@
       (upcoming.length ? upcoming.map(function (s) {
         return '<div style="font-size:8.5px;color:var(--muted2);padding:3px 0">▸ ' + esc(new Date(s.nextRun).toLocaleString() + ' · ' + s.amount + ' ' + s.token + ' · ' + s.type) + '</div>';
       }).join('') : '<div style="font-size:8.5px;color:var(--muted2);padding:3px 0">None scheduled.</div>') + '</div>';
-    html += '<div><div class="st-lbl">Recent Transactions</div>' +
+    html += '<div><div class="st-lbl">Recent Local Transactions</div>' +
       (recentTx.length ? recentTx.map(function (h) {
         return '<div style="font-size:8.5px;color:var(--muted2);padding:3px 0">▸ ' + esc(new Date(h.at).toLocaleTimeString() + ' · ' + (h.op || h.kind) + ' · ' + (h.amount || '') + ' ' + (h.token || '')) +
           ' <a href="' + explorerTx(h.txHash) + '" target="_blank" rel="noopener" style="color:var(--blue);text-decoration:none">' + esc(short(h.txHash)) + '</a></div>';
-      }).join('') : '<div style="font-size:8.5px;color:var(--muted2);padding:3px 0">No on-chain transactions yet.</div>') + '</div>';
+      }).join('') : '<div style="font-size:8.5px;color:var(--muted2);padding:3px 0">No local transactions.</div>') + '</div>';
     html += '</div>';
     box.innerHTML = html;
     gasStatus(false).then(function (g) {
@@ -3449,7 +3449,8 @@
         '<span style="color:' + col + ';text-transform:uppercase;flex-shrink:0">' + esc(h.kind + ':' + h.status) + '</span>' +
         '<span style="color:var(--muted2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc((h.intentId || h.schedId || h.op || '') + (h.op && h.intentId ? ' · ' + h.op : '') + (h.amount ? ' · ' + h.amount + ' ' + (h.token || '') : '') + extraMeta + (h.reason ? ' · ' + h.reason : '')) + txLink + '</span></div>';
     });
-    if (!html) html = '<div style="font-size:9.5px;color:var(--muted2)">No AI wallet activity yet.</div>';
+    if (!html) html = '<div style="font-size:9.5px;color:var(--muted2)">No local AI wallet activity.</div>';
+    html = '<button class="btn" type="button" style="font-size:9px" onclick="CircleAgent.openHistory()">Circle transaction history</button>' + html;
     if (audit.length) {
       html += '<div class="st-lbl" style="margin-top:8px">Agent Audit Trail (shared engine)</div>';
       audit.forEach(function (r) {

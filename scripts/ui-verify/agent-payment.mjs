@@ -100,6 +100,7 @@ try{
     catch(e){throw Error((await review.innerText())+JSON.stringify(await page.evaluate(()=>AgentScheduleExecutor.getExecutionLog().map(x=>x.reason)))+e.message);}
     assert.deepEqual(await page.evaluate(()=>testCalls),[['20000','0x'+'3'.repeat(40),true]]);
     assert.equal(await page.evaluate(()=>AIWallet.getIntents().length),1);
+    assert.equal(await page.locator('#aut-messages button[onclick*="autReviewDraft"]').count(),0);
     await capture('light-unknown');
     await review.locator('[data-action="refresh"]').click();
     assert.equal(await page.evaluate(()=>testCalls.length),1);

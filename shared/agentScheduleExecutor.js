@@ -723,6 +723,29 @@
   }
 
   /* ── Wait for a receipt for an already-broadcast transaction ── */
+  // A successful EVM call alone does not prove the requested ERC-20 payment.
+  // The same check applies to direct receipts, delayed hashes and reloads.
+  async function _verifiedPayment(sched,provider,hash,receipt){
+    if (!sched.immediatePayment) return true;
+    try {
+      const F=window.AgentFinance;
+      if (!receipt?.logs) receipt=await provider.getTransactionReceipt(hash);
+      if (!receipt || !/^0x[a-f0-9]{64}$/i.test(hash) || (receipt.hash||receipt.transactionHash)?.toLowerCase()!==hash.toLowerCase() ||
+          !Number.isSafeInteger(receipt.blockNumber) || receipt.blockNumber<=0 || receipt.status!==1) return false;
+      const network=provider.send?await provider.send('eth_chainId',[]):(await provider.getNetwork()).chainId;
+      const token=_tokenInfo(sched.token),from=sched.agentAddress.toLowerCase(),to=sched.address.toLowerCase();
+      if (Number(network)!==5042 || F.chain()!==5042 || sched.scope!==F.scope() ||
+          from!==window.CircleAgent.peekAddress()?.toLowerCase() || receipt.from?.toLowerCase()!==from ||
+          receipt.to?.toLowerCase()!==token.address.toLowerCase()) return false;
+      const topic=a=>'0x'+a.slice(2).padStart(64,'0');
+      const amount=F.atomic(sched.amount,token.decimals);
+      return receipt.logs.some(log=>!log.removed && log.address?.toLowerCase()===token.address.toLowerCase() &&
+        log.topics?.length===3 && log.topics[0]?.toLowerCase()==='0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef' &&
+        log.topics[1].toLowerCase()===topic(from) && log.topics[2].toLowerCase()===topic(to) &&
+        /^0x[a-f0-9]{64}$/i.test(log.data) && BigInt(log.data)===amount &&
+        (!log.transactionHash || log.transactionHash.toLowerCase()===hash.toLowerCase()));
+    }catch {return false;} // Keep the hold until verifiable evidence is available.
+  }
   async function _waitReceipt(provider, txHash){
     // [ARC-STUDIO] A "pending:" marker means the Circle operation was accepted but
     // its EVM txHash is not yet available. Poll the server-side status until the
@@ -732,7 +755,10 @@
     }
     try {
       var receipt = await provider.waitForTransaction(txHash, 1, 60000);
-      if (!receipt || receipt.status !== 1) {
+      if (!receipt || ![0,1].includes(receipt.status) ||
+          ((receipt.hash||receipt.transactionHash) && (receipt.hash||receipt.transactionHash).toLowerCase()!==txHash.toLowerCase()))
+        return {ok:false,pending:true,txHash,reason:'Unverified transaction receipt'};
+      if (receipt.status !== 1) {
         return { ok: false, txHash: txHash, reason: 'Transaction reverted on-chain', receipt: receipt };
       }
       return { ok: true, txHash: txHash, receipt: receipt };
@@ -801,6 +827,8 @@
       if(sched.scope && sched.scope!==window.AgentFinance?.scope())return {status:'interrupted'};
       var engP = _engine();
       if (pend && pend.ok && pend.txHash) {
+        if(!await _verifiedPayment(sched,providerP,pend.txHash,pend.receipt) ||
+           (sched.scope && sched.scope!==window.AgentFinance?.scope()))return {status:'reconciling',txHash:pend.txHash};
         ledger[key] = { status: 'executed', txHash: pend.txHash, ts: Date.now(), attempts: prior.attempts || 0 };
         _saveLedger();
         if (engP && typeof engP.updateExecutionClaim === 'function') engP.updateExecutionClaim(key, 'agent_schedule_executor', { status: 'confirmed', txHash: pend.txHash });
@@ -835,7 +863,11 @@
     var receipt = null;
     try { if (typeof provider.getTransactionReceipt === 'function') receipt = await provider.getTransactionReceipt(txHash); } catch(e){}
     if(sched.scope && sched.scope!==window.AgentFinance?.scope())return {status:'interrupted'};
+    if(receipt && (receipt.hash||receipt.transactionHash) &&
+       (receipt.hash||receipt.transactionHash).toLowerCase()!==txHash.toLowerCase())return {status:'reconciling',txHash};
     if (receipt && receipt.status === 1) {
+      if(!await _verifiedPayment(sched,provider,txHash,receipt) ||
+         (sched.scope && sched.scope!==window.AgentFinance?.scope()))return {status:'reconciling',txHash};
       ledger[key] = { status: 'executed', txHash: txHash, ts: Date.now(), attempts: prior.attempts || 0 };
       _saveLedger();
       _advanceSchedule(sched, 'Reconciled: transaction confirmed on-chain', 'executed', txHash, { sender: null, token: sched.token, amount: sched.amount });
@@ -1214,6 +1246,9 @@
         } catch(wErr) {
           rec = { ok: false, txHash: txHash, reason: (wErr.shortMessage || wErr.message || 'receipt error').substring(0, 120) };
         }
+        if(sched.scope && sched.scope!==window.AgentFinance?.scope())return {status:'interrupted'};
+        if(rec.ok && !await _verifiedPayment(sched,provider,txHash,rec.receipt))
+          rec={ok:false,pending:true,txHash,reason:'Transfer event not verified'};
         if(sched.scope && sched.scope!==window.AgentFinance?.scope())return {status:'interrupted'};
         if (!rec.ok) {
           if (rec.receipt && rec.receipt.status === 0) {

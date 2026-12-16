@@ -34,14 +34,17 @@
     return addr;
   }
 
-  function allowance(a){
+  function allowance(a,lang='en'){
+    const pt=lang==='pt';
     const held=Object.values(a.holds||{});
     const pending=held.reduce((n,v)=>n+F.atomic(v.amount,18),0n);
     function left(limit,used){
-      if(!limit)return 'No cap';
+      if(!limit)return pt?'Sem teto':'No cap';
       const delta=F.atomic(limit,18)-F.atomic(used,18)-pending;
       return F.format(delta<0n?0n:delta,18);
     }
+    if(pt)return left(a.maxSpending,a.usedSpending)+' restante · '+left(a.dailyLimit,Date.now()-a.dailyReset>=86400000?0:a.dailyUsed)+
+      ' diário · '+(a.maxUses?Math.max(0,a.maxUses-a.useCount-held.length):'Sem limite de')+' operações · '+held.length+' pendentes';
     return left(a.maxSpending,a.usedSpending)+' total · '+left(a.dailyLimit,Date.now()-a.dailyReset>=86400000?0:a.dailyUsed)+
       ' daily · '+(a.maxUses?Math.max(0,a.maxUses-a.useCount-held.length):'Unlimited')+' transactions · '+held.length+' pending';
   }
@@ -168,7 +171,10 @@
       const content=field('Execution status',state)+(it?field(it.amount+' '+it.token+' · Arc Mainnet',it.to):'')+
         safe(detail)+(hash?'<a target="_blank" rel="noopener noreferrer" href="https://explorer.arc.io/tx/'+hash+'">View on Explorer</a>':'')+
         (!confirmed?action('refresh','Check transaction status'):'')+action('wallet','AI Smart Wallet')+action('close','Close');
-      if(panel.innerHTML!==content)panel.innerHTML=content;
+      if(panel.innerHTML!==content){
+        panel.innerHTML=content;
+        w.dispatchEvent(new Event('agent:payment-status'));
+      }
       panel.onclick=async e=>{
         const cmd=e.target.dataset.action;
         if(cmd==='refresh' && !checking){
@@ -283,7 +289,7 @@
       };
     }
   }
-  w.AgentPayment={review,open,clear,track,status};
+  w.AgentPayment={review,open,clear,track,status,allowance};
   w.addEventListener('autonoma:identity',clear);
   w.addEventListener('agent:identity',clear);
   w.addEventListener('storage',e=>{if(e.key?.includes('agent_auth')&&draft)clear();});

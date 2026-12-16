@@ -5,6 +5,11 @@ import * as ethers from 'ethers';
 
 const addr=n=>'0x'+String(n).repeat(40);
 const hash='0x'+'de'.repeat(32);
+function paymentReceipt(){
+  const contract='0x3600000000000000000000000000000000000000';
+  return {hash,status:1,blockNumber:8,gasUsed:50000n,from:addr(2),to:contract,logs:[
+    {address:contract,topics:[ethers.id('Transfer(address,address,uint256)'),ethers.zeroPadValue(addr(2),32),ethers.zeroPadValue(addr(3),32)],data:ethers.toBeHex(20000n,32)}]};
+}
 const pay={token:'USDC',amount:'0.02',to:addr(3)};
 const opts={mode:'custom',allowedTokens:['USDC'],allowedOperations:['payment'],
   allowedNetworks:['Arc Mainnet'],allowedRecipients:[pay.to],maxSpending:'1'};
@@ -15,7 +20,7 @@ function fixture(balance='0.05',store=new Map(),session=new Map()){
     send:vi.fn(async m=>{if(m==='eth_chainId')return '0x13b2';if(m==='eth_getTransactionCount')return '0x0';throw Error(m);}),
     getNetwork:async()=>({chainId:5042n}),getBalance:vi.fn(async()=>ethers.parseUnits(balance,18)),
     estimateGas:vi.fn(async()=>50000n),getFeeData:vi.fn(async()=>({maxFeePerGas:2000000000n})),
-    call:vi.fn(async()=>ethers.toBeHex(1n,32)),waitForTransaction:vi.fn(async()=>({status:1,blockNumber:8,gasUsed:50000n}))
+    call:vi.fn(async()=>ethers.toBeHex(1n,32)),waitForTransaction:vi.fn(async()=>paymentReceipt()),getTransactionReceipt:vi.fn(async()=>paymentReceipt())
   };
   const s={
     Date:class extends Date{static now(){return clock.ms;}},walletAddress:addr(1),agent:addr(2),
@@ -182,6 +187,30 @@ describe('Circle execution boundary · no live requests or signatures',()=>{
     expect(s.SecureSignerProvider.broadcast).toHaveBeenCalledTimes(1);
     expect(az.getAll()[0].useCount).toBe(1);
     expect(provider.send.mock.calls.every(([m])=>m!=='eth_sendRawTransaction')).toBe(true);
+  });
+  it.each(['hash','network','from','to','asset','removed','event','recipient','amount','logs','block'])('does not settle on mismatched %s evidence',async key=>{
+    const b=fixture(),r=paymentReceipt();
+    if(key==='hash')r.hash='0x'+'ef'.repeat(32);
+    if(key==='network')b.s.SecureSignerProvider.broadcast.mockImplementationOnce(async()=>{
+      b.provider.send.mockResolvedValue('0x1');return hash;
+    });
+    if(key==='from'||key==='to')r[key]=addr(9);
+    if(key==='asset')r.logs[0].address=addr(9);
+    if(key==='removed')r.logs[0].removed=true;
+    if(key==='event')r.logs[0].topics[0]=ethers.id('Approval(address,address,uint256)');
+    if(key==='recipient')r.logs[0].topics[2]=ethers.zeroPadValue(addr(7),32);
+    if(key==='amount')r.logs[0].data=ethers.toBeHex(20001n,32);
+    if(key==='logs')r.logs=[];
+    if(key==='block')r.blockNumber=null;
+    b.provider.waitForTransaction.mockResolvedValue(r);
+    b.provider.getTransactionReceipt.mockResolvedValue(r);
+    const {res,id}=await dispatch(b);
+    expect(res.status).toBe('submitted');
+    expect(b.w.getIntents()[0].confirmed).not.toBe(true);
+    expect(b.az.getAll()[0].useCount).toBe(0);
+    expect(Object.values(b.az.getAll()[0].holds)).toHaveLength(1);
+    expect(await b.w.executeIntent(id)).toBe(false);
+    expect(b.s.SecureSignerProvider.broadcast).toHaveBeenCalledOnce();
   });
   it('leaves the allowance reserved after an unknown submission with no artificial success',async()=>{
     const b=fixture();

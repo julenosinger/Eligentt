@@ -65,6 +65,12 @@ export async function onRequestPost(context) {
       // getTransaction returns the normalized transaction object (state + txHash),
       // already unwrapped from the Circle `data.transaction` envelope.
       const t = await getTransaction(env, circleId);
+      // Never associate a different Circle operation or wallet with this
+      // occurrence, even if the provider supplied a well-formed hash.
+      const owner=getUserCredentials(env,session.user);
+      if ((t.id && t.id!==circleId) || (t.walletId && t.walletId!==owner.walletId) ||
+          (t.blockchain && chainId===5042 && t.blockchain!=='ARC'))
+        return err('Circle transaction identity mismatch',502,env,request);
       circleState = t.state || circleState;
       if (isEVMHash(t.txHash)) {
         txHash = t.txHash;
@@ -89,6 +95,11 @@ export async function onRequestPost(context) {
 
   if (receipt) {
     const ok = receipt.status === '0x1' || receipt.status === 1;
+    if (!isEVMHash(receipt.transactionHash) || receipt.transactionHash.toLowerCase()!==txHash.toLowerCase() ||
+        (!ok && !['0x0',0].includes(receipt.status)) || (ok && !(Number(receipt.blockNumber)>0)) ||
+        (prior.operation==='payment' && ((receipt.from && receipt.from.toLowerCase()!==userWallet) ||
+          (prior.contractAddress && String(receipt.to).toLowerCase()!==prior.contractAddress.toLowerCase()))))
+      return err('Unverified transaction receipt',502,env,request);
     return json({
       ok: true,
       status: ok ? 'confirmed' : 'failed',
