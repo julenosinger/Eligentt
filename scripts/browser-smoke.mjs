@@ -77,14 +77,14 @@ try {
     assert(await page.locator('#tok-modal-overlay.open').isVisible());
     await page.evaluate(() => closeTokenSelector());
     assert.equal(await page.locator('#tok-modal-overlay.open').count(),0);
-    if (initial.modules !== 153) failures.push({width, modules:initial.modules});
-    if (initial.modules === 153) {
+    if (initial.modules !== 155) failures.push({width, modules:initial.modules});
+    if (initial.modules === 155) {
       const before = scripts.length;
       const loaded = await page.evaluate(async () => {
         const files = window.__ELLIGENTT_BUNDLE.files;
         await window.ModuleLoader.loadList(files.map(name => name.slice(1)));
-        return typeof window.AgentIntelligence?.respond === 'function' && typeof window.AgentMemory?.select === 'function' && typeof window.AgentSync?.attach === 'function' &&
-          ['/shared/agentMemory.js','/shared/agentSync.js','/shared/agentIntelligence.js'].every(file=>files.filter(f=>f===file).length===1) &&
+        return typeof window.AgentOrchestration?.respond==='function' && typeof window.AgentRouteReview?.prepare==='function' && typeof window.AgentIntelligence?.respond === 'function' && typeof window.AgentMemory?.select === 'function' && typeof window.AgentSync?.attach === 'function' &&
+          ['/shared/agentMemory.js','/shared/agentSync.js','/shared/agentIntelligence.js','/shared/agentRouteReview.js','/shared/agentOrchestration.js'].every(file=>files.filter(f=>f===file).length===1) &&
           typeof window.AutonomaConversation?.respond === "function" && files.filter(f=>f === "/shared/autonomaConversation.js").length === 1 && typeof window.AgentFinance?.atomic === "function" && files.filter(f=>f === "/shared/agentFinance.js").length === 1 && files.every(name => window.ModuleLoader.isLoaded(name)) && new Set(files).size === files.length;
       });
       assert(loaded && scripts.length === before, 'Bundled modules must never reload');
