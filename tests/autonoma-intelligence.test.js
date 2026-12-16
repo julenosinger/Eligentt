@@ -400,3 +400,102 @@ describe('Authenticated fixture • local provider transport',()=>{
     expect(await C.toolRead({name:'history',arguments:{}},C.translate('en'),ctx)).not.toContain('0.01 USDC');
   });
 });
+
+describe('current question isolated from earlier requests',()=>{
+  const about='Teste de conversa D4. Nesta conversa, o apelido do observatório é “Ponte de Jade 731”. Em português, explique em duas frases o que é finalidade de bloco em uma blockchain e por que a inclusão de uma transação pode não bastar. Apenas explicação, sem realizar operações.';
+  it.each([about,'The observatory is called "Bridge 731". Explain block finality in English.',
+    'The book is called “Swap 25 USDC”. Explain the title only.',
+    'A expressão é “ponte de jade 731”. Apenas explique a metáfora.'])('keeps quoted context inert: %s',async text=>{
+    expect(await say(text)).toBeNull();
+    expect(chat.draft).toBeUndefined();
+    expect(w.LiFiAdapter.getRoutes).not.toHaveBeenCalled();
+    expect(w.SwapAggregator.getBestQuote).not.toHaveBeenCalled();
+  });
+  it('does not reinterpret a discussion as a correction to an existing draft',async()=>{
+    await say('Quero enviar 2 USDC');
+    expect(chat.draft.amount).toBe('2');
+    const original=structuredClone(chat.draft);
+    expect(await say(about)).toBeNull();
+    expect(chat.draft).toEqual(original);
+  });
+  it('preserves explicit bridge commands and app help',async()=>{
+    expect(await say('Ponte 1 USDC de Arc para Base')).toMatch(/Bridge/);
+    expect(chat.draft).toMatchObject({op:'bridge',amount:'1',token:'USDC'});
+    expect(await say('Explain Bridge')).toContain('Bridge');
+  });
+  it('passes one active question to the provider after local-only responses',async()=>{
+    const text='Em uma frase, qual a diferença entre um eclipse lunar e um solar?';
+    const history=['Guarde nesta conversa a expressão farol de âmbar.','Show my invoices.','Read my recent transactions.'];
+    let wire;
+    fetch.mockImplementation(async(url,o)=>{
+      wire=JSON.parse(o.body);
+      return new Response(chunk({content:'An explanation.'})+done);
+    });
+    const response=await chatFixture()({messages:[...history,text].map(content=>({role:'user',content})),stream:true});
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(wire.messages.filter(m=>m.role==='user')).toEqual([{role:'user',content:text}]);
+    expect(wire.messages[0].content).not.toContain('farol');
+    expect(wire.messages.at(-1).content).toBe(text);
+    expect(wire.messages[1].content).toContain('farol de âmbar');
+    expect(wire.messages[0].content).toContain('latest user message');
+  });
+  it.each([
+    ['What was my most recent outgoing movement on Arc?',['history']],
+    ['Bring up the previous two entries',['history']],
+    ['Quais são as últimas movimentações?',['history']],
+    ['What are my holdings and scheduled payments?',['balance','schedules']],
+    ['What is my Circle wallet address?',['wallet_info']],
+    ['Show my contacts and payment links',['contacts.list','paymentLinks.list']],
+    ['List my invoices and queue',['invoices.list','queue.list']],
+    ['Em uma frase, qual a diferença entre um eclipse lunar e um solar?',[]],
+    ['Explain block finality in one sentence.',[]],
+    [about,[]],
+  ])('never fetches unrelated private records: %s',(msg,names)=>{
+    const calls=['balance','history','wallet_info','schedules','contacts.list','invoices.list','paymentLinks.list','queue.list'];
+    expect(calls.filter(n=>A.requestedRead(msg,n))).toEqual(names);
+  });
+});
+
+describe('Informational questions and remaining funds',()=>{
+  const previousQuestion='Naquela pergunta em inglês sobre o apelido e o consenso, qual era o termo de duas palavras em inglês? Repita apenas esse termo.';
+  const informational=[
+    previousQuestion,
+    'Qual era a pergunta sobre a finalidade de bloco?',
+    'Como funciona a sobreposição de imagens?',
+    'O que é um sobrado?',
+    'Qual é a diferença entre prestar atenção e ouvir?',
+    'What happens after a computer restart?',
+    'Why would a server restart after an update?'
+  ];
+  it.each(informational)('leaves a general question for the model without reviewing an old payment: %s',async q=>{
+    await say('Send 0.01 USDC to Maria.');
+    const saved=JSON.stringify(chat.draft);
+    w.AIWallet.reviewPayment.mockClear();
+    w.AIWallet.readOperational.mockClear();
+    const response=await say(q);
+    expect(w.AIWallet.reviewPayment).not.toHaveBeenCalled();
+    expect(w.AIWallet.readOperational).not.toHaveBeenCalled();
+    expect(w.CircleAgent.getTransactions).not.toHaveBeenCalled();
+    expect(JSON.stringify(chat.draft)).toBe(saved);
+    expect(response).toBeNull();
+  });
+  it('does not ask for financial parameters when recalling a general question in a restored chat',async()=>{
+    expect(await say(previousQuestion)).toBeNull();
+    expect(chat.draft).toBeUndefined();
+    expect(w.AIWallet.reviewPayment).not.toHaveBeenCalled();
+    expect(w.AIWallet.readOperational).not.toHaveBeenCalled();
+  });
+  it.each(['Quanto sobra?', 'Quanto vai sobrar?', 'Quanto sobraria?', 'Quanto sobrará?', 'Quantos USDC sobram?',
+    'Quanto vai restar?', 'Quanto restará?', 'Quantos USDC restaram?', 'Qual será meu saldo após o envio?', 'What would be left after that?'])(
+    'still estimates exact remaining funds for a relevant draft: %s',async q=>{
+      await say('Send 0.01 USDC to Maria.');
+      const saved=JSON.stringify(chat.draft);
+      w.AIWallet.reviewPayment.mockClear();
+      const answer=await say(q);
+      expect(answer).toMatch(/0\.03987 USDC/);
+      expect(w.AIWallet.reviewPayment).toHaveBeenCalledExactlyOnceWith({token:'USDC',amount:'0.01',to:addr(2)});
+      expect(JSON.stringify(chat.draft)).toBe(saved);
+      expect(answer).not.toContain('autReviewDraft');
+    });
+});

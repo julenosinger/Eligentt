@@ -26,6 +26,8 @@ async function diagnostics(env,checkProviders) {
     environment:'preview',
     walletConnectProjectId:typeof id === 'string' && /^[a-f0-9]{32}$/i.test(id) ? id : null,
     sessions:!!env.AUTH_KV,
+    agentMemoryConfigured:!!(env.AUTH_SECRET&&env.AUTH_KV?.list),
+    agentStateBinding:!!env.AGENT_STATE_PREVIEW,
     mailConfigured:mail.configured,
     senderMatches:mail.expectedSender,
     providers,

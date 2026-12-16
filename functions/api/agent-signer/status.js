@@ -25,6 +25,9 @@ function isEVMHash(s) {
   return typeof s === 'string' && /^0x[0-9a-fA-F]{64}$/.test(s);
 }
 
+import {coordinate,distributed} from '../../lib/agent-state.mjs';
+import {matchesReceipt} from '../../lib/agent-ledger.mjs';
+
 export async function onRequestPost(context) {
   const { request, env } = context;
 
@@ -40,7 +43,25 @@ export async function onRequestPost(context) {
   const executionId = body && typeof body.executionId === 'string' ? body.executionId : '';
   if (!executionId) return err('executionId is required', 400, env, request);
 
-  const prior = await getExecution(env, executionId);
+  let prior = await getExecution(env, executionId);
+  let entry;
+  const ledger=(action,extra={})=>coordinate(env,session,request,{
+    action,id:executionId,requestHash:entry?.requestHash,...extra
+  });
+  if(distributed(env)&&session.user.circleWalletId&&executionId.length>=8){
+    try{entry=(await ledger('lookup')).record}
+    catch{return err('Reconciliation unavailable',503,env,request)}
+    if(entry){
+      const walletAddress=session.user.circleWalletAddress.toLowerCase();
+      const same=prior?.requestHash===entry.requestHash&&prior.walletAddress?.toLowerCase()===walletAddress;
+      prior={walletAddress,chainId:entry.chain,operation:'payment',requestHash:entry.requestHash,
+        executionId,contractAddress:entry.contract,destination:entry.to,amount:entry.amount,
+        txHash:entry.txHash||(same?prior.txHash:null),circleId:entry.circleId||(same?prior.circleId:null)};
+      if(!prior.txHash&&!prior.circleId)return json({ok:true,status:entry.status==='failed'?'failed':'pending',
+        txHash:null,circleOperationId:null,state:entry.status},200,env,request);
+    }
+  }
+  let verifiedFailure=false;
   if (!prior) {
     return json({ ok: true, status: 'unknown', txHash: null, circleOperationId: null, state: null }, 200, env, request);
   }
@@ -72,6 +93,8 @@ export async function onRequestPost(context) {
           (t.blockchain && chainId===5042 && t.blockchain!=='ARC'))
         return err('Circle transaction identity mismatch',502,env,request);
       circleState = t.state || circleState;
+      verifiedFailure=t.id===circleId&&t.walletId===owner.walletId&&t.blockchain==='ARC'&&
+        t.state==='FAILED'&&!t.txHash;
       if (isEVMHash(t.txHash)) {
         txHash = t.txHash;
         await recordExecution(env, Object.assign({}, prior, { txHash, circleState, circleId, status: 'submitted' }));
@@ -80,7 +103,11 @@ export async function onRequestPost(context) {
   }
 
   if (!txHash) {
-    const failed = circleState && String(circleState).toUpperCase().indexOf('FAIL') !== -1;
+    if(entry&&verifiedFailure){
+      try{await ledger('resolve',{circleId,providerFailed:true,result:'failed'})}
+      catch{return err('Reconciliation pending',503,env,request)}
+    }
+    const failed = entry?verifiedFailure:circleState && String(circleState).toUpperCase().indexOf('FAIL') !== -1;
     return json({
       ok: true,
       status: failed ? 'failed' : 'pending',
@@ -100,6 +127,12 @@ export async function onRequestPost(context) {
         (prior.operation==='payment' && ((receipt.from && receipt.from.toLowerCase()!==userWallet) ||
           (prior.contractAddress && String(receipt.to).toLowerCase()!==prior.contractAddress.toLowerCase()))))
       return err('Unverified transaction receipt',502,env,request);
+    if(entry){
+      try{
+        if(!matchesReceipt(entry,receipt,userWallet))return err('Unverified transfer',502,env,request);
+        await ledger('resolve',{circleId,txHash,result:ok?'confirmed':'failed'});
+      }catch{return err('Reconciliation pending',503,env,request)}
+    }
     return json({
       ok: true,
       status: ok ? 'confirmed' : 'failed',

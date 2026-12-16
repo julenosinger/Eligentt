@@ -34,7 +34,8 @@
     if (/\b(em portugues|in portuguese)\b/.test(s)) return 'pt';
     if (/\b(onde paramos|o que|sessao|por favor|posso|cancele|verifique|agendados|minhas|meus|sobrara|descontando|utilize|antes|disponivel|recebido|limites|crie|consulte|faca|prepare um|metade|retome|destinatario|repetir|altere|pessoal|depois|espere|anterior|porque|voce|tenho|como|transacoes|permissoes|carteiras?|quanto|qual|quais|explique|portugues|recebi|preco|faturas?|divida|cobranca|envi\w+|manda\w*|meu|pague|saldo|pagamento|troca\w*|troque|agora|amanha|agend\w+|altere?|para|quero|na verdade|por|toda|mostr\w+|esse|minha|ola|cancele)\b/.test(s)) return 'pt';
     if (/\b(resume|where we|check|list|continue in|half|split|my|available|personal|remaining|latest|last|money|paid|repeat|recipient|fees|can|give|use|why|permissions|what|how|the|send|show|my|explain|english|bridge to|into|to|change|tomorrow|schedule|cancel|instead|every|please|pay|which|balance|hello|previous|for)\b/.test(s)) return 'en';
-    return previous || language();
+    const preference=w.AgentSync?.preferences?.().language;
+    return previous || (['pt','en'].includes(preference)?preference:language());
   }
   function timezone() {
     return w.SettingsStore?.getTimezone?.() || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -156,7 +157,17 @@
     if(test)Object.assign(ids,{arc:5042002,ethereum:11155111,base:84532,polygon:80002,arbitrum:421614,optimism:11155420});
     return [...s.matchAll(/\b(arc|ethereum|base|polygon|optimism|arbitrum|avalanche)\b/g)].map(x=>ids[x[1]]);
   }
+  // A quoted name can include a currency, number or a command word. Keep
+  // a discussion out of every draft parser, including the legacy fallback.
+  function quotedDiscussion(message) {
+    if(/^\[CSV\]|[\r\n\t]|0x[a-f0-9]{40}/i.test(message))return false;
+    const s=fold(message);
+    const prose=s.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|«[^»\n]+»/g,' ');
+    if(prose===s || !/\b(?:apelido|apelidei|nome|expressao|titulo|metafora|nickname|named|called|title|phrase|metaphor|explain|explique)\b/.test(prose))return false;
+    return !/\b(?:send|pay|bridge|swap|schedule|transfer|envie|enviar|pague|pagamento|ponte|troque|agende|transferir|transfira|simule|quote|simulate)\b/.test(prose);
+  }
   function interpret(message,last,ctx={}) {
+    if(quotedDiscussion(message))return null;
     const s=normalized(message),lang=detect(s,last?.lang);
     if (last && last.scope!==(ctx.scope || F.scope()))last=null;
     if (/\b(?:usdt|dai|btc|wbtc|sol|doge|bnb|xrp|avax|brl|usd|eur)\b/i.test(s) && !/cotacao|preco|price/.test(s))throw Error('asset');
@@ -668,8 +679,10 @@
       return intro(t('Saldo operacional após reservas, antes do gás','Operational balance after reserves, before gas')+
         ' · '+F.format(data.available,F.units[token])+' '+token,rate+'% · '+F.format(share,F.units[token])+' '+token);
     }
-    if (query && /sobr|restar|saldo restante|saldo apos|left (?:after|if)|remain(?:ing)? (?:balance|after|if)|would be left/.test(s) &&
-        !/limite|allowance|permission|autorizac/.test(s)) {
+    // A substring like "sobr" also matches "sobre" (about), and "restar"
+    // occurs in "restart". Neither should trigger a review of a prior payment.
+    const remainingFunds=/\b(?:sobr(?:as?|am|ou|avam?|ando|assem?)|(?:sobr|rest)ar(?:a|am|ao|iam?|em|mos|ei|emos)?|saldo (?:restante|apos)|left (?:after|if)|remain(?:ing)? (?:balance|after|if)|would be left)\b/;
+    if (query && remainingFunds.test(s) && !/limite|allowance|permission|autorizac/.test(s)) {
       const {amounts,names}=F.parts(s);
       if(amounts.length>1 || names.length>1 || /swap|bridge|usdt|\bbtc\b|gateway|capital hub|personal balance|saldo pessoal/.test(s))return clarification();
       const draft=prior?.op==='payment' && !prior.submitted && prior.wallet!=='personal' && !prior.calendar?prior:null;
@@ -802,6 +815,9 @@
     if (!ctx.current())return null;
     const lang=detect(s,chat.lang),t=translate(lang);
     ctx.lang=chat.lang=lang;
+    const recalled=w.AgentMemory?.recall(message,chat,lang);
+    if(recalled)return intro(recalled);
+    if(quotedDiscussion(message))return null;
     const current=()=>ctx.current() && scope===F.scope();
     try {
       if (/^(?:cancele?|cancelar|discard|descarte)\b/.test(s) && chat.documentRows){
@@ -971,6 +987,6 @@
       return html && ctx.current() && scope===F.scope()?html:notReady(t);
     }catch{return notReady(t);}
   }
-  w.AutonomaConversation=Object.freeze({toolRead,language,detect,translate,interpret,calendar,nextOccurrence,recipient,
+  w.AutonomaConversation=Object.freeze({quotedDiscussion,toolRead,language,detect,translate,interpret,calendar,nextOccurrence,recipient,
     percent,parseRows,splitPayment,chainName,rowsCard,quote,render,respond,reviewable,revalidate,readBalances,activity});
 })(window);

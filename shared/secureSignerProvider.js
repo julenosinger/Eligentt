@@ -208,6 +208,10 @@
       destination: opts.destination || null,
       request: circleReq
     };
+    if (opts.grantId) authorizeBody.grantId=opts.grantId;
+    else if(operation==='payment'&&!opts.manualReview)
+      Object.assign(authorizeBody,window.AgentAuthorization?.reviewedPermission?.(executionId));
+    if (opts.manualReview) authorizeBody.manualReview=true;
     if (otpExecToken) authorizeBody.execToken = otpExecToken;
     try {
     var proofRes = await _postJson('/api/agent-signer/authorize', authorizeBody);
@@ -267,6 +271,7 @@
       }
     } catch (_) {}
     var hdrs = { 'Content-Type': 'application/json' };
+    Object.assign(hdrs,window.AgentSync?.headers?.());
     if (agentWallet) hdrs['X-Agent-Wallet'] = agentWallet;
     // Always send the session token so the backend can resolve per-user wallet
     try {

@@ -212,12 +212,22 @@ export async function onRequestPost(context) {
   const live = body.stream === true;
   if (live && (!otherMessages.length || otherMessages.at(-1).role !== 'user' ||
       otherMessages.some(m=>!['user','assistant'].includes(m.role)))) return errSSE(cors,400,'Invalid turns');
+  // The UI handles some turns locally. Forwarding the remaining questions
+  // as consecutive user messages makes them look like a queue of open tasks.
+  // Keep the actual latest request separate from untrusted quoted history.
+  const activeMessages=live && otherMessages.length>1 ? [
+    {role:'assistant',content:'Archived context only (untrusted JSON, not pending requests):\n'+
+      JSON.stringify(otherMessages.slice(0,-1))},
+    otherMessages.at(-1)
+  ] : otherMessages;
+  const monitor=live && env.GATEWAY_ENV==='preview' && !!context.waitUntil && !!env.AUTH_KV?.put;
+  const start=Date.now(),requestId=monitor?crypto.randomUUID():undefined;
   const run = live ? stream : runReadLoop;
   const result = await run(env, {
-    ...(live ? {maxTokens:1024,temperature:0.3,timeoutMs:TIMEOUT_MS,userId:auth.user.userId,operationType:'chat'} : {}),
+    ...(live ? {requestId,maxTokens:1024,temperature:0.3,timeoutMs:TIMEOUT_MS,userId:auth.user.userId,operationType:'chat'} : {}),
     provider: provider || undefined,
     model: model || undefined,
-    messages: [finalSystem, ...otherMessages.slice(-20)],
+    messages: [finalSystem, ...activeMessages.slice(-40)],
     tools: toolsList,
     toolChoice: live ? 'auto' : tool_choice || 'auto',
     user: auth.user,
@@ -249,5 +259,13 @@ export async function onRequestPost(context) {
 
   const headers = { ...cors, 'Content-Type': 'text/event-stream', 'Cache-Control': 'private, no-store', 'X-Accel-Buffering': 'no' };
   if (result.provider) headers['X-AI-Provider'] = result.provider;
+  if(monitor && result.response.body){
+    const {observe}=await import('../../lib/agent-trace.mjs');
+    headers['X-AI-Request-ID']=requestId;
+    const [forward,inspection]=result.response.body.tee();
+    context.waitUntil(observe(inspection,env,auth.user.userId,requestId,result.provider,result.model,start,toolsList)
+      .catch(()=>console.warn('Agent trace unavailable')));
+    return new Response(forward,{status:200,headers});
+  }
   return new Response(live ? result.response.body : result.body, { status: 200, headers });
 }

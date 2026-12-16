@@ -53,7 +53,7 @@
         if (h.role !== 'user' && h.role !== 'assistant') continue;
         out.push({ role: h.role, content: h.content.slice(0, 4000) });
       }
-      out = out.slice(-20); // keep the most recent 20 turns
+
     }
     out.push({ role: 'user', content: String(msg).slice(0, 4000) });
     return out;
@@ -84,10 +84,18 @@
     const turns = _buildMessages(msg, history);
     const latest = turns.pop();
     const context = [];
-    let remaining = 2400;
+    if(window.AgentMemory){
+      const eligible=turns.filter(h=>historyText(h.content)&&h.content.trim()&&window.AgentMemory.safe(h.content)
+        &&(h.role!=='assistant'||safeAnswer(h.content))).map(h=>({...h,content:h.content
+          .replace(/\d[\d,.]*(?=\s*(usdc|eurc|cirbtc|eth|usd)\b)/ig,'[amount]')}));
+      return window.AgentMemory.select(msg,eligible,window.AgentSync?.preferences(),history?.draft,window.AGENT_CONTEXT_BUDGET).concat(latest);
+    }
+    // Standalone compatibility when the optional context module is not loaded.
+    let remaining = 12288;
     for (const h of turns.reverse()) {
       if (!historyText(h.content) || !h.content.trim() || (h.role==='assistant' && !safeAnswer(h.content))) continue;
-      if (h.content.length > remaining || context.length === 8) break;
+      if (h.content.length > remaining || context.length === 24) break;
+      if (context.filter(c=>c.content===h.content).length>=8) continue;
       remaining -= h.content.length;
       context.unshift({...h,content:h.content.replace(/\d[\d,.]*(?=\s*(usdc|eurc|cirbtc|eth|usd)\b)/ig,'[amount]')});
     }
@@ -212,6 +220,8 @@
       }
       const result=await readStream(resp.body,opts.onText);
       const upstream=resp.headers?.get?.('X-AI-Provider');
+      const ref=resp.headers?.get?.('X-AI-Request-ID');
+      if(result.completed&&/^[a-f0-9-]{36}$/.test(ref))result.trace=ref;
       if (result.completed && ['deepseek','openai','anthropic'].includes(upstream)) result.provider=upstream;
       return ctrl.signal.aborted ? failure('timeout') : result;
     } catch (err) {
@@ -227,6 +237,26 @@
     const s=String(value).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
     return !/(?:0x[\da-f]{40}|(?:\d[\d,.]*\s*(?:usdc|eurc|cirbtc|eth|usd|%))|(?:usdc|eurc|cirbtc|usd|eth|[$€])\s*[:=]?\s*\d|(?:your balance|seu saldo|available funds|taxa|price|preco|saldo disponivel).{0,60}\d)/.test(s)
       && !/\b(?:enviei|transferi|executei|agendei|efetuei|paguei|i (?:have )?(?:sent|paid|scheduled|executed|transferred)|successfully (?:sent|executed|scheduled)|(?:transaction|payment|transfer|swap|bridge|schedule|pagamento|operacao|transferencia|transacao|agendamento)\b.{0,36}\b(?:sent|completed?|paid|scheduled|succeeded|confirmed|successful|processed|approved|enviad[ao]|realizad[ao]|concluid[ao]|aprovad[ao]|confirmad[ao]|efetuad[ao]))\b/.test(s);
+  }
+  // A model may propose several unrelated reads from earlier turns.
+  // Check the subject of *this* request before opening any private surface.
+  // Intent matching is independent of argument and identity validation.
+  function requestedRead(message,name) {
+    const s=String(message).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+    if(window.AutonomaConversation?.quotedDiscussion?.(message))return false;
+    switch(name){
+      case 'balance': return /\b(?:balances?|holdings?|funds?|assets?|portfolio|cash|available|spendable|money|worth|how much|saldos?|fundos?|ativos?|carteira de investimentos|quanto|disponivel|patrimonio|recursos|reservas?|gas|usdc|eurc|cirbtc)\b/.test(s);
+      case 'history': return /\b(?:history|activity|movements?|transfers?|transactions?|entries|records?|debits?|credits?|deposits?|withdrawals?|incoming|outgoing|inbound|outbound|spent|paid|received|sent|receipts?|payments?|historico|atividades?|movimentacoes|movimentacao|extrato|transferencias?|transacoes|transacao|depositos?|saques?|entradas?|saidas?|debitos?|creditos?|recebi|enviei|paguei|gastei|pagamentos?|comprovantes?)\b/.test(
+        s.replace(/\b(?:(?:scheduled|recurring|upcoming) payments?|payment links?|pagamentos? (?:agendados?|recorrentes?)|links? de pagamento)\b/g,' '));
+      case 'wallet_info': return /\b(?:wallets?|addresses|address|carteiras?|enderecos?|conta|network|rede|identidade|identity|deposit address)\b/.test(s);
+      case 'schedules': return /\b(?:schedul\w*|recurr\w*|upcoming|automatic|autopay|agend\w*|programad\w*|recorrent\w*|automat\w*|amanha|tomorrow)\b/.test(s);
+      case 'contacts.list': case 'contacts.get': case 'contacts.search':
+        return /\b(?:contacts?|address book|recipients?|saved|contatos?|agenda|destinatarios?|salv[oa]s?|beneficiarios?)\b/.test(s);
+      case 'queue.list': return /\b(?:queue|queued|fila|pending executions?|execucoes pendentes)\b/.test(s);
+      case 'invoices.list': return /\b(?:invoices?|billing|bills?|charges?|faturas?|cobrancas?)\b/.test(s);
+      case 'paymentLinks.list': return /\b(?:links?|billing|charges?|cobrancas?)\b/.test(s);
+      default: return false;
+    }
   }
   function matchesRequest(message,call) {
     const F=window.AgentFinance, a=call.arguments;
@@ -256,5 +286,5 @@
   }
 
 
-  window.AutonomaAi = {matchesRequest,safeAnswer,chat,getProvider,setProvider,sensitive,historyText,messagesFor};
+  window.AutonomaAi = {requestedRead,matchesRequest,safeAnswer,chat,getProvider,setProvider,sensitive,historyText,messagesFor};
 })();
