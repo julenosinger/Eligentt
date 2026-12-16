@@ -388,9 +388,9 @@
     const n=match && (names[match[1]]||Number(match[1]));
     return Number.isSafeInteger(n)&&n>0?n:/\b(?:ultimo|ultima)\b|last (?:transaction|transfer|payment)\b/.test(s)?1:10;
   }
-  async function recent() {
+  async function recent(resolveAmounts) {
     const scope=F.scope(),owner=agent();
-    const b=await w.CircleAgent?.getTransactions?.();
+    const b=await w.CircleAgent?.getTransactions?.({resolveAmounts});
     if(scope!==F.scope() || !b?.ok || !b.isPerUser || b.chainId!==5042 || b.chainId!==F.chain() ||
        !Array.isArray(b.transactions) || !validAddress(owner) || b.walletAddress?.toLowerCase()!==owner.toLowerCase() ||
        b.transactions.some(x=>!x || (x.walletId && b.walletId && x.walletId!==b.walletId) ||
@@ -456,9 +456,10 @@
         (!pending.length&&!ops.length)?t('Nenhuma nessa seleção.','None in this selection.'):'',
         t('Uma confirmação na origem não comprova a chegada ao destino.','Source confirmation alone does not establish delivery.'));
     }
-    const entries=await recent().catch(()=>null);
+    const proof=/taxas|fees|(?:gastei|spent).*gas|(?:confirmad|confirmed|status|verifique|check).*(?:transfer|payment|pagamento)|(?:transfer|payment|pagamento).*(?:confirmad|confirmed|status)/.test(s);
+    const entries=await recent(!proof).catch(()=>null);
     if(!entries)return notReady(t);
-    if (/taxas|fees|(?:gastei|spent).*gas|(?:confirmad|confirmed|status|verifique|check).*(?:transfer|payment|pagamento)|(?:transfer|payment|pagamento).*(?:confirmad|confirmed|status)/.test(s))
+    if (proof)
       return historyEvidence(entries,s,t,ctx);
     const incoming=/recebi|received|income/.test(s),outgoing=/gastei|paguei|spent|paid|enviei|have i sent|did i send|sent this/.test(s);
     if(incoming || outgoing){
@@ -474,7 +475,8 @@
         const token=F.token(x.token?.symbol);
         if(!token || x.amounts?.length!==1 || typeof x.amounts[0]!=='string')continue;
         const decimals=token==='USDC' && x.token.isNative?18:F.units[token];
-        const address=w.CHAIN_REGISTRY?.[5042]?.tokens?.[token]?.address;
+        const registry=typeof CHAIN_REGISTRY!=='undefined'?CHAIN_REGISTRY:w.CHAIN_REGISTRY;
+        const address=registry?.[5042]?.tokens?.[token]?.address;
         if(!symbols.includes(token) || x.token.decimals!=null && x.token.decimals!==decimals ||
            x.token.tokenAddress && x.token.tokenAddress.toLowerCase()!==address?.toLowerCase())continue;
         const amount=F.atomic(x.amounts[0],decimals);
@@ -487,7 +489,8 @@
         ...Array.from(sums,([k,v])=>F.format(v,18)+' '+k),!included.length?t('Sem evidência suficiente.','Insufficient evidence.'):'');
     }
     return intro('Circle Agent Wallet',...entries.slice(0,historyLimit(s)).map(x=>
-      [x.createDate,x.transactionType,x.state,[Array.isArray(x.amounts)?x.amounts.join(', '):'',x.token?.symbol].filter(Boolean).join(' ')].filter(Boolean).join(' · ')),
+      [x.createDate,x.transactionType,x.state,Array.isArray(x.amounts) && x.amounts.length && x.token?.symbol
+        ? x.amounts.join(', ')+' '+x.token.symbol : t('Valor indisponível','Amount unavailable')].filter(Boolean).join(' · ')),
       entries.length?'':t('Sem transações.','No transactions.'));
   }
 

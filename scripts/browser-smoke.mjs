@@ -148,6 +148,11 @@ try {
     const request=r.request();
     const {pathname}=new URL(request.url());
     if (/^\/api\/(agent|auth)/.test(pathname) && request.method()!=='GET') writes.push(pathname);
+    if (signedIn && pathname==='/api/agent/transactions') return r.fulfill({json:{
+      ok:true,userId,walletId,walletAddress:address,chainId:5042,isPerUser:true,transactions:[
+        {walletId,id:'one',txHash:'0x'+'1'.repeat(64),state:'COMPLETE',transactionType:'OUTBOUND',
+          createDate:new Date(Date.now()-10000).toISOString(),blockchain:'ARC'}
+      ]}});
     if (['/api/agent/status','/api/auth/session'].includes(pathname)) {
       if (!signedIn) return r.fulfill({status:401,json:{ok:false,error:'invalid_session'}});
       if (pathname==='/api/auth/session') return r.fulfill({json:{ok:true,bearerMatched:false,
@@ -179,11 +184,40 @@ try {
     for (const action of ['copy','deposit','withdraw','transfer','history','refresh'])
       assert.equal(await card.locator('[data-circle='+action+']').count(),1);
   }
+  // The Circle API may omit amounts for a contract transfer. Read a matching
+  // receipt through the real card and the same chain registry used by the app.
+  await agent.evaluate(()=>{
+    const from=CircleAgent.peekAddress(),to=CHAIN_REGISTRY[5042].tokens.USDC.address;
+    const word=h=>'0x'+h.slice(2).padStart(64,'0');
+    AgentWalletManager.getAgentProvider=()=>({
+      async send(method){if(method!=='eth_chainId')throw Error(method);return '0x13b2';},
+      async getTransactionReceipt(hash){
+        const topics=['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',word(from),word('0x'+'ab'.repeat(20))];
+        return {hash,status:1,from,to,blockNumber:12,logs:[
+          {address:'0xfffffffffffffffffffffffffffffffffffffffe',index:0,transactionHash:hash,data:word('0x2386f26fc10000'),topics},
+          {address:to,index:1,transactionHash:hash,data:word('0x2710'),topics}
+        ]};
+      }
+    });
+  });
+  for(const card of [welcome,mission]){
+    await card.locator('[data-circle=history]').evaluate(btn=>CircleAgent.action(btn));
+    await agent.evaluate(()=>CircleAgent.refreshCard());
+    assert.match(await card.locator('.caw-history').textContent(),/0\.01 USDC · Arc receipt/);
+  }
+  await agent.evaluate(()=>AIWallet.showTab('history'));
+  await agent.getByRole('button',{name:'Circle transaction history'}).click({timeout:3500});
+  const modal=agent.locator('#circle-agent-details');
+  await modal.locator('.caw-history a').waitFor({timeout:3500});
+  assert.match(await modal.innerText(),/0\.01 USDC · Arc receipt/);
+  assert.equal(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  await modal.locator('button[aria-label=Close]').click();
   signedIn=false;
   await agent.evaluate(()=>CircleAgent.refreshCard());
   await mission.locator('[data-circle=signin]').waitFor({state:'attached',timeout:3500});
   assert.equal(await agent.evaluate(()=>CircleAgent.peekAddress()),null);
   assert.equal(await agent.locator('[data-circle=transfer]').count(),0);
+  assert.equal(await agent.locator('.caw-history a').count(),0);
   assert.equal(await agent.evaluate(()=>walletAddress),'0x'+'ab'.repeat(20));
   assert.deepEqual(errors,[]);
   assert.deepEqual(writes,[]);

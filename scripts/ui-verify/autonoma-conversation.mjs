@@ -114,7 +114,17 @@ try {
   await say('Make it 15.',/15 USDC/);
   await say('Schedule this payment for next Friday at 10.',/Authorize schedule/);
   await page.evaluate(()=>autonomaNewChat());
+  const savedAt=await page.evaluate(()=>Date.now());
+  await page.clock.setFixedTime(savedAt);
   await say('Explique como funcionam as redes.',/demonstração/);
+  const times=page.locator('#aut-messages .aut-msg .aut-msg-time');
+  const original=await times.allTextContents();
+  assert.equal(original.length,2);
+  assert.match(original[0],/\d+:\d{2}/);
+  await page.clock.setFixedTime(savedAt+3600000);
+  await page.locator('.aut-hist-item.active').evaluate(el=>el.click());
+  assert.deepEqual(await times.allTextContents(),original,'Reopening the chat must preserve message times');
+  await page.clock.setFixedTime(savedAt+1000);
   await say('Sessão de teste',/Sign in again/);
   for(const height of [866,495]){
     await page.setViewportSize({width:360,height});

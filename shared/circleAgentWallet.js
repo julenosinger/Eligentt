@@ -134,6 +134,10 @@
       }, 2000 * current.retries);
       s = {ok:false,error:'wallet_provisioning'};
     } else if (!waiting) current.retries = 0;
+    if (!sameWallet(s,current.status)) {
+      current.views=new WeakMap();
+      delete current.details;
+    }
     current.status = s;
     current.at = Date.now();
     if (expiry) clearTimeout(expiry);
@@ -166,14 +170,19 @@
     return addr;
   }
 
+  function sameWallet(s,other) {
+    return personal(s) && other?.ok && other.isPerUser===true && other.chainId===s.chainId &&
+      other.userId===s.userId && other.walletId===s.walletId && other.walletAddress===s.walletAddress;
+  }
   async function walletRead(path) {
     const s = await getStatus();
     if (!personal(s)) return s.ok ? {ok:false,error:'wallet_unavailable'} : s;
     const current = cache;
     if (path==='balance' && Array.isArray(s.balances)) return s;
+    const views=current.views;
     if (!current[path]) current[path] = call(path).finally(()=>{ delete current[path]; });
     const data = await current[path];
-    if (current !== cache || s!==cache.status || !personal(s)) return {ok:false,error:'session_changed'};
+    if (current !== cache || views !== cache.views || !sameWallet(cache.status,s)) return {ok:false,error:'session_changed'};
     if (!data.ok) {
       if (data.error==='invalid_session') await getStatus(true);
       return data;
@@ -196,7 +205,100 @@
     if (!data.ok || !Array.isArray(data.balances)) return data;
     return {...data,balances:aggregateRows(data.balances),nativeGas:data.balances.find(b=>b.token.isNative) || null};
   }
-  const getTransactions = () => walletRead('transactions');
+  // Circle sometimes returns a hash and direction but omits the token or
+  // amount. Resolve only an unambiguous transfer, solely for history display.
+  const transferEvent = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const lower = x => typeof x==='string' ? x.toLowerCase() : '';
+  function transferDetails(t, receipt, s) {
+    const F = window.AgentFinance, hash = lower(t.txHash), who = lower(s.walletAddress);
+    const outgoing = t.transactionType==='OUTBOUND';
+    if (receipt?.status!==1 || lower(receipt.hash)!==hash || !Number.isSafeInteger(receipt.blockNumber) ||
+        receipt.blockNumber<=0 || !Array.isArray(receipt.logs) || (outgoing && lower(receipt.from)!==who)) return t;
+    const topic = '0x'+who.slice(2).padStart(64,'0');
+    const logs = receipt.logs.filter(l=>lower(l?.topics?.[0])===transferEvent &&
+      (lower(l.topics[1])===topic || lower(l.topics[2])===topic));
+    // Arc emits EIP-7708 (18 decimals) alongside ERC-20 USDC (6).
+    // Collapse only a proven pair and keep the contract log's index.
+    const native='0xfffffffffffffffffffffffffffffffffffffffe';
+    const contracts=logs.filter(l=>lower(l.address)!==native);
+    if (contracts.length!==1 || logs.length>2) return t;
+    const log=contracts[0], from=lower(log.topics[1]), to=lower(log.topics[2]);
+    if (log.removed || log.topics.length!==3 || lower(log.transactionHash)!==hash ||
+        !Number.isSafeInteger(log.index) || log.index<0 || (t.logIndex!=null && t.logIndex!==log.index) ||
+        ![from,to].every(x=>/^0x0{24}[a-f0-9]{40}$/.test(x) && BigInt(x)!==0n) ||
+        from===to || (outgoing?from:to)!==topic || !/^0x[a-f0-9]{64}$/i.test(log.data) ||
+        (outgoing && lower(receipt.to)!==lower(log.address))) return t;
+    const registry = typeof CHAIN_REGISTRY!=='undefined' ? CHAIN_REGISTRY : window.CHAIN_REGISTRY;
+    const tokens=registry?.[5042]?.tokens;
+    const symbol=['USDC','EURC','cirBTC'].find(k=>/^0x[a-f0-9]{40}$/.test(lower(log.address)) &&
+      lower(tokens?.[k]?.address)===lower(log.address) && tokens[k].decimals===F.units[k]);
+    if (!symbol) return t;
+    const {address,decimals}=tokens[symbol], raw=BigInt(log.data);
+    const mirror=logs.find(l=>lower(l.address)===native);
+    if (mirror && (symbol!=='USDC' || mirror.removed || lower(mirror.transactionHash)!==hash ||
+        !Number.isSafeInteger(mirror.index) || mirror.index<0 || mirror.index===log.index ||
+        mirror.topics.length!==3 || lower(mirror.topics[1])!==from || lower(mirror.topics[2])!==to ||
+        !/^0x[a-f0-9]{64}$/i.test(mirror.data) || BigInt(mirror.data)!==raw*10n**12n)) return t;
+    const known=t.tokenId && s.balances?.find(b=>b.token?.id===t.tokenId)?.token;
+    if (known && (F.token(known.symbol)!==symbol || known.isNative ||
+        (known.tokenAddress && lower(known.tokenAddress)!==lower(address)))) return t;
+    const token=t.token || {};
+    if (!raw || (token.symbol && F.token(token.symbol)!==symbol) || token.isNative ||
+        (token.blockchain && token.blockchain!=='ARC') || (token.decimals!=null && token.decimals!==decimals) ||
+        (token.tokenAddress && lower(token.tokenAddress)!==lower(address)) ||
+        (t.sourceAddress && lower(t.sourceAddress)!=='0x'+from.slice(-40)) ||
+        (t.destinationAddress && lower(t.destinationAddress)!=='0x'+to.slice(-40)) ||
+        (t.amounts!=null && (!Array.isArray(t.amounts) || t.amounts.length>1 ||
+          (t.amounts.length && (typeof t.amounts[0]!=='string' || F.atomic(t.amounts[0],decimals)!==raw))))) return t;
+    return {...t,logIndex:log.index,amounts:[F.format(raw,decimals)],amountSource:'arc_receipt',
+      token:{...token,symbol,decimals,isNative:false,tokenAddress:address,blockchain:'ARC'}};
+  }
+
+  async function withAmounts(data,s,current) {
+    const rows=data.transactions;
+    const needs=t=>t?.walletId===s.walletId && (!t.blockchain || t.blockchain==='ARC') &&
+      ['INBOUND','OUTBOUND'].includes(t.transactionType) && ['COMPLETE','CONFIRMED'].includes(t.state) &&
+      /^0x[a-f0-9]{64}$/.test(lower(t.txHash)) && (!t.amounts?.length || !t.token?.symbol);
+    if (!Array.isArray(rows) || rows.length>20 || !rows.some(needs) || window.AgentFinance?.chain()!==5042) return data;
+    const views=current.views;
+    const live=()=>current===cache && views===cache.views && sameWallet(cache.status,s) && window.AgentFinance.chain()===5042;
+    let timer,done=false;
+    const resolve=async()=>{
+      const p=window.AgentWalletManager?.getAgentProvider?.();
+      if (!p || Number(await p.send('eth_chainId',[]))!==5042) return data;
+      const receipts=new Map(), transactions=rows.slice();
+      let next=0;
+      async function worker() {
+        while (!done && next<rows.length && live()) {
+          const i=next++,t=rows[i];
+          if (!needs(t)) continue;
+          const h=lower(t.txHash);
+          try {
+            if (!receipts.has(h)) receipts.set(h,p.getTransactionReceipt(h));
+            transactions[i]=transferDetails(t,await receipts.get(h),s);
+          } catch { /* Keep the original row. Missing amounts remain explicitly unavailable. */ }
+        }
+      }
+      await Promise.all([worker(),worker(),worker()]);
+      return {...data,transactions};
+    };
+    try {
+      return await Promise.race([resolve(),new Promise(r=>{timer=setTimeout(()=>r(data),8000);})]);
+    } catch { return data; } // Circle history remains readable during RPC outages.
+    finally { done=true;clearTimeout(timer); }
+  }
+  async function getTransactions({resolveAmounts=true}={}) {
+    const data=await walletRead('transactions');
+    if (!data.ok || !resolveAmounts) return data;
+    const s=cache.status, current=cache;
+    if (!sameWallet(s,data)) return {ok:false,error:'session_changed'};
+    const views=current.views;
+    const task=current.details ||= withAmounts(data,s,current);
+    const result=await task;
+    if (task===current.details) delete current.details;
+    identity();
+    return current===cache && views===cache.views && sameWallet(cache.status,s) ? result : {ok:false,error:'session_changed'};
+  }
   function formatBalance(data) {
     const amounts = Object.create(null);
     for (const row of aggregateRows(data?.tokenBalances || data?.balances || [])) {
@@ -276,9 +378,20 @@
     await getStatus(force);
     return card();
   }
+  // Keep the open history node through same-wallet status updates, including
+  // refreshes triggered by the history read itself. Never cross a session.
+  function renderMount(el,html) {
+    const target=cache.views?.get(el);
+    const scroll=target?.scrollTop;
+    el.innerHTML=html;
+    if (target && personal(cache.status)) {
+      el.querySelector('.caw-history').replaceWith(target);
+      target.scrollTop=scroll;
+    }
+  }
   function paint() {
     const html = card();
-    mounts().forEach(el=>{ el.innerHTML = html; });
+    mounts().forEach(el=>renderMount(el,html));
   }
   async function refreshCard() {
     await getStatus(true);
@@ -287,10 +400,10 @@
     const el = typeof selector==='string' ? document.querySelector(selector) : selector;
     if (!el) return;
     el.classList.add('caw-mount');
-    el.innerHTML = '<div class="caw-card-sub">'+tr('Checking Circle wallet…')+'</div>';
+    if (!cache.views?.has(el)) el.innerHTML = '<div class="caw-card-sub">'+tr('Checking Circle wallet…')+'</div>';
     const stamp = identity();
     const html = await statusHTML();
-    if (stamp===identity()) el.innerHTML = html;
+    if (stamp===identity()) renderMount(el,html);
   }
   function openPanel() {
     let modal = document.getElementById('circle-agent-details');
@@ -302,17 +415,30 @@
       document.body.appendChild(modal);
     }
     modal.showModal();
-    mount(modal.lastElementChild);
+    const root=modal.lastElementChild;
+    cache.views?.delete(root);
+    return mount(root).then(()=>modal.open ? root : null);
+  }
+  async function openHistory() {
+    const stamp=identity();
+    const root=await openPanel();
+    const btn=root?.querySelector('[data-circle="history"]');
+    if (btn && stamp===identity()) return history(btn);
   }
   async function history(btn) {
     const target = btn.closest('.caw-card').querySelector('.caw-history');
-    if (target.hasChildNodes()) { target.textContent = ''; return; }
-    btn.disabled = true;
+    const el=btn.closest('.caw-mount');
+    if (!el || !personal(cache.status)) return;
+    const views=cache.views;
+    if (target.hasChildNodes()) {
+      views.delete(el);
+      target.replaceWith(target.cloneNode(false));
+      return;
+    }
+    views.set(el,target);
     target.textContent = tr('Loading history…');
-    const s = cache.status;
     const data = await getTransactions();
-    btn.disabled = false;
-    if (cache.status !== s || !target.isConnected) return;
+    if (views!==cache.views || views.get(el)!==target || !target.isConnected) return;
     if (!data.ok || !Array.isArray(data.transactions)) {
       target.textContent = tr('History unavailable. Please refresh.');
       return;
@@ -320,7 +446,10 @@
     target.textContent = tr(data.transactions.length ? 'Recent transactions' : 'No transactions');
     for (const t of data.transactions) {
       const row = document.createElement('div');
-      row.textContent = [t.createDate,t.transactionType,t.state,Array.isArray(t.amounts) && t.amounts.join(', '),t.token?.symbol].filter(Boolean).join(' · ');
+      const value=Array.isArray(t.amounts) && t.amounts.length && t.token?.symbol
+        ? t.amounts.join(', ')+' '+t.token.symbol : 'Amount unavailable';
+      row.textContent = [t.createDate && 'Circle · '+t.createDate,t.transactionType,t.state,value,
+        t.amountSource==='arc_receipt' && 'Arc receipt'].filter(Boolean).join(' · ');
       if (/^0x[a-fA-F0-9]{64}$/.test(t.txHash)) {
         const link = document.createElement('a');
         link.href = 'https://explorer.arc.io/tx/'+t.txHash;
@@ -428,6 +557,6 @@
   window.CircleAgent = {
     getStatus, getBalance, getTransactions, formatBalance, statusHTML,
     peekAddress:_readCachedAddress, getCachedAddress, resolveAddress,
-    refreshCard, mount, provision, _handleCreate, readiness, action, openPanel
+    refreshCard, mount, provision, _handleCreate, readiness, action, openPanel, openHistory
   };
 })();

@@ -346,6 +346,8 @@ describe('Authenticated fixture • local provider transport',()=>{
     const response=await A.chat(msg,{history:[{role:'user',content:'send 9.8 USDC'},{role:'assistant',content:addr(5)}]});
     expect(response).toMatchObject({completed:true,provider:'deepseek',text:'Synthetic transport test.'});
     expect(upstream).toBe(1);
+    expect(observed.messages[0].role).toBe('system');
+    expect(observed.messages[0].content).toContain('finalidade de um bloco');
     expect(observed.messages.at(-1)).toEqual({role:'user',content:msg});
     expect(JSON.stringify(observed)).not.toContain(key);
     expect(JSON.stringify(observed)).not.toContain('fixture@example');
