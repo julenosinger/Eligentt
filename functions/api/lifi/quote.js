@@ -1,3 +1,4 @@
+import { lifiRead } from '../../lib/lifi-read.mjs';
 import { reviewQuote } from '../agent-signer/_route.mjs';
 /**
  * LI.FI — quote proxy (server-side only).
@@ -12,7 +13,7 @@ import { reviewQuote } from '../agent-signer/_route.mjs';
  * valid token addresses, a positive decimal amount string, a valid fromAddress,
  * and (optionally) a valid toAddress. Arbitrary upstream requests are rejected.
  *
- * LI.FI rate limits (no key): 200 req / 2h. With LIFI_API_KEY: 200 req / min.
+ * Honor endpoint-specific limits and Retry-After. See docs.li.fi/api-reference/rate-limits.
  */
 const LIFI_BASE = 'https://li.quest/v1';
 
@@ -36,7 +37,7 @@ function corsHeaders(env, request) {
 function json(data, status, env, request) {
   return new Response(JSON.stringify(data), {
     status: status || 200,
-    headers: Object.assign({ 'Content-Type': 'application/json' }, corsHeaders(env, request)),
+    headers: Object.assign({ 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' }, corsHeaders(env, request)),
   });
 }
 
@@ -79,7 +80,11 @@ export async function onRequestPost(context) {
   if (!isAddress(body.fromToken) || !isAddress(body.toToken)) {
     return json({ ok: false, error: 'Invalid fromToken/toToken', code: 'INVALID_TOKEN' }, 400, env, request);
   }
-  if (!isAmountString(body.fromAmount)) {
+  const exact = body.toAmount != null;
+  if (exact && (body.fromAmount!=null || !isAmountString(body.toAmount))) {
+    return json({ok:false,code:'INVALID_AMOUNT',error:'Specify one positive amount'},400,env,request);
+  }
+  if (!exact && !isAmountString(body.fromAmount)) {
     return json({ ok: false, error: 'Invalid fromAmount', code: 'INVALID_AMOUNT' }, 400, env, request);
   }
   if (!isAddress(body.fromAddress)) {
@@ -95,7 +100,7 @@ export async function onRequestPost(context) {
     toChain: String(body.toChain),
     fromToken: body.fromToken,
     toToken: body.toToken,
-    fromAmount: body.fromAmount,
+    ...(exact ? {toAmount:body.toAmount} : {fromAmount:body.fromAmount}),
     fromAddress: body.fromAddress,
   });
   if (body.toAddress) params.set('toAddress', body.toAddress);
@@ -116,33 +121,17 @@ export async function onRequestPost(context) {
   const key = (env && env.LIFI_API_KEY) || '';
   if (key) headers['x-lifi-api-key'] = key;
 
-  let upstream;
-  try {
-    // workerd accepts manual/follow. Never send provider headers to another
-    // origin or attest a response reached through an upstream redirect.
-    upstream = await fetch(LIFI_BASE + '/quote?' + params.toString(), { method: 'GET', headers, redirect:'manual' });
-    if (upstream.status >= 300 && upstream.status < 400) {
-      return json({ ok: false, error: 'Unexpected LI.FI redirect', code: 'UPSTREAM_REDIRECT' }, 502, env, request);
-    }
-  } catch (e) {
-    return json({ ok: false, error: 'LI.FI upstream unreachable', code: 'UPSTREAM_UNAVAILABLE' }, 502, env, request);
+  const url = exact ? LIFI_BASE + '/quote/toAmount?' : LIFI_BASE + '/quote?';
+  const {data,failure}=await lifiRead('quote',url+params.toString(),{method:'GET',headers},request.signal,corsHeaders(env,request));
+  if(failure)return failure;
+  const input=exact?data.action?.fromAmount:body.fromAmount;
+  if(exact && (!isAmountString(input)||!isAmountString(data.estimate?.toAmountMin)||
+     BigInt(data.estimate.toAmountMin)<BigInt(body.toAmount))) {
+    return json({ok:false,code:'OUTPUT_NOT_GUARANTEED',error:'Requested minimum not guaranteed'},422,env,request);
   }
-
-  if (upstream.status === 404) {
-    return json({ ok: false, error: 'No LI.FI route available for this transfer', code: 'NO_ROUTE' }, 404, env, request);
+  if(body.review===true && body.fromChain===5042){
+    const review=await reviewQuote(env,{...body,fromAmount:input},data);
+    return json({ok:true,data,review},200,env,request);
   }
-
-  const data = await upstream.json().catch(() => null);
-  if (upstream.status !== 200 || !data) {
-    const code = upstream.status === 401 || upstream.status === 403 ? 'AUTH'
-      : upstream.status === 429 ? 'RATE_LIMIT' : 'QUOTE_FAILED';
-    return json({ ok: false, error: (data && data.message) || 'LI.FI quote failed', code }, 502, env, request);
-  }
-
-  // Keep ordinary quotes independent of Circle signing availability.
-  if (body.review === true && body.fromChain === 5042) {
-    const review = await reviewQuote(env, body, data);
-    return json({ ok: true, data, review }, 200, env, request);
-  }
-  return json({ ok: true, data }, 200, env, request);
+  return json({ok:true,data},200,env,request);
 }

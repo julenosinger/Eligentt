@@ -934,6 +934,8 @@
       if(chat.split && message.includes(';') && !message.includes('\n')){
         const list=message.split(';');
         if(list.length!==chat.split.count)return intro(t('Confira o número de destinatários.','Check the number of recipients.'));
+        if(Object.entries(chat.split.assigned||{}).some(([i,address])=>list[Number(i)-1].trim().toLowerCase()!==address.toLowerCase()))
+          return intro(t('A lista não confere com o endereço informado. Revise as posições.','The list does not match the supplied address. Review the positions.'));
         const lines=list.map(name=>name.trim()+' — '+chat.split.each+' '+chat.split.token);
         delete chat.split;
         return batchPreview(chat,lines,t);

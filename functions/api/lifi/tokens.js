@@ -1,3 +1,4 @@
+import { lifiRead } from '../../lib/lifi-read.mjs';
 /**
  * GET /api/lifi/tokens?chainId=8453[,1,42161,...]&tags=rwa
  * Server-side proxy for the LI.FI /tokens endpoint.
@@ -84,22 +85,8 @@ export async function onRequestGet({ request, env }) {
   const key = (env && env.LIFI_API_KEY) || '';
   if (key) headers['x-lifi-api-key'] = key;
 
-  let lifiResp;
-  try {
-    lifiResp = await fetch(lifiUrl.toString(), { headers, cf: { cacheTtl: 0 } });
-  } catch (e) {
-    return json({ ok: false, error: 'LI.FI request failed: ' + (e && e.message) }, 502);
-  }
-
-  if (!lifiResp.ok) {
-    const errText = await lifiResp.text().catch(() => '');
-    return json({ ok: false, error: 'LI.FI error ' + lifiResp.status, detail: errText.slice(0, 200) }, 502);
-  }
-
-  let data;
-  try { data = await lifiResp.json(); } catch (_) {
-    return json({ ok: false, error: 'LI.FI returned invalid JSON' }, 502);
-  }
+  const {data,failure}=await lifiRead('tokens',lifiUrl.toString(),{headers,cf:{cacheTtl:0}},request.signal,{'Access-Control-Allow-Origin':'*'});
+  if(failure)return failure;
 
   // LI.FI returns: { tokens: { "1": [...], "8453": [...], ... } }
   const rawTokens = (data && data.tokens) ? data.tokens : {};

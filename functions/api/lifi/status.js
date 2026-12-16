@@ -1,3 +1,4 @@
+import { lifiRead } from '../../lib/lifi-read.mjs';
 /**
  * LI.FI — cross-chain transfer status proxy (server-side only).
  * ═══════════════════════════════════════════════════════════════════════
@@ -28,7 +29,7 @@ function corsHeaders(env, request) {
 function json(data, status, env, request) {
   return new Response(JSON.stringify(data), {
     status: status || 200,
-    headers: Object.assign({ 'Content-Type': 'application/json' }, corsHeaders(env, request)),
+    headers: Object.assign({ 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' }, corsHeaders(env, request)),
   });
 }
 
@@ -69,17 +70,8 @@ export async function onRequestPost(context) {
   const key = (env && env.LIFI_API_KEY) || '';
   if (key) headers['x-lifi-api-key'] = key;
 
-  let upstream;
-  try {
-    upstream = await fetch(LIFI_BASE + '/status?' + params.toString(), { method: 'GET', headers });
-  } catch (e) {
-    return json({ ok: false, error: 'LI.FI upstream unreachable: ' + (e.message || e), code: 'UPSTREAM_UNAVAILABLE' }, 502, env, request);
-  }
-
-  const data = await upstream.json().catch(() => null);
-  if (upstream.status !== 200 || !data) {
-    return json({ ok: false, error: (data && data.message) || 'LI.FI status failed', code: 'STATUS_FAILED' }, 502, env, request);
-  }
-
+  const {data,failure}=await lifiRead('status',LIFI_BASE + '/status?'+params.toString(),
+    {method:'GET',headers},request.signal,corsHeaders(env,request));
+  if(failure)return failure;
   return json({ ok: true, data }, 200, env, request);
 }

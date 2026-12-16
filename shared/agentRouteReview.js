@@ -28,7 +28,7 @@
   }
   function terms(o){
     return id([o.id,o.rev,o.scope,o.wallet,o.owner,o.source,o.destination,o.op,o.token,o.output,
-      o.amount,o.to,o.rows,o.slippage,o.simulation,o.choice,o.percent,o.split,o.balance,o.plan,o.feeAddress,o.review]);
+      o.amount,o.to,o.rows,o.slippage,o.simulation,o.choice,o.percent,o.split,o.balance,o.plan,o.feeAddress,o.review,...(o.exact||o.requestedOutput?[o.exact,o.requestedOutput]:[])]);
   }
   const dataKey=(o,phase)=>'aut-route:'+id([o.scope,o.id,phase]);
   function write(o,phase,row){
@@ -89,6 +89,34 @@
     const available=funds<raw?funds:raw;
     return {token,raw,native,available,reserve:safe?.reserve||0n,allocated:safe?.allocated||0n};
   }
+  async function compareWallets(o,current,simulate=false){
+    const results=[];
+    for(const wallet of ['circle','personal']){
+      const candidate={...o,wallet,owner:owner({wallet})};
+      if(!addr(candidate.owner)){results.push({wallet,status:'Not connected'});continue;}
+      try{
+        const {a}=metadata(candidate);
+        await identity(candidate);
+        if(simulate&&!o.submitted&&!o.missing?.match(/^(asset|token|amount|target|destination|participants)$/)&&
+           !(wallet==='circle'&&o.op==='bridge'&&!o.to)){
+          const simulation={...JSON.parse(JSON.stringify(candidate)),simulation:true,events:[]};
+          await prepare(simulation,current);
+          const review=simulation.review;
+          results.push({wallet,available:simulation.balance,status:'Check quote and gas',
+            estimate:(review.estimate?review.estimate+' '+(o.output||o.token):review.required+' '+o.token)+
+              ' · '+review.phase+' · '+review.gas+' '+review.native});
+          continue;
+        }
+        const p=await provider(o.source),f=await funding(candidate,p,a);
+        must(current()&&online(candidate),'identity');
+        const available=F.format(f.available,a.decimals);
+        const need=o.amount&&!o.percent&&!o.exact&&!o.split?.percent?debit(o,F.atomic(o.amount,a.decimals)).required:null;
+        results.push({wallet,available,gas:F.format(f.native,18),status:f.native===0n?'No gas':
+          need==null?'Check quote and gas':f.available<need?'Insufficient funds':'Covers input · check gas and permission'});
+      }catch(e){results.push({wallet,status:e.message==='circleNetwork'?'Select Arc for Circle':'Unavailable'});}
+    }
+    return results;
+  }
   function debit(o,total){
     if(o.op!=='batch')return {fee:0n,required:total};
     const bps=w.ElligenteFees?.MULTISEND_FEE_BPS;
@@ -117,13 +145,15 @@
       const dest=typeof TREASURY_VAULT_ADDRESS==='undefined'?w.TREASURY_VAULT_ADDRESS:TREASURY_VAULT_ADDRESS;
       try{
         w.TreasuryIntegrity.validateDestination(dest);
-        const watch=typeof TreasurySync!=='undefined'?TreasurySync.deployment:w.TreasurySync?.deployment;
-        await w.TreasuryIntegrity.requireDeployment(watch,'Multisend fee recipient');
+        // V4 calls transferFrom on the token. The configured fee address
+        // receives an ERC-20 transfer, never a Vault method invocation.
+        // Keep the pinned destination, exact fee and full permission line.
+        must(addr(dest)&&o.source===5042&&!same(dest,target),'receiver');
       }catch{throw Error('receiver');}
       must(addr(dest),'receiver');
       recipients.push(dest);amounts.push(String(fee));
     }
-    if(fee)o.feeAddress=recipients.at(-1);
+    if(fee)o.feeAddress=recipients.at(-1);else delete o.feeAddress;
     must(recipients.length<=256,'rows'); // MultiSendExecutorV4.MAX_BATCH, including the fee line
     const args=[a.address,recipients,amounts];
     return {label:'MultiSendExecutor V4',type:'batch',target,spender:target,required,fee,
@@ -168,49 +198,114 @@
       expected:F.format(q.expectedOutRaw,b.decimals),minimum:F.format(q.minOutRaw,b.decimals),
       seconds:e.executionDuration,impact:q.priceImpactBps,request:q.review?{type:'reviewedQuote',quote:{...q.review,data:q.calldata}}:null};
   }
-  function compare(quotes,o,raw,b){
-    return quotes.filter(q=>compatible(q,o,raw)).map(q=>({
-      provider:q.label||q.tool||q.source,estimate:F.format(q.expectedOutRaw,b.decimals),
-      minimum:F.format(q.minOutRaw,b.decimals),seconds:q.route?.estimate?.executionDuration??q.executionDuration??null,
-      gasUSD:q.gasCostUSD??null,feeUSD:q.feeCostUSD??null
-    })).sort((x,y)=>{
-      const left=F.atomic(x.minimum,b.decimals),right=F.atomic(y.minimum,b.decimals);
-      return left>right?-1:left<right?1:0;
-    });
+  function estimatedCost(step){
+    // Include reported costs once. Missing metadata is not a zero fee.
+    const e=step?.estimate;
+    if(!Array.isArray(e?.gasCosts)||!e.gasCosts.length||!Array.isArray(e.feeCosts))return null;
+    const lines=e.gasCosts.concat(e.feeCosts);
+    if(lines.some(l=>typeof l?.amountUSD!=='string'||!/^\d{1,40}(?:\.\d{1,18})?$/.test(l.amountUSD)))return null;
+    return F.format(lines.reduce((n,l)=>n+F.atomic(l.amountUSD,18),0n),18);
   }
-  async function routes(o,raw,a,b){
+  function ranked(rows,mode,digits){
+    const key=r=>mode==='fastest'?Number.isFinite(r.seconds)&&r.seconds>0?r.seconds:null:
+      mode==='cost'?r.cost==null?null:F.atomic(r.cost,18):
+      -F.atomic(mode==='return'?r.estimate:r.minimum,digits);
+    return rows.filter(r=>key(r)!=null).sort((a,b)=>key(a)<key(b)?-1:key(a)>key(b)?1:0);
+  }
+  function compare(quotes,o,raw,b){
+    const rows=quotes.filter(q=>compatible(q,o,raw)).map(q=>{
+      const step=q.route||q._rawLifiRoute?.steps?.[0];
+      return {provider:q.label||q.tool||step?.tool||q.source,estimate:F.format(q.expectedOutRaw,b.decimals),
+        minimum:F.format(q.minOutRaw,b.decimals),seconds:step?.estimate?.executionDuration??q.executionDuration??null,
+        gasUSD:q.gasCostUSD??null,feeUSD:q.feeCostUSD??null,cost:estimatedCost(step),
+        expires:q.expiresAt,key:q.pick};
+    });
+    return ranked(rows,'recommended',b.decimals);
+  }
+  function failure(code){
+    return ({RATE_LIMIT:'rate',AUTH:'providerAuth',TIMEOUT:'timeout',NO_ROUTE:'liquidity',
+      INVALID_AMOUNT:'amount',INVALID_CHAIN:'network',UPSTREAM_ERROR:'provider',UPSTREAM_UNAVAILABLE:'provider',
+      QUOTE_FAILED:'provider',OUTPUT_NOT_GUARANTEED:'minimum',ROUTE_CHANGED:'changed',INVALID_ROUTE:'expired'})[code]||'quote';
+  }
+  function advanced(q,o,raw,a,b){
+    const r=q._rawLifiRoute, step=r?.steps?.[0],act=step?.action;
+    const match=s=>s&&same(s.fromAddress,o.owner)&&same(s.toAddress,o.to||o.owner)&&s.fromAmount===String(raw)&&
+      s.fromChainId===o.source&&s.toChainId===(o.destination||o.source)&&same(s.fromToken?.address,a.address)&&
+      same(s.toToken?.address,b.address)&&s.fromToken.decimals===a.decimals&&s.toToken.decimals===b.decimals;
+    return match(r)&&match(act)&&r.steps.length===1&&step.id&&step.tool&&!step.transactionRequest&&
+      r.toAmount===String(q.expectedOutRaw)&&r.toAmountMin===String(q.minOutRaw)&&
+      step.estimate?.toAmountMin===r.toAmountMin&&step.estimate.toAmount===r.toAmount&&
+      addr(step.estimate.approvalAddress)&&
+      (o.wallet!=='circle'||r.reviewTicket?.expires>now());
+  }
+  async function populate(o,q,opts,raw,a,b){
+    const r=q._rawLifiRoute,step=r.steps[0];
+    const answer=await w.LiFiAdapter.getStepTransaction(step,{...opts,ticket:r.reviewTicket});
+    if(!answer?.ok)return {reason:failure(answer?.code)};
+    const s=answer.step,tx=s?.transactionRequest,e=s?.estimate;
+    must(s?.id===step.id&&s.tool===step.tool&&same(e?.approvalAddress,step.estimate.approvalAddress)&&
+      same(tx?.to,e.approvalAddress)&&/^[1-9]\d{0,77}$/.test(e.toAmount)&&/^[1-9]\d{0,77}$/.test(e.toAmountMin)&&
+      BigInt(e.toAmountMin)>=q.minOutRaw,'changed');
+    const quote={...q,route:s,source:'lifi',tool:s.tool,review:answer.review,executable:true,
+      expectedOutRaw:BigInt(e.toAmount),minOutRaw:BigInt(e.toAmountMin),calldata:tx.data,to:tx.to,
+      spender:e.approvalAddress,value:tx.value,expiresAt:Math.min(q.expiresAt,answer.expires??Infinity)};
+    return {route:lifi(o,quote,raw,a,b)};
+  }
+  async function routes(o,raw,a,b,signal,exactQuote){
     if(o.op==='batch')return {route:await batch(o,a,raw),list:[]};
     const opts={tokenIn:o.token,tokenOut:o.output||o.token,chainId:o.source,fromChainId:o.source,
       toChainId:o.destination||o.source,amountInRaw:raw,fromAddress:o.owner,userAddress:o.owner,
-      toAddress:o.to||o.owner,slippageBps:o.slippage,review:o.wallet==='circle'};
-    let quotes=[];
-    if(o.op==='swap'){
+      toAddress:o.to||o.owner,slippageBps:o.slippage,review:true,context:[o.scope,o.wallet,o.simulation===true],signal};
+    let quotes=[],otherError;
+    if(exactQuote)quotes=[exactQuote];
+    else if(o.op==='swap'){
       const result=await w.SwapAggregator.getBestQuote(opts);
       quotes=result?.quotes||[];
+      otherError=result?.routeError;
     }else{
       const [q,many]=await Promise.allSettled([w.LiFiAdapter.getQuote(opts),w.LiFiAdapter.getRoutes(opts)]);
       if(q.value)quotes.push(q.value);
+      otherError=many.value?.code;
       for(const r of many.value?.routes||[]){
-        const s=r._rawRoute;
-        if(!s||!same(s.fromAddress,o.owner)||!same(s.toAddress,opts.toAddress)||s.fromAmount!==String(raw)||
-          s.fromChainId!==o.source||s.toChainId!==o.destination||!same(s.fromToken?.address,a.address)||!same(s.toToken?.address,b.address))continue;
         quotes.push({...r,tokenIn:o.token,tokenOut:opts.tokenOut,source:'route',fromChainId:o.source,toChainId:o.destination,
-          amountInRaw:raw,expectedOutRaw:r.toAmountRaw,minOutRaw:r.toAmountMinRaw});
+          amountInRaw:raw,expectedOutRaw:r.toAmountRaw,minOutRaw:r.toAmountMinRaw,_rawLifiRoute:r._rawRoute});
       }
     }
-    const list=compare(quotes,o,raw,b);
-    const q=quotes.find(x=>x.source==='lifi'&&x.ok);
-    if(!q){
-      const provider=quotes.find(x=>x.source==='lifi');
-      const reason=({RATE_LIMIT:'rate',AUTH:'providerAuth',TIMEOUT:'timeout',NO_ROUTE:'liquidity',
-        INVALID_AMOUNT:'amount',INVALID_CHAIN:'network',UPSTREAM_ERROR:'provider',UPSTREAM_UNAVAILABLE:'provider',QUOTE_FAILED:'provider'})[provider?.code]||'quote';
-      return {list,reason};
+    const single=quotes.find(q=>q.source==='lifi'),choices=new Map(),usable=[];
+    const reason=failure(single?.code||otherError);
+    if(single?.code==='RATE_LIMIT')o.quoteLimited=true;
+    for(const q of quotes){
+      if(!compatible(q,o,raw))continue;
+      const r=q._rawLifiRoute;
+      if(r&&!advanced(q,o,raw,a,b))continue;
+      let key;
+      if(r){
+        // A fresh provider ID may change on refresh. Bind the user's choice to
+        // the tool and underlying path; ambiguous matches are never auto-picked.
+        const s=r.steps[0];
+        key=id(['advanced',s.tool,s.estimate.approvalAddress,(s.includedSteps||[]).map(x=>x.tool)]);
+      } else if(q.source==='lifi'){
+        try{lifi(o,q,raw,a,b);key=id(['quote',q.route.tool,q.to]);}catch{continue;}
+      }
+      if(key)choices.set(key,choices.has(key)?null:q);
+      usable.push({...q,pick:key});
     }
-    // A comparison never replaces the route to be signed. Other adapters keep
-    // their native review UX until all transaction fields can be attested.
-    try{return {list,route:lifi(o,q,raw,a,b)};}
-    catch{return {list,reason:'route'};}
+    const list=compare(usable,o,raw,b);
+    for(const item of list)if(!choices.get(item.key))delete item.key;
+    const eligible=list.filter(x=>x.key);
+    let pick;
+    if(o.choice?.key)pick=choices.get(o.choice.key);
+    else if(o.choice?.mode){
+      const candidate=ranked(eligible,o.choice.mode,b.decimals)[0];
+      pick=choices.get(candidate?.key);
+    }else pick=choices.get(eligible[0]?.key);
+    if(!pick)return {list,reason:o.choice?'selection':single?.ok?'route':reason};
+    if(signal?.aborted)throw Error('timeout');
+    if(pick.source==='lifi')return {list,route:lifi(o,pick,raw,a,b)};
+    const answer=await populate(o,pick,opts,raw,a,b);
+    return {list,...answer};
   }
+
   function permission(o,route){
     const op=o.op==='batch'?'multisend':o.op;
     const recipients=o.rows?.map(r=>({addr:r.addr,amount:r.amount,token:r.token}))||[];
@@ -254,15 +349,22 @@
     must(!capacity||capacity.gasCovered,'gas');
     return {step,allowance,estimate,remaining:remaining-route.required,code:id([code,spenderCode])};
   }
-  async function prepare(o,current=()=>true,mark=()=>{},gasBudget=null){
+  async function prepare(o,current=()=>true,mark=()=>{},gasBudget=null,signal){
     revoke(o);delete o.review;delete o.routes;
     change(o,'Quoting');
     const session=w.AuthManager?.getSessionToken?.(),rev=o.rev;
-    const live=()=>current()&&rev===o.rev&&session===w.AuthManager?.getSessionToken?.()&&online(o);
+    const live=()=>!signal?.aborted&&current()&&rev===o.rev&&session===w.AuthManager?.getSessionToken?.()&&online(o);
     const {a,b,src}=metadata(o);
     await identity(o);
     const p=await provider(o.source), f=await funding(o,p,a);
     must(live(),'identity');
+    if(o.split?.percent){
+      must(o.op==='batch'&&F.atomic(o.split.total,6)<=100000000n,'amount');
+      const budget=f.available*F.atomic(o.split.total,6)/100000000n;
+      const net=gasBudget??w.AgentIntelligence.allocate(budget,1,w.AgentIntelligence.policy('MULTISEND'),true).principal;
+      w.AgentOrchestration.allocateRows(o,net);
+      w.AgentOrchestration.summarize(o);
+    }
     if(o.percent){
       // Arc's native balance also pays gas. Re-quote at most once with the
       // observed capacity. A different cost on the second pass cannot overdraw.
@@ -270,12 +372,25 @@
       must(portion>0n&&portion<=f.available,'funds');
       o.amount=F.format(portion,a.decimals);
     }
+    let exactQuote;
+    if(o.exact){
+      must(o.op==='swap'&&!o.percent&&o.requestedOutput&&w.LiFiAdapter?.getExactOutput,'exact');
+      const desired=F.atomic(o.requestedOutput,b.decimals);
+      exactQuote=await w.LiFiAdapter.getExactOutput({tokenIn:o.token,tokenOut:o.output,fromChainId:o.source,
+        toChainId:o.source,fromAddress:o.owner,toAddress:o.owner,slippageBps:o.slippage,
+        amountInRaw:desired,review:true,context:[o.scope,o.wallet,o.simulation===true],signal});
+      must(live(),'identity');
+      must(exactQuote?.ok,failure(exactQuote?.code));
+      must(typeof exactQuote.amountInRaw==='bigint'&&exactQuote.amountInRaw>0n&&exactQuote.minOutRaw>=desired,'minimum');
+      o.amount=F.format(exactQuote.amountInRaw,a.decimals);
+      exactQuote={...exactQuote,executable:true};
+    }
     const raw=F.atomic(o.amount,a.decimals);
     must(raw>0n,'amount');
     const {fee,required}=debit(o,raw);
     o.balance=F.format(f.available,a.decimals);
     if(o.op==='batch'){o.fee=F.format(fee,a.decimals);o.debit=F.format(required,a.decimals);}
-    const {route,list,reason}=await routes(o,raw,a,b);
+    const {route,list,reason}=await routes(o,raw,a,b,signal,exactQuote);
     must(live(),'identity');
     o.routes=list;mark(o.op,route?'provider response':'unavailable');
     must(route,reason);
@@ -288,7 +403,11 @@
     must(live()&&route.expires>now(),'expired');
     const {step,estimate,remaining,allowance}=inspected;
     if(remaining<0n&&o.percent==='100'&&o.token==='USDC'&&o.source===5042&&gasBudget==null)
-      return prepare(o,current,mark,required+remaining);
+      return prepare(o,current,mark,required+remaining,signal);
+    if(remaining<0n&&o.split?.percent&&o.split.total==='100'&&o.token==='USDC'&&gasBudget==null){
+      const net=w.AgentIntelligence.allocate(required+remaining,1,w.AgentIntelligence.policy('MULTISEND'),true).principal;
+      return prepare(o,current,mark,net,signal);
+    }
     must(remaining>=0n,'funds');
     Object.assign(o.review,{phase:step.phase,allowance:F.format(allowance,a.decimals),gas:F.format(estimate.cost,18),
       remaining:F.format(remaining,a.decimals),stepHash:w.ethers.keccak256(step.data)});
@@ -504,6 +623,13 @@
       }
       change(o,'Completed');o.completedAt=now();
       if(o.rows)for(const r of o.rows)r.state='Confirmed';
+      // A refresh failure must never reverse finality or retry a payment.
+      try {
+        if(o.wallet==='circle') {
+          const state=await w.AIWallet.readOperational(o.token,true);
+          if(live())o.updatedBalance=typeof state?.available==='bigint'?F.format(state.available,a.decimals):null;
+        } else if(live()&&typeof w.refreshBalance==='function')await w.refreshBalance();
+      }catch{if(live())o.updatedBalance=null;}
     }catch(e){
       if(current()&&o.submitted&&!terminal(o.state))change(o,'Pending verification',e.message==='evidence'?'evidence':'pending');
     }finally{
@@ -515,5 +641,5 @@
     }
   }
   w.AgentRouteReview=Object.freeze({verified:o=>verified.has(o),prepare,valid,commit,track,revoke,change,terminal,metadata,online,
-    compatible,compare,batchEvidence,destination,debit,net});
+    compatible,compare,ranked,compareWallets,batchEvidence,destination,debit,net});
 })(window);

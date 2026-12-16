@@ -1,3 +1,5 @@
+import { ticketRoutes } from '../../lib/lifi-step.mjs';
+import { lifiRead } from '../../lib/lifi-read.mjs';
 /**
  * LI.FI — /advanced/routes proxy (server-side only).
  * ═══════════════════════════════════════════════════════════════════════
@@ -30,7 +32,7 @@ function corsHeaders(env, request) {
 function json(data, status, env, request) {
   return new Response(JSON.stringify(data), {
     status: status || 200,
-    headers: Object.assign({ 'Content-Type': 'application/json' }, corsHeaders(env, request)),
+    headers: Object.assign({ 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' }, corsHeaders(env, request)),
   });
 }
 
@@ -105,33 +107,12 @@ export async function onRequestPost(context) {
   const key = (env && env.LIFI_API_KEY) || '';
   if (key) headers['x-lifi-api-key'] = key;
 
-  let upstream;
-  try {
-    upstream = await fetch(LIFI_BASE + '/advanced/routes', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(upstream_body),
-    });
-  } catch (e) {
-    return json({ ok: false, error: 'LI.FI upstream unreachable: ' + (e.message || e), code: 'UPSTREAM_UNAVAILABLE' }, 502, env, request);
-  }
-
-  if (upstream.status === 404) {
-    return json({ ok: false, error: 'No LI.FI routes available for this transfer', code: 'NO_ROUTE' }, 404, env, request);
-  }
-
-  const data = await upstream.json().catch(() => null);
-  if (upstream.status !== 200 || !data) {
-    const code = (upstream.status === 401 || upstream.status === 403) ? 'AUTH'
-      : upstream.status === 429 ? 'RATE_LIMIT' : 'ROUTES_FAILED';
-    return json({ ok: false, error: (data && data.message) || 'LI.FI routes failed', code }, 502, env, request);
-  }
-
-  // data.routes is the array from LI.FI — pass through unmodified.
-  // Also propagate unavailableRoutes.filteredOut so the client can detect
-  // RWA policy blocks (policy block returns HTTP 200 with routes:[] and
-  // unavailableRoutes.filteredOut containing the block reason per LI.FI docs).
-  const routes = data.routes || [];
+  const {data,failure}=await lifiRead('routes',LIFI_BASE + '/advanced/routes',{
+    method:'POST',headers,body:JSON.stringify(upstream_body)
+  },request.signal,corsHeaders(env,request));
+  if(failure)return failure;
+  const upstreamRoutes=Array.isArray(data.routes)?data.routes:[];
+  const routes=body.review===true ? await ticketRoutes(env,upstream_body,upstreamRoutes) : upstreamRoutes;
   const unavailableRoutes = data.unavailableRoutes || null;
   return json({ ok: true, routes, count: routes.length, unavailableRoutes }, 200, env, request);
 }

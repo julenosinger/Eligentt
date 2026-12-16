@@ -250,6 +250,7 @@
           toChainId:   lifiToChain,
           fromAddress: opts.userAddress,
           ...(opts.review===true?{review:true,toAddress:opts.userAddress}:{}),
+          signal:opts.signal, context:opts.context,
         })
       : Promise.resolve({ source: 'lifi', ok: false, error: isCrossChain ? 'USE_GETROUTES' : 'LIFI_UNAVAILABLE' });
 
@@ -267,6 +268,7 @@
           toChainId:   lifiToChain,
           fromAddress: opts.userAddress,
           toAddress:   opts.userAddress,
+          review:opts.review,signal:opts.signal,context:opts.context,
         })
       : Promise.resolve({ ok: false, routes: [], error: 'LIFI_ROUTES_UNAVAILABLE' });
 
@@ -307,6 +309,9 @@
       var primaryLifiOk = !isCrossChain && baseQuotes[2] && baseQuotes[2].ok === true;
       // For cross-chain, always start at 0 (all routes are new).
       // For same-chain, start at 1 if getQuote already captured route[0].
+      // Keep the original UI's expansion. Chat validates the concrete provider
+      // step instead of assuming the first advanced route equals the quote.
+      if(opts.context)primaryLifiOk=false;
       var startIdx = primaryLifiOk ? 1 : 0;
       for (var ri = startIdx; ri < lifiRoutesResult.routes.length; ri++) {
         var lr = lifiRoutesResult.routes[ri];
@@ -340,7 +345,7 @@
           to:             null,
           spender:        null,
           value:          '0',
-          expiresAt:      Date.now() + 160000, // 160s (same as Bridge freshness window)
+          expiresAt:      lr.expiresAt ?? Date.now() + 160000, // 160s (same as Bridge freshness window)
           executable:     false, // finalized below after executability check
         });
       }
@@ -394,7 +399,9 @@
     });
     var lifiRoutesResult = (results[3].status === 'fulfilled') ? results[3].value : { ok: false, routes: [] };
     var extra = _expandLifiRoutes(lifiRoutesResult, baseQuotes, opts, isCrossChain, lifiFromChain, lifiToChain);
-    return _buildDecision(baseQuotes.concat(extra), opts, hasLocalPool);
+    const decision = _buildDecision(baseQuotes.concat(extra), opts, hasLocalPool);
+    if(lifiRoutesResult?.code)decision.routeError=lifiRoutesResult.code;
+    return decision;
   }
 
   window.SwapAggregator = {

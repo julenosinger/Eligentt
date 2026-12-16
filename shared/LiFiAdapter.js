@@ -36,15 +36,78 @@
   // In-memory token cache: { chainId: { tokens: TokenObject[], fetchedAt: ms } }
   var _tokCache = {};
 
-  function _postJson(path, body) {
-    return fetch(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'same-origin',
-      body: JSON.stringify(body || {}),
-    }).then(function (r) {
-      return r.json().catch(function () { return { ok: false, error: 'Invalid response', code: 'BAD_RESPONSE' }; });
-    });
+  // Share only identical in-flight reads inside the current browser identity.
+  // No successful quote, calldata, session or authorization is persisted.
+  const pending=new Map(), retryAt=new Map();
+  let epoch=0, previousSession, previousScope;
+  function context() {
+    const session=window.AuthManager?.getSessionToken?.();
+    const scope=window.AgentFinance?.scope?.();
+    if(session!==previousSession || scope!==previousScope) {
+      epoch++; previousSession=session; previousScope=scope;
+      for(const entry of pending.values())entry.controller?.abort();
+      pending.clear();
+    }
+    return epoch;
+  }
+  function limited(path){
+    const left=Math.ceil(((retryAt.get(path)||0)-Date.now())/1000);
+    return left>0 ? {ok:false,code:'RATE_LIMIT',error:'Provider cooldown',retryAfter:left} : null;
+  }
+  async function _postJson(path, body, opts={}) {
+    const revision=context();
+    const cancelled={ok:false,code:'ABORTED',error:'Obsolete request'};
+    if(opts.signal?.aborted)return cancelled;
+    const pause=limited(path);
+    if(pause)return pause;
+    const payload=JSON.stringify(body||{});
+    const key=JSON.stringify([revision,path,payload,opts.context||null]);
+    let job=pending.get(key);
+    if(!job){
+      const controller=typeof AbortController==='function'?new AbortController():null;
+      job={controller,users:0};
+      pending.set(key,job);
+      job.promise=(async()=>{
+        let timer;
+        try {
+          if(controller && typeof setTimeout==='function')timer=setTimeout(()=>controller.abort(),10000);
+          const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},
+            credentials:'same-origin',body:payload,...(controller?{signal:controller.signal}:{})});
+          const result=await response.json().catch(()=>null);
+          if(controller?.signal.aborted||context()!==revision)return cancelled;
+          if(response.status===429||result?.code==='RATE_LIMIT'){
+            const retry=Number(result?.retryAfter??response.headers?.get?.('Retry-After')??NaN);
+            const wait=Number.isSafeInteger(retry)&&retry>=0?retry:2;
+            retryAt.set(path,Math.max(retryAt.get(path)||0,Date.now()+wait*1000));
+            return {ok:false,code:'RATE_LIMIT',error:'LI.FI request limit reached',retryAfter:wait};
+          }
+          if(!result||typeof result!=='object'||(response.ok===false&&result.ok))
+            return {ok:false,error:'Invalid response',code:'BAD_RESPONSE'};
+          return result;
+        } catch {
+          return {ok:false,error:'Provider read failed',code:controller?.signal.aborted?'TIMEOUT':'UPSTREAM_UNAVAILABLE'};
+        } finally {
+          if(timer!=null)clearTimeout(timer);
+          if(pending.get(key)===job)pending.delete(key);
+        }
+      })();
+    }
+    job.users++;
+    let cancel;
+    try {
+      const value=opts.signal?await Promise.race([job.promise,new Promise(resolve=>{
+        cancel=()=>resolve(cancelled);
+        opts.signal.addEventListener('abort',cancel,{once:true});
+      })]):await job.promise;
+      if(context()!==revision||opts.signal?.aborted)return cancelled;
+      return JSON.parse(JSON.stringify(value));
+    } finally {
+      if(cancel)opts.signal.removeEventListener('abort',cancel);
+      if(--job.users===0 && pending.get(key)===job){
+        pending.delete(key);
+        job.controller?.abort();
+      }
+    }
   }
 
   /**
@@ -139,7 +202,6 @@
     if (!fromToken || !toToken) {
       return { source: 'lifi', ok: false, error: 'TOKEN_NOT_REGISTERED', detail: 'fromToken=' + fromToken + ' toToken=' + toToken };
     }
-    // Capture decimals from token objects for downstream normalization
     var fromDecimals = _resolveDecimals(fromChainId, opts.tokenIn, 18);
     var toDecimals   = _resolveDecimals(toChainId,   opts.tokenOut, 18);
     var amountStr = _toStr(amountInRaw);
@@ -152,19 +214,18 @@
       return { source: 'lifi', ok: false, error: 'NO_FROM_ADDRESS' };
     }
 
-    // Smart Slippage: pass 'auto' when no explicit slippage was requested so
-    // LI.FI calibrates tolerance per-token from live market data. When the user
-    // has set an explicit value (opts.slippageBps != null), honour it exactly.
+    // Only an implicit bps value enables provider-selected slippage.
     var slippageParam = opts.slippageBps != null ? slippageBps / 10000 : 'auto';
 
-    var res;
+    var started=Date.now(),res;
+    if(!Number.isInteger(slippageBps)||slippageBps<0||slippageBps>10000)return {ok:false,source:'lifi',code:'INVALID_SLIPPAGE'};
     try {
       res = await _postJson(API, {
         fromChain: fromChainId,
         toChain: toChainId,
         fromToken: fromToken,
         toToken: toToken,
-        fromAmount: amountStr,
+        ...(opts.exactOutput?{toAmount:amountStr}:{fromAmount: amountStr}),
         fromAddress: fromAddress,
         toAddress: opts.toAddress || null,
         slippage: slippageParam,
@@ -173,16 +234,21 @@
         // would revert, so only executable quotes reach the user.
         simulate: true,
         ...(opts.review===true?{review:true}:{}),
-      });
+      },opts);
     } catch (e) {
       return { source: 'lifi', ok: false, error: (e && e.message) || String(e) };
     }
 
     if (!res || res.ok !== true || !res.data) {
-      return { source: 'lifi', ok: false, error: (res && res.error) || 'LIFI_QUOTE_UNAVAILABLE', code: (res && res.code) || null };
+      return { source: 'lifi', ok: false, error: (res && res.error) || 'LIFI_QUOTE_UNAVAILABLE', code: (res && res.code) || null, retryAfter:res?.retryAfter };
     }
 
     var step = res.data;
+    if(opts.exactOutput){
+      if(!/^[1-9]\d{0,77}$/.test(step.action?.fromAmount)||!/^[1-9]\d{0,77}$/.test(step.estimate?.toAmountMin)
+        ||BigInt(step.estimate.toAmountMin)<BigInt(amountStr))return {ok:false,source:'lifi',code:'OUTPUT_NOT_GUARANTEED'};
+      amountInRaw=BigInt(step.action.fromAmount);
+    }
     if (!step || !step.transactionRequest || !step.estimate) {
       return { source: 'lifi', ok: false, error: 'MALFORMED_LIFI_STEP' };
     }
@@ -211,12 +277,14 @@
 
     var feeBps = null;
     if (Array.isArray(est.feeCosts) && est.feeCosts.length) {
-      var sum = 0;
-      for (var i = 0; i < est.feeCosts.length; i++) {
-        var p = parseFloat(est.feeCosts[i] && est.feeCosts[i].percentage);
-        if (Number.isFinite(p)) sum += p;
+      let sum=0n,complete=true;
+      for(const line of est.feeCosts){
+        const m=/^(\d{1,4})(?:\.(\d{1,18}))?$/.exec(String(line?.percentage));
+        if(!m){complete=false;break;}
+        sum+=BigInt(m[1]+(m[2]||'').padEnd(18,'0'));
       }
-      feeBps = Math.round(sum * 10000);
+      // Display only. The invoiced quantities come from each token's raw amount.
+      if(complete && sum<=10n**18n)feeBps=Number((sum+5n*10n**13n)/10n**14n);
     }
 
     return {
@@ -242,7 +310,7 @@
       spender: (est.approvalAddress) || null,
       value: tr && tr.value != null ? String(tr.value) : '0',
       approval: null,
-      expiresAt: Date.now() + QUOTE_TTL_MS,
+      expiresAt: Math.min(started+QUOTE_TTL_MS,res.review?.expires??Infinity),
       executionType: 'lifi',
       executable: false, // finalized by the aggregator / send flow
       toAddress: opts.toAddress || fromAddress,
@@ -354,7 +422,8 @@
     // Smart Slippage: same logic as getQuote — 'auto' unless caller sets explicit bps.
     var slippageParam = opts.slippageBps != null ? slippageBps / 10000 : 'auto';
 
-    var res;
+    var started=Date.now(), res;
+    if(!Number.isInteger(slippageBps)||slippageBps<0||slippageBps>10000)return {ok:false,routes:[],code:'INVALID_SLIPPAGE'};
     try {
       res = await _postJson(ROUTES_API, {
         fromChainId: fromChainId,
@@ -368,13 +437,14 @@
         integrator: 'elligentt',
         // Quote Simulation: filter routes that would revert before returning them.
         simulate: true,
-      });
+        ...(opts.review===true?{review:true}:{}),
+      },opts);
     } catch (e) {
       return { ok: false, error: (e && e.message) || String(e), routes: [] };
     }
 
     if (!res || res.ok !== true || !Array.isArray(res.routes)) {
-      return { ok: false, error: (res && res.error) || 'LIFI_ROUTES_UNAVAILABLE', code: (res && res.code) || null, routes: [] };
+      return { ok: false, error: (res && res.error) || 'LIFI_ROUTES_UNAVAILABLE', code: (res && res.code) || null, retryAfter:res?.retryAfter, routes: [] };
     }
 
     // Normalize each route into a shape compatible with the bridge UI
@@ -424,7 +494,8 @@
         executionDuration: execDuration,
         toolDetails: toolDetails,
         _rawRoute: r,
-        _fetchedAt: Date.now(),
+        _fetchedAt: started,
+        expiresAt:Math.min(started+QUOTE_TTL_MS,r.reviewTicket?.expires??Infinity),
       };
     }).filter(function(r) { return r.toAmountRaw > 0n; });
 
@@ -442,20 +513,20 @@
    * @param {object} step  The step object from the selected route's stepsData[0]
    * @returns {object} { ok, step } where step.transactionRequest is populated
    */
-  async function getStepTransaction(step) {
+  async function getStepTransaction(step,opts={}) {
     if (!step || !step.id || !step.action) {
       return { ok: false, error: 'INVALID_STEP' };
     }
     var res;
     try {
-      res = await _postJson(STEP_TX_API, { step: step });
+      res = await _postJson(STEP_TX_API, { step: step,...(opts.ticket?{ticket:opts.ticket}:{}) },opts);
     } catch (e) {
       return { ok: false, error: (e && e.message) || String(e) };
     }
     if (!res || res.ok !== true || !res.step) {
-      return { ok: false, error: (res && res.error) || 'STEP_TX_UNAVAILABLE', code: (res && res.code) || null };
+      return { ok: false, error: (res && res.error) || 'STEP_TX_UNAVAILABLE', code: (res && res.code) || null, retryAfter:res?.retryAfter };
     }
-    return { ok: true, step: res.step };
+    return { ok: true, step: res.step, review:res.review, expires:res.expires };
   }
 
   /**
@@ -504,6 +575,7 @@
   window.LiFiAdapter = {
     isAvailable: isAvailable,
     getQuote: getQuote,
+    getExactOutput: opts=>getQuote({...opts,exactOutput:true}),
     getRoutes: getRoutes,
     getStepTransaction: getStepTransaction,
     validateRoute: validateRoute,
