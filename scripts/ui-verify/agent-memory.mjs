@@ -135,6 +135,10 @@ try{
   assert.doesNotMatch(await recent.innerText(),/invoices|0\.19617/i);
   await recent.getByRole('button',{name:'Source',exact:true}).click();
   await recent.getByText(/Model selected balance, history, invoices\.list/).waitFor();
+  assert.match(await recent.innerText(),/Called history · result shown/);
+  assert.doesNotMatch(await recent.innerText(),/Called (?:balance|invoices)/);
+  assert.match(await recent.innerText(),/No financial execution evidence/);
+  if(path)await second.screenshot({path:path+'/source.png'});
   assert.equal(activity.filter(([op])=>op==='trace').length,2);
   assert.ok(await second.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   assert.deepEqual({errors,writes,missing},{errors:[],writes:[],missing:[]});
