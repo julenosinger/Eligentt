@@ -153,6 +153,8 @@
 <script src="/shared/aiSmartWallet.js"></script>
 <script src="/shared/agentSync.js"></script>
 <script src="/shared/agentPayment.js"></script>
+<script src="/shared/agentDocumentBatch.js"></script>
+<script src="/shared/agentDocumentView.js"></script>
 <style>
 .ap-panel:empty{display:none}
 .ap-panel{box-sizing:border-box;flex:0 1 auto;max-height:min(44dvh,420px);overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;min-width:0;padding:12px 16px;background:var(--card);border:1px solid var(--border2);border-radius:12px;color:var(--text);font-size:12px;line-height:1.5}
@@ -7610,6 +7612,20 @@ select.cinput option { background: #161a24; color: #dde2f0; }
 .aut-rc-badge.live{background:rgba(34,197,94,.12);color:#22c55e;border:1px solid rgba(34,197,94,.2)}
 .aut-rc-badge.pending{background:rgba(245,158,11,.12);color:#f59e0b;border:1px solid rgba(245,158,11,.2)}
 .aut-rc-body{padding:12px 14px}
+.aut-doc,.aut-doc .aut-rc,.aut-doc .aut-rv,.aut-doc .aut-act{min-width:0;max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.aut-doc .aut-rc-row{flex-wrap:wrap;gap:4px}
+.aut-doc .aut-act-bar{flex-wrap:wrap}
+.aut-doc .doc-form,.aut-doc .doc-edit{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:8px;padding:8px 0}
+.aut-doc label{display:grid;gap:4px;min-width:0;color:var(--muted2);font-size:10px}
+.aut-doc input:not([type=checkbox]),.aut-doc select{min-width:0;width:100%;box-sizing:border-box;padding:6px;border-radius:6px;background:var(--card);color:var(--text);font:inherit;border:1px solid var(--border)}
+.aut-doc [role=status]{color:var(--yellow);margin:6px 0}
+.aut-doc [role=status]:empty{display:none}
+.doc-lines{max-height:210px;overflow:auto;overflow-wrap:anywhere;white-space:normal;font-size:10px;line-height:1.6}
+ol.doc-lines{padding-left:22px}
+.doc-lines a{color:var(--teal);text-decoration:underline}
+.doc-lines li,.doc-lines .doc-edit{border-bottom:1px solid var(--border);padding-block:6px}
+#queue-tbody .doc-lines{max-width:235px}
+#aut-messages .aut-rc[hidden]{display:none}
 .aut-rc-row{display:flex;justify-content:space-between;align-items:center;padding:4px 0;font-size:10px}
 .aut-rc-row .aut-rl{color:var(--muted2)}
 .aut-rc-row .aut-rv{font-weight:700;color:var(--text)}
@@ -39497,9 +39513,27 @@ const ScheduleEngine = (() => {
   let _claimChannel = null;
   let _claimInstanceId = 'inst_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
 
-  function _persist() {
-    const others = Store.load('schedules',[]).filter(s=>!visible(s));
-    Store.save('schedules', _schedules.concat(others));
+  function _persist(changed) {
+    // An unrelated edit in an older tab must never roll back a submitted row.
+    const disk = changed?.batch ? JSON.parse(localStorage.getItem('arcpay_schedules')||'[]') : Store.load('schedules',[]);
+    if(!Array.isArray(disk))throw Error('Check stored schedules before continuing.');
+    const others = disk.filter(s=>!visible(s));
+    const live = disk.filter(s=>s.batch&&visible(s));
+    if(changed?.batch){
+      const prior=live.find(s=>s.id===changed.id);
+      if((prior?.batch.version||0)+1!==changed.batch.version){
+        reload();
+        throw Error('Batch changed. Refresh status.');
+      }
+    }
+    for(const row of live){
+      if(changed?.batch&&changed.id===row.id)continue;
+      const i=_schedules.findIndex(s=>s.id===row.id);
+      if(i<0)_schedules.push(row);
+      else _schedules[i]=row;
+    }
+    try{Store.save('schedules', _schedules.concat(others));}
+    catch(e){reload();throw e;}
   }
 
   function _claimsLoad() {
@@ -39552,7 +39586,7 @@ const ScheduleEngine = (() => {
       walletAddress: (typeof walletAddress !== 'undefined') ? (walletAddress || '') : ''
     }, scheduleData);
     _schedules.unshift(sched);
-    _persist();
+    _persist(sched);
     _emit('CREATED', sched);
     return sched;
   }
@@ -39564,8 +39598,9 @@ const ScheduleEngine = (() => {
   function update(id, changes) {
     var idx = getAll().findIndex(function(s) { return s.id === id; });
     if (idx < 0) return null;
+    if(_schedules[idx].batch&&!changes.batch)return null;
     Object.assign(_schedules[idx], changes);
-    _persist();
+    _persist(_schedules[idx]);
     _emit('UPDATED', { id: id, changes: changes, item: _schedules[idx] });
     return _schedules[idx];
   }
@@ -39574,6 +39609,7 @@ const ScheduleEngine = (() => {
     var idx = getAll().findIndex(function(s) { return s.id === id; });
     if (idx < 0) return null;
     var sched = _schedules[idx];
+    if(sched.batch)return null;
     _schedules.splice(idx, 1);
     _persist();
     _emit('DELETED', sched || { id: id });
@@ -40159,6 +40195,7 @@ function scheduleNextDate(freq, from){
 
 // ── Execute Now (manual trigger) ──────────────────────────
 async function scheduleRun(id){
+  if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var sch = ScheduleEngine.getById(id);
   if(!sch) return;
   // EVM-mode schedules run via the connected wallet, never the Agent path.
@@ -40282,6 +40319,7 @@ async function scheduleRun(id){
 // building (USDC_ABI + getChainById) and the shared ScheduleEngine execution
 // claim. NEVER uses the Agent/Circle signer and NEVER runs on the auto tick.
 async function scheduleRunEvm(id){
+  if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var sched = ScheduleEngine.getById(id);
   if(!sched) return;
   if(sched.status === 'Completed' || (sched.maxEx > 0 && (sched.execCount || 0) >= sched.maxEx)) {
@@ -40434,6 +40472,7 @@ function schCompleteRun(txHash){
 
 // ── Execute Now (manual trigger) ──────────────────────────
 function schedulePause(id){
+  if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var s = ScheduleEngine.getById(id);
   if(!s) return;
   // Terminal states are never toggled back to Active (a failed/completed
@@ -40451,6 +40490,7 @@ function schedulePause(id){
 }
 
 function scheduleToggleAgent(id){
+  if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var s = ScheduleEngine.getById(id);
   if(!s) return;
   var turnOn = s.agentExecution === false;
@@ -40463,6 +40503,7 @@ function scheduleToggleAgent(id){
 }
 
 function scheduleDelete(id){
+  if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var s = ScheduleEngine.remove(id);
   schedules = ScheduleEngine.getAll();
   renderSchedules();
@@ -40471,6 +40512,7 @@ function scheduleDelete(id){
 }
 
 function scheduleDuplicate(id) {
+  if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var s = ScheduleEngine.getById(id);
   if (!s) { toast('Schedule not found', 'error'); return; }
   var cloneData = JSON.parse(JSON.stringify(s));
@@ -40501,9 +40543,11 @@ function scheduleSaveAsTemplate(id) {
     network: s.network,
     created: new Date().toISOString()
   };
-  var scheduleTemplates = Store.load('scheduleTemplates', []);
+  // Do not share payroll addresses with another wallet's templates.
+  const templateKey=s.batch?AgentFinance.key('scheduleTemplates'):'scheduleTemplates';
+  var scheduleTemplates = Store.load(templateKey, []);
   scheduleTemplates.unshift(tpl);
-  Store.save('scheduleTemplates', scheduleTemplates);
+  Store.save(templateKey, scheduleTemplates);
   toast('Schedule saved as template: ' + s.name, 'success');
 }
 
@@ -40625,6 +40669,7 @@ function renderSchedules(){
   var freqLabel = {once:'One-time', daily:'Daily', weekly:'Weekly', biweekly:'Bi-weekly', monthly:'Monthly'};
   var _visible = _schVisible(all);
   tbody.innerHTML = _visible.map(function(s){
+    if(s.batch)return window.AgentDocumentView.scheduleRow(s);
     var sc = {Active:'green', Paused:'yellow', Completed:'blue', Failed:'red'}[s.status] || 'muted2';
     var _nextRunRaw = s.nextRun ? formatUSDateTime(s.nextRun) : null;
     var _isOneTime = s.freq === 'once' || !s.freq;
@@ -40749,6 +40794,7 @@ var _sddActiveId = null;
 var _sddActiveTab = 'info';
 
 function schOpenDrawer(id){
+  if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var s = ScheduleEngine.getById(id);
   if(!s) return;
   _sddActiveId = id;
@@ -41160,6 +41206,9 @@ function updateQueueStats() {
 
 function gatherQueueTasks() {
   var tasks = window.autRouteQueue?.()||[];
+  if(window.ExecutionQueue?.getQueue)for(const t of window.ExecutionQueue.getQueue()){
+    if(t.batch)tasks.push({...t,recipient:t.destination});
+  }
   if (typeof ExecutionQueue !== 'undefined' && ExecutionQueue.getAll) {
     var eq = ExecutionQueue.getAll();
     eq.forEach(function(t) { tasks.push({
@@ -41206,6 +41255,7 @@ function renderQueue() {
   var statusColor = { pending: 'var(--yellow)', processing: 'var(--blue)', running: 'var(--blue)', completed: 'var(--green)', confirmed: 'var(--green)', failed: 'var(--red)', reverted: 'var(--red)', cancelled: 'var(--muted2)' };
   tbody.innerHTML = filtered.map(function(t) {
     var sc = statusColor[t.status] || 'var(--muted2)';
+    if(t.batch)return window.AgentDocumentView.queueRow(t);
     if(t.route){
       const cells=[t.id,t.type,t.recipient,t.amount+' '+t.asset,t.status,t.progress+'%'];
       return '<tr>'+cells.map(x=>'<td>'+String(x).replace(/[&<>"']/g,'')+'</td>').join('')+
@@ -60994,7 +61044,19 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       d.querySelector('.aut-msg-body').append(detail);
     }
     if(message?.receipt)autShowReceipt(d,message);
+    // Legacy cross-network submenus still use existing inline actions. Capture
+    // the originating document, and reject an old submenu after a switch.
+    if(d.querySelector('[onclick^="autDoc"]')){
+      const original=autDocData;
+      d.addEventListener('click',e=>{
+        if(e.target.closest('[onclick^="autDoc"]')&&(!original||original!==autDocData||
+           original.scope!==AgentFinance.scope()||autScope!==autStorageKey())){
+          e.stopImmediatePropagation();autMissingDocument();
+        }
+      },true);
+    }
     c.appendChild(d); c.scrollTop = c.scrollHeight;
+    return d;
   }
 
   function autShowTyping() {
@@ -61311,6 +61373,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if(!autCurId)window.autonomaNewChat();
     autInterrupt();
     const uploadScope=autScope,chatId=autCurId,uploadEpoch=autEpoch;
+    const uploadSession=window.AuthManager?.getSessionToken?.();
     try {
       var file = input.files && input.files[0];
       if (!file) return;
@@ -61346,6 +61409,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           var result=ext==='xlsx'&&new Uint8Array(data)[0]===80?
             await docIntel.workbook(data):docIntel.parseFile(name,data,isBinary,'');
           if(uploadEpoch!==autEpoch||uploadScope!==autStorageKey()||chatId!==autCurId)return;
+          if(uploadSession!==window.AuthManager?.getSessionToken?.()||autScope!==autStorageKey())return autMissingDocument();
           if (result && result.success) {
             autRenderDocSummary(result);
           } else {
@@ -61662,7 +61726,22 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     const c=document.getElementById('aut-messages'); if(!c) return; c.innerHTML='';
     const chat=autChats.find(x=>x.id===autCurId);
     if(!chat||!chat.messages.length){c.appendChild(mkWelcome());return;}
-    for(const m of chat.messages) autUI(m.role, m.role==='user'?esc(m.content):m.content,m.provider,m.ts??null,m.trace,m);
+    for(const m of chat.messages){
+      if(m.document){
+        try{
+          const doc=m.document;
+          if(doc.scope!==AgentFinance.scope()||doc.chatId!==chat.id)throw Error('Identity changed');
+          const parsed={rows:doc.rows,errors:doc.errors,totalPayments:doc.rows.length};
+          const intel=AutonomaDocIntel,classification=intel.classifyOperation(parsed.rows,'');
+          autRenderDocSummary({...doc,summary:intel.buildSummary(parsed,classification),classification,
+            plan:intel.buildOrchestrationPlan(classification,parsed.rows)},m);
+        }catch{autMissingDocument();}
+      }else if(m.role==='ai'&&m.content?.includes('Financial document · Local review'))autMissingDocument();
+      else autUI(m.role,m.role==='user'?esc(m.content):m.content,m.provider,m.ts??null,m.trace,m);
+    }
+    document.querySelectorAll('#aut-messages .aut-doc').forEach(el=>{
+      if(el.dataset.documentId===chat.activeDocument)el.controller?.select();
+    });
     autRefreshActions(chat);
     if(chat.operations)for(const o of chat.operations){
       if(o.scope===AgentFinance.scope()&&!AgentRouteReview.terminal(o.state)&&
@@ -62656,6 +62735,15 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       !!wallet && [s.walletAddress,s.owner,s.createdByWallet].some(v=>typeof v==='string' && v.toLowerCase()===wallet));
   }
   async function autLocalResponse(msg,requestTurn){
+      const file=requestTurn.chat.activeDocument;
+      if(file){
+        const panel=Array.from(document.querySelectorAll('#aut-messages .aut-doc')).find(el=>el.dataset.documentId===file);
+        const response=await panel?.controller?.talk(msg);
+        if(response){
+          autObservation(requestTurn,'document','Local batch action');
+          return R.intro(esc(response));
+        }
+      }
       // A document row is data only. Recompute the plan from exact amounts,
       // keep the original network and never edit an already dispatched batch.
       if(!requestTurn.chat.operations?.some(o=>o.documentId===autDocData?.requestId&&o.documentId&&o.id===requestTurn.chat.operationId)&&autDocData?.rows && /^(?:(?:corrija|altere|change|correct)\s+)?(?:a )?(?:linha|row)\s+\d+/i.test(msg)){
@@ -65019,10 +65107,35 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   var autDocData = null; // current parsed document in session
   var _autDocDispatched = {}; // addresses already dispatched this session (dedup on retry)
 
-  function autRenderDocSummary(result) {
+  function autMissingDocument(){
+    const node=autUI('ai',R.intro('This document is not available on this device. Check Schedule before importing it again.'));
+    const b=document.createElement('button');
+    b.type='button';b.className='aut-act';b.textContent='Reimport document';
+    b.onclick=()=>document.getElementById('aut-csv-input').click();
+    node?.querySelector('.aut-msg-body')?.appendChild(b);
+  }
+  window.autOpenDocumentBatch=function(id){
+    const s=AgentDocumentBatch.current(id),terms=s.batch.terms;
+    showPage('autonoma');autSyncIdentity();
+    let chat=autChats.find(c=>c.messages.some(m=>m.batchId===id));
+    if(!chat){
+      chat=autChats.find(c=>c.id===terms.chatId);
+      if(!chat){window.autonomaNewChat();chat=autChats.find(c=>c.id===autCurId);}
+      chat.messages.push({role:'ai',ts:Date.now(),content:'Financial document · Local review',batchId:id,
+        document:{scope:s.scope,chatId:chat.id,requestId:terms.documentId,type:'Schedule',errors:[],
+          rows:terms.rows.map(r=>({address:r.addr,_amount:r.amount,_token:r.token,_chain:'Arc_Mainnet'}))}});
+      autSave();
+    }
+    chat.activeDocument=terms.documentId;
+    window.autSelectChat(chat.id);
+    Array.from(document.querySelectorAll('#aut-messages .aut-doc')).find(el=>el.controller?.id()===id)?.scrollIntoView({block:'center'});
+  };
+  function autRenderDocSummary(result,restored) {
+    const chat=autChats.find(c=>c.id===autCurId);
+    if(!chat||autScope!==autStorageKey())return autMissingDocument();
     if (!result.requestId) result.requestId = crypto.randomUUID();
     result.scope = result.scope || AgentFinance.scope();
-    if(result.requestId!==autDocData?.requestId)_autDocDispatched={};
+    // Dispatched keys include the request ID and survive switching files.
     autDocData = result;
     var s = result.summary;
     var c = result.classification;
@@ -65059,7 +65172,18 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         }).join('') + '</div>';
     }
 
-    autUI('ai',
+    // Only normalized draft fields belong in the scoped encrypted chat cache.
+    // Sync transmits the informational marker, never controls, rows or grants.
+    const message=restored||{role:'ai',ts:Date.now(),content:'Financial document · Local review',
+      document:{repeat:result.repeat,requestId:result.requestId,scope:result.scope,chatId:chat.id,type:result.type,
+        readOnly:result.readOnly,previewOnly:result.previewOnly,format:result.format,errors:s.errors||[],
+        rows:result.rows.map(({address,_token,_amount,_chain,note,name})=>({address,_token,_amount,_chain,note,name}))}};
+    if(!restored){
+      chat.activeDocument=result.requestId;
+      if(!chat.messages.length)chat.title='Financial document · '+String(result.type||'File').toUpperCase();
+      chat.messages.push(message);autSave();autRenderSidebar();
+    }
+    const entry=autUI('ai',
       R.intro('Document parsed successfully. Here\'s what I found:') +
       R.card(
         R.head('file-upload','Financial Document Analysis',{text:modeLabel,cls:'live'}),
@@ -65070,17 +65194,35 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         R.sep() + R.section('Token Breakdown') + tokenHtml + errorSection +
         (items.length ? R.sep() + R.section('Preview ('+(items.length+more)+' entries)') + '<table style="width:100%;font-size:8.5px;border-collapse:collapse">' + entryHtml + (more > 0 ? '<tr><td colspan="5" style="padding:4px;text-align:center;color:var(--muted2);font-size:8.5px">+ '+more+' more entries...</td></tr>' : '') + '</table>' : '') +
         planHtml,
-        R.actions.apply(null, [
-          {icon:'list',label:'Review batch in chat',cls:'',action:'autImportReview()'},
-          {icon:'bolt',label:'Execute Now',cls:'primary',action:"autDocExecute('execute')"},
-          {icon:'calendar-event',label:'Schedule',cls:'',action:"autDocExecute('schedule')"},
-          {icon:'repeat',label:'Recurring',cls:'',action:"autDocExecute('recurring')"},
-          c.isCrosschain ? {icon:'arrows-cross',label:'Crosschain',cls:'',action:"autDocExecute('crosschain')"} : null,
-          c.isMultiToken ? {icon:'arrows-exchange',label:'Swap & Pay',cls:'',action:"autDocExecute('swap_pay')"} : null,
-          {icon:'workflow',label:'Payroll',cls:'',action:"autDocExecute('workflow')"}
-        ].filter(Boolean))
-      )
+        '<div class="aut-act-bar">'+['review','execute','schedule','recurring',c.isCrosschain&&'crosschain',
+          c.isMultiToken&&'swap_pay','payroll'].filter(Boolean).map(k=>
+            AgentDocumentView.button(k,AgentDocumentView.names[k],k==='execute')).join('')+'</div>'
+      ),null,message.ts
     );
+    const select=()=>{
+      if(autDocData?.requestId!==result.requestId)autDocFlow=null;
+      autDocData=result;chat.activeDocument=result.requestId;
+    };
+    AgentDocumentView.mount(entry.querySelector('.aut-msg-body'),result,{
+      chatId:chat.id,message,select,save:()=>autSave(),
+      current:()=>chat.id===autCurId&&autChats.includes(chat)&&autScope===autStorageKey()&&chat.messages.includes(message),
+      alternative:()=>chat.operations?.some(o=>o.documentId===result.requestId&&!['Cancelled','Failed'].includes(o.state)),
+      repeat:(previous,remaining)=>{
+        const rows=previous.batch.terms.rows.filter((_,i)=>!remaining||['waiting','prepared','cancelled'].includes(previous.batch.items[i].status)).map(r=>({address:r.addr,_amount:r.amount,_token:r.token,_chain:'Arc_Mainnet',name:r.name}));
+        const classification=AutonomaDocIntel.classifyOperation(rows,'');
+        autRenderDocSummary({type:'Copy',rows,classification,repeat:crypto.randomUUID(),
+          summary:AutonomaDocIntel.buildSummary({rows,errors:[],totalPayments:rows.length},classification),
+          plan:AutonomaDocIntel.buildOrchestrationPlan(classification,rows)});
+      },
+      other:key=>{
+        if(autTurn||reviewing||autDocBusy)throw Error('Finish the current action before continuing.');
+        select();
+        if(key==='review')return window.autImportReview();
+        if(key==='swap_pay')return showPage('swap');
+        if(key==='crosschain'&&!window.confirm('Continue to the cross-chain execution flow for the reviewed recipients? This can submit real transfers.'))return;
+        window.autDocExecute(key==='payroll'?'workflow':key,true);
+      }
+    });
   }
 
   // ════════════════════════════════════════
@@ -65092,6 +65234,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   function autDocRows() {
     return autDocData?.scope === AgentFinance.scope() ? autDocData.rows : [];
   }
+  function autDocCount(){ return autDocRows().length; }
   function autDocSummary() { return (autDocData && autDocData.summary) || {}; }
   // Total recomputed from the CURRENT rows (updates after duplicate removal).
   function autDocTotal() {
@@ -65215,7 +65358,12 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     errs.slice(0, 6).forEach(function(e){ lines.push('<div style="color:var(--yellow)"><i class="ti ti-alert-circle"></i> '+esc(e)+'</div>'); });
     return R.sep() + R.section('Warnings') + '<div style="font-size:8.5px;line-height:1.7">'+lines.join('')+'</div>';
   }
-  function autDocBack() { autDocFlow = null; autDocBusy = false; if (autDocData) autRenderDocSummary(autDocData); }
+  function autDocBack() {
+    autDocFlow=null;autDocBusy=false;
+    const panel=Array.from(document.querySelectorAll('#aut-messages .aut-doc')).find(el=>el.dataset.documentId===autDocData?.requestId);
+    if(!panel)return autMissingDocument();
+    panel.controller.trigger('back');panel.scrollIntoView({block:'center'});
+  }
 
   // Schedule every row (one-time or recurring) via the existing ScheduleEngine.
   // Idempotent: a deterministic id per (address|freq|token|amount) prevents
@@ -65554,7 +65702,13 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     );
   }
 
-  window.autDocExecute = function(mode) {
+  Object.assign(window,{autDocBack,autDocFlowSchedule,autDocFlowRecurring,autDocFlowExecute});
+  window.autDocExecute = function(mode,legacy=false) {
+    if(!legacy&&autDocData){
+      const panel=Array.from(document.querySelectorAll('#aut-messages .aut-doc')).find(el=>el.dataset.documentId===autDocData.requestId);
+      if(panel?.controller)return panel.controller.trigger(mode==='workflow'?'payroll':mode);
+      return autMissingDocument();
+    }
     if(!autDocData){ autUI('ai',R.intro('No document data loaded.')); return; }
     if (mode === 'execute' || mode === 'swap_pay') { autDocFlowExecute(); return; }
     if (mode === 'schedule')  { autDocFlowSchedule(); return; }

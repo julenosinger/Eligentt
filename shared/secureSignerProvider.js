@@ -208,6 +208,8 @@
       destination: opts.destination || null,
       request: circleReq
     };
+    if (opts.scheduled===true) authorizeBody.scheduled=true;
+    if (opts.recurring===true) authorizeBody.recurring=true;
     if (opts.grantId) authorizeBody.grantId=opts.grantId;
     else if(operation==='payment'&&!opts.manualReview)
       Object.assign(authorizeBody,window.AgentAuthorization?.reviewedPermission?.(executionId));
