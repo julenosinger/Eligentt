@@ -66,6 +66,7 @@ function wrangler(...args) {
     {stdio:'inherit', env:{...process.env, WRANGLER_SEND_METRICS:'false'}});
 }
 try {
+  wrangler('deploy','--dry-run','--config','workers/agent-state-preview/wrangler.toml','--outdir',join(out,'agent-state'));
   const routesFile = join(out, 'routes.json');
   const routingFile = join(out, 'routing.json');
   wrangler('pages', 'functions', 'build', '--outdir', join(out,'functions'),
@@ -74,7 +75,7 @@ try {
   const { routes } = JSON.parse(readFileSync(routesFile, 'utf8'));
   const paths = new Set(routes.map(r => r.routePath));
   for (const path of ['gateway/health','gateway/rpc-ready','gateway/balances','gateway/transfer',
-    'treasury/deployment','treasury/quotes','preview/status','rpc/polygon','auth/session','payment-links','core/v1/health']) {
+    'agent-state','treasury/deployment','treasury/quotes','preview/status','rpc/polygon','auth/session','payment-links','core/v1/health']) {
     assert(paths.has('/api/' + path), 'Missing ' + path);
   }
   assert(JSON.parse(readFileSync(routingFile,'utf8')).include.includes('/api/*'), 'API fallback not protected');

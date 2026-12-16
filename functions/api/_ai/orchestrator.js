@@ -302,7 +302,7 @@ export async function stream(env, opts) {
       }));
     }
     const body = 'data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\ndata: [DONE]\n\n';
-    return { ok: true, response: new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } }), provider: resolution.provider.id };
+    return { ok: true, response: new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } }), provider: resolution.provider.id, model };
   }
 
   const req = resolution.provider.buildRequest({ model, messages: opts.messages, tools: opts.tools, temperature: opts.temperature, maxTokens: opts.maxTokens, stream: true, toolChoice: opts.toolChoice });
@@ -376,7 +376,7 @@ export async function stream(env, opts) {
 
   return {
     ok: true,
-    response: new Response(tracked, {
+    model, response: new Response(tracked, {
       status: 200,
       headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' },
     }),

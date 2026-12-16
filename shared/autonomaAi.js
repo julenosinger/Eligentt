@@ -53,7 +53,7 @@
         if (h.role !== 'user' && h.role !== 'assistant') continue;
         out.push({ role: h.role, content: h.content.slice(0, 4000) });
       }
-      out = out.slice(-20); // keep the most recent 20 turns
+
     }
     out.push({ role: 'user', content: String(msg).slice(0, 4000) });
     return out;
@@ -84,10 +84,18 @@
     const turns = _buildMessages(msg, history);
     const latest = turns.pop();
     const context = [];
-    let remaining = 2400;
+    if(window.AgentMemory){
+      const eligible=turns.filter(h=>historyText(h.content)&&h.content.trim()&&window.AgentMemory.safe(h.content)
+        &&(h.role!=='assistant'||safeAnswer(h.content))).map(h=>({...h,content:h.content
+          .replace(/\d[\d,.]*(?=\s*(usdc|eurc|cirbtc|eth|usd)\b)/ig,'[amount]')}));
+      return window.AgentMemory.select(msg,eligible,window.AgentSync?.preferences(),history?.draft,window.AGENT_CONTEXT_BUDGET).concat(latest);
+    }
+    // Standalone compatibility when the optional context module is not loaded.
+    let remaining = 12288;
     for (const h of turns.reverse()) {
       if (!historyText(h.content) || !h.content.trim() || (h.role==='assistant' && !safeAnswer(h.content))) continue;
-      if (h.content.length > remaining || context.length === 8) break;
+      if (h.content.length > remaining || context.length === 24) break;
+      if (context.filter(c=>c.content===h.content).length>=8) continue;
       remaining -= h.content.length;
       context.unshift({...h,content:h.content.replace(/\d[\d,.]*(?=\s*(usdc|eurc|cirbtc|eth|usd)\b)/ig,'[amount]')});
     }
@@ -212,6 +220,8 @@
       }
       const result=await readStream(resp.body,opts.onText);
       const upstream=resp.headers?.get?.('X-AI-Provider');
+      const ref=resp.headers?.get?.('X-AI-Request-ID');
+      if(result.completed&&/^[a-f0-9-]{36}$/.test(ref))result.trace=ref;
       if (result.completed && ['deepseek','openai','anthropic'].includes(upstream)) result.provider=upstream;
       return ctrl.signal.aborted ? failure('timeout') : result;
     } catch (err) {

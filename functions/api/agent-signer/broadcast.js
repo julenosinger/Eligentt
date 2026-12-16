@@ -37,6 +37,7 @@ import {
   deterministicUUID, isConfigured, getCredentials, getUserCredentials, json, err,
   mapStructuredRequest, createContractExecution, fetchNonce,
 } from './_circle.js';
+import {coordinate} from '../../lib/agent-state.mjs';
 import { verifyProof, consumeProof, proofAvailable } from './_proof.mjs';
 import { isPaused, getExecution, reserveNonce, releaseNonce, recordExecution, audit, hashRequest } from './_execution.mjs';
 import { check as breakerCheck, guard as breakerGuard } from '../core/circuit-breaker.mjs';
@@ -102,9 +103,9 @@ export async function onRequestPost(context) {
   }
 
   // Resolve per-user credentials — MUST find the user's personal Circle wallet.
-  let creds;
+  let creds, session;
   if (p.identity === 'personal') {
-    const session = await verifySession(env,request,true);
+    session = await verifySession(env,request,true);
     if (!session.ok) return err(session.reason,session.status,env,request);
     if (p.subject !== session.userId || p.userId !== session.email || p.sessionHash !== await hashRequest(session.token))
       return err('Session changed',403,env,request);
@@ -209,6 +210,13 @@ export async function onRequestPost(context) {
   // ── 12. Circle sign + broadcast (guarded) ──
   // idempotencyKey MUST be a valid UUID v4 — Circle rejects any other format
 
+  const ledger=(action,extra={})=>coordinate(env,session,request,{
+    action,id:executionId,requestHash,grantId:p.grantId,...extra
+  });
+  if(p.grantId){
+    try{await ledger('claim')}
+    catch(e){return err(e.status?e.message:'Permission check unavailable',e.status||503,env,request)}
+  }
   let circleRes;
   try {
     circleRes = await breakerGuard(env, 'circle', () => createContractExecution(env, {
@@ -220,6 +228,12 @@ export async function onRequestPost(context) {
       value: descriptor.value || null,
     }));
   } catch (e) {
+    if(p.grantId){
+      // The claim is durable even if this second write is interrupted. A
+      // transport error is never proof of a failed financial operation.
+      try{await ledger('uncertain')}catch{console.warn('Agent reconciliation required')}
+      return err('Reconciliation required. Do not resubmit.',502,env,request);
+    }
     // Release the nonce lock if we acquired one
     if (nonceLocked && nonce !== null) {
       await releaseNonce(env, { walletAddress: serverWallet, chainId, nonce }).catch(() => {});
@@ -252,6 +266,10 @@ export async function onRequestPost(context) {
   // nested (data.transaction.id / data.transaction.txHash). Normalize both.
   const tx = (circleRes && circleRes.data && circleRes.data.transaction) || (circleRes && circleRes.data) || {};
   const txHash = tx.txHash || null;
+  if(p.grantId){
+    try{await ledger('submitted',{txHash,circleId:tx.id||null})}
+    catch{console.warn('Agent submission awaiting reconciliation')}
+  }
 
   await recordExecution(env, {
     executionId, operation, chainId, walletAddress: serverWallet,

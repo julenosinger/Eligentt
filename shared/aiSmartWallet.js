@@ -1339,7 +1339,7 @@
         var _execId = 'aiw_' + kind + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
         var opts   = {
           operation: 'payment',
-          executionId: _execId,
+          executionId: _execId,manualReview:true,
           amount: String(amount),
           destination: to,
           circle: { type: 'transfer', tokenAddress: meta.address, to: to, amount: rawAmt }
@@ -1592,6 +1592,9 @@
     };
     GRANT_OPS.forEach(function (o) { opts[o.key] = !!grantSelection[o.key]; });
     try {
+      if(window.AgentSync?.remote()&&opts.allowPayments){
+        return window.AgentPayment.open('wallet','Review the Circle payment scope and limits before saving.');
+      }
       const auth = AgentAuthorization.createAuthorization(opts);
       if (maxTx && F.atomic(maxTx,18)<F.atomic(limits.perOpUsd,18)) limits.perOpUsd=maxTx;
       lsSave(K.limits, limits);
@@ -1601,9 +1604,10 @@
     renderPermissions(); renderLimits(); renderHistory();
   }
 
-  function revokeAllPerms() {
+  async function revokeAllPerms() {
     if (typeof AgentAuthorization === 'undefined') return;
     try {
+      await window.AgentSync?.revokeAll();
       AgentAuthorization.revokeAll('AI Smart Wallet — Security Center');
       pushHistory({ kind: 'security', status: 'auth_revoked_all' });
       notify('All agent authorizations revoked', 'success');
@@ -2202,6 +2206,9 @@
     try {
       if (a.type === 'permission_change') {
         if (typeof AgentAuthorization === 'undefined') { notify('Permission engine unavailable', 'error'); return; }
+        if(window.AgentSync?.remote()&&a.payload.grantOpts?.allowPayments){
+          return window.AgentPayment.open('wallet','Review the Circle payment scope and limits before saving.');
+        }
         const auth = AgentAuthorization.createAuthorization(a.payload.grantOpts || {});
         a.result = 'granted ' + auth.id;
         pushHistory({ kind: 'security', status: 'auth_granted', reason: auth.id + ' (approved from Approval Center)' });
@@ -3557,10 +3564,11 @@
     renderPolicies(); renderHistory();
   }
 
-  function revokeAuth(id) {
+  async function revokeAuth(id) {
     if (typeof AgentAuthorization === 'undefined') return;
     try {
-      AgentAuthorization.revokeAuthorization(id);
+      if(id.startsWith('srv-'))await window.AgentSync.manage('revoke',window.AgentSync.project().find(g=>g.id===id));
+      else AgentAuthorization.revokeAuthorization(id);
       pushHistory({ kind: 'security', status: 'auth_revoked', reason: id });
       notify('Authorization ' + id + ' revoked', 'success');
     } catch (e) { notify('Revoke failed: ' + (e.message || e), 'error'); }

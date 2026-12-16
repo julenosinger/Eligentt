@@ -85,6 +85,36 @@
     if(a.grantedBy && typeof walletAddress!=='undefined' && String(a.grantedBy).toLowerCase()!==String(walletAddress||'').toLowerCase())return false;
     return true;
   }
+  // A projection is display/preflight only. Never merge remote grants into
+  // localStorage, including on a logout, account switch or quota error.
+  const projected=()=>window.AgentSync?.project?.()||[];
+  const delegated=()=>window.AgentSync?.remote?.();
+  const holds=new Map();
+  function project(row){
+    const ops=row.allowedOperations;
+    return {...row,version:2,remote:true,scope:window.AgentFinance.scope(),agentWallet:window.CircleAgent.peekAddress(),
+      sessionMarker:row.mode==='session'?sessionMarker(true):null,
+      grantedBy:JSON.parse(window.AgentFinance.identity())[2]||null,
+      allowPayments:ops.includes('payment')||ops.includes('multisend'),
+      allowScheduled:ops.includes('scheduled'),allowRecurring:ops.includes('recurring')};
+  }
+  function candidates(opts){
+    return delegated()&&['payment','scheduled','recurring','multisend'].includes(opts.operation)?
+      projected():authorizations;
+  }
+  // Read an existing authorization association only. Never infer consent
+  // from a schedule, auto-select a different grant or start a job here.
+  function reviewedPermission(key){
+    if(!key||!delegated())return null;
+    const hold=holds.get(key);
+    if(hold)return {grantId:hold};
+    const [id,occurrence]=key.split('|');
+    if(!occurrence||typeof ScheduleEngine==='undefined')return null;
+    const record=ScheduleEngine.getById?.(id);
+    if(!record||record.immediatePayment||record.scope!==window.AgentFinance.scope()||
+      !record.authId?.startsWith('srv-')||!projected().some(g=>g.id===record.authId&&g.status==='active'))return null;
+    return {grantId:record.authId,scheduled:true,recurring:record.freq!=='once'};
+  }
   function normalizedGrant(opts){
     const F=window.AgentFinance;
     const operations={payment:'allowPayments',multisend:'allowPayments',scheduled:'allowScheduled',
@@ -151,6 +181,10 @@
   // Charge a permission only once. A pending Circle operation occupies its
   // allowance until a receipt or a definite pre-submission rejection resolves it.
   function checkHold(id,key){
+    if(id?.startsWith('srv-')){
+      const a=projected().find(g=>g.id===id);
+      return !!(holds.get(key)===id&&a?.status==='active'&&a.expiresAt>Date.now()&&ownerMatches(a));
+    }
     const list=JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
     const a=list.find(x=>x.id===id);
     return !!(a?.holds?.[key] && a.status==='active' && a.expiresAt>Date.now() &&
@@ -161,6 +195,10 @@
     const result=validateExecution({...opts,authId:id});
     if(!result.valid)throw Error(result.reason);
     const a=result.auth;
+    if(a.remote){
+      if(holds.has(key)||a.holds?.[key])throw Error('Transaction already submitted');
+      holds.set(key,id);return true;
+    }
     if(a.holds?.[key] || a.settled?.[key])throw Error('Transaction already submitted');
     const next={...a,holds:{...a.holds,[key]:{amount:opts.amount,at:Date.now()}}};
     const list=authorizations.map(x=>x===a?next:x);
@@ -168,6 +206,10 @@
     return true;
   }
   function settle(key,confirmed){
+    if(holds.delete(key)||projected().some(g=>Object.hasOwn(g.holds,key))){
+      window.AgentSync.refresh().catch(()=>console.warn('Allowance awaiting reconciliation'));
+      return true;
+    }
     authorizations=JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
     const a=authorizations.find(x=>Object.hasOwn(x.holds||{},key));
     if(!a)return false;
@@ -260,10 +302,10 @@
   /* ── Validate execution against authorization ── */
   function validateExecution(opts){
     invalidateExpired();
-    return evaluate(opts,authorizations);
+    return evaluate(opts,candidates(opts));
   }
   function preview(opts){
-    return evaluate(opts,authorizations.map(a=>({...a})));
+    return evaluate(opts,candidates(opts).map(a=>({...a})));
   }
   function evaluate(opts,list){
     var operation=opts.operation||'';
@@ -403,6 +445,10 @@
 
   /* ── Record usage ── */
   function recordUsage(authId, amount, operation, result){
+    if(authId?.startsWith('srv-')){
+      window.AgentSync?.refresh().catch(()=>console.warn('Allowance awaiting reconciliation'));
+      return;
+    }
     var a=authorizations.find(function(x){return x.id===authId;});
     if(!a||a.status!=='active') return;
     const F=window.AgentFinance;
@@ -481,7 +527,7 @@
   function getActive(){
     invalidateExpired();
     var now=Date.now();
-    var list=authorizations.filter(function(a){return a.status==='active'&&a.expiresAt>now&&ownerMatches(a);});
+    var list=projected().concat(authorizations).filter(function(a){return a.status==='active'&&a.expiresAt>now&&ownerMatches(a);});
     try {
       var w = (typeof walletAddress === 'string' && walletAddress) ? walletAddress.toLowerCase() : null;
       if (w) {
@@ -494,7 +540,7 @@
     } catch(e){}
     return list;
   }
-  function getAll(){ return authorizations.slice(); }
+  function getAll(){ return projected().concat(authorizations); }
   function getAuthSummary(){
     var active=getActive();
     return {
@@ -551,7 +597,7 @@
 
   window.AgentAuthorization = {
     createAuthorization:createAuthorization,
-    configure,preview,reserve,settle,checkHold,
+    reviewedPermission,project,configure,preview,reserve,settle,checkHold,
     revokeAuthorization:revokeAuthorization,
     revokeAll:revokeAll,
     validateExecution:validateExecution,
@@ -573,7 +619,7 @@
   };
   if (typeof window !== 'undefined' && window.AgentFinance && window.AgentAuthorization) {
     window.AgentFinance.bind(window.AgentAuthorization,function () {
-      authorizations=[]; authHistory=[];
+      holds.clear();authorizations=[]; authHistory=[];
       load();
     });
   }

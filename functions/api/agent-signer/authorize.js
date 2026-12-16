@@ -1,3 +1,4 @@
+import {reserveTransfer} from '../../lib/agent-ledger.mjs';
 import {hashRequest} from './_execution.mjs';
 /**
  * AUTONOMA-6C — POST /api/agent-signer/authorize
@@ -196,7 +197,11 @@ export async function onRequestPost(context) {
   const checked = await checkSignerWallet(env,session);
   if (checked.error) return err(checked.error,checked.status,env,request);
 
+  let grantId;
+  try { grantId=await reserveTransfer(env,request,session,body,descriptor,ADDR_TO_ASSET); }
+  catch(e){return err(e.status?e.message:'Permission service unavailable',e.status||503,env,request);}
   const proof = await issueProof(env, {
+    grantId,
     identity:'personal',subject:session.userId,sessionHash:await hashRequest(session.token),
     value:descriptor.value || null,
     executionId,

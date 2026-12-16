@@ -81,6 +81,9 @@
       if (method==='GET' && window.AbortSignal?.timeout) options.signal = window.AbortSignal.timeout(35000);
       const res = await fetch('/api/agent/'+path,options);
       const data = await res.json();
+      if(stamp===identity()&&data?.ownershipVerified&&data.apiReachable)
+        window.AgentSync?.note?.('circle',path,data.ok?'verified':'unavailable');
+      if (stamp===identity())window.AgentSync?.note?.('backend',path,res.ok?'received':'unavailable');
       if (stamp !== identity()) return {ok:false,error:'session_changed'};
       if (!res.ok || data?.ok!==true)
         return {ok:false,sessionState:data?.sessionState,error:res.status===401 ? 'invalid_session' : data?.error || 'network_unavailable'};
@@ -178,7 +181,10 @@
     const s = await getStatus();
     if (!personal(s)) return s.ok ? {ok:false,error:'wallet_unavailable'} : s;
     const current = cache;
-    if (path==='balance' && Array.isArray(s.balances)) return s;
+    if (path==='balance' && Array.isArray(s.balances)) {
+      window.AgentSync?.note?.('cache','balance','available');
+      return s;
+    }
     const views=current.views;
     if (!current[path]) current[path] = call(path).finally(()=>{ delete current[path]; });
     const data = await current[path];
@@ -291,7 +297,10 @@
           if (!needs(t)) continue;
           const h=lower(t.txHash);
           try {
-            if (!receipts.has(h)) receipts.set(h,p.getTransactionReceipt(h));
+            if (!receipts.has(h)) {
+              window.AgentSync?.note?.('rpc','receipt','requested');
+              receipts.set(h,p.getTransactionReceipt(h));
+            }
             transactions[i]=transferDetails(t,await receipts.get(h),s);
           } catch { /* Keep the original row. Missing amounts remain explicitly unavailable. */ }
         }

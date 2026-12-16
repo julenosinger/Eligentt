@@ -1,0 +1,13 @@
+name = "elligentt-agent-state-preview"
+main = "index.mjs"
+compatibility_date = "2025-04-01"
+workers_dev = false
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "AGENT_STATE_PREVIEW"
+class_name = "AgentStatePreview"
+
+[[migrations]]
+tag = "agent-state-v1"
+new_sqlite_classes = ["AgentStatePreview"]

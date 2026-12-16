@@ -56,8 +56,8 @@
     const time=new Date(+until-until.getTimezoneOffset()*60000).toISOString().slice(0,16);
     const tokens=a?.allowedTokens||[d?.token||'USDC'];
     return '<form><b>'+(a?'Review permission':'New permission')+'</b><div class="ap-grid">'+
-      '<label>Authorization<select class="cinput" name="mode">'+['once','session','custom'].map((m,i)=>
-      '<option value="'+m+'" '+((a?.mode||'once')===m?'selected':'')+'>'+['One-time','Session in this tab','Custom'][i]+'</option>').join('')+'</select></label>'+
+      '<label>Authorization<select class="cinput" name="mode">'+(w.AgentSync?.remote()?['once','session','custom','device']:['once','session','custom']).map((m,i)=>
+      '<option value="'+m+'" '+((a?.mode||'once')===m?'selected':'')+'>'+['One-time','Session in this tab','Custom','This device'][i]+'</option>').join('')+'</select></label>'+
       input('expires','Expiration · local time',time,'datetime-local')+
       input('maxPerTx','Maximum per transaction',a?a.maxPerTx:d?.amount)+input('maxUses','Maximum transactions',a?.mode==='once'?'':a?.maxUses,'number')+
       input('maxSpending','Total spending limit',a?a.maxSpending||'':d?.amount)+input('dailyLimit','Daily spending limit',a?.dailyLimit)+'</div>'+
@@ -65,6 +65,7 @@
       selected('Tokens',['USDC','EURC','cirBTC'],tokens)+selected('Operations',ops,a?.allowedOperations||['payment'])+
       input('networks','Allowed source networks · comma-separated',a?.allowedNetworks.join(', ')||'Arc Mainnet')+
       input('recipients','Recipients · comma-separated addresses or * for any',a?.allowedRecipients.join(', ')||d?.recipient?.address)+
+      (w.AgentSync?.remote()?'<p>Circle payments use account limits. Other operations retain their local permissions.</p>':'')+
       '<p>Changes apply to this wallet only. Saving does not send a payment.</p>'+
       '<button type="submit" class="btn primary">Save permission</button> '+action('back','Cancel')+'</form>';
   }
@@ -85,12 +86,16 @@
     try{
       const address=await wallet(scope);
       if(!active())return;
+      try{await w.AgentSync?.refresh()}
+      catch{notice='Could not refresh account permissions. Local records are unchanged.'}
+      if(!active())return;
+      const account=w.AgentSync?.remote();
       const records=az.getAll();
       const current=new Set(az.getActive().map(a=>a.id));
       panel.innerHTML='<b>Permission Center</b> '+action('close',ctx?'Resume draft':'Close')+
         field('Circle AI Smart Wallet · Arc Mainnet',address)+'<div data-result role="status">'+safe(notice)+'</div>'+
         '<div data-body>'+action('new','New permission',true)+records.map((a,i)=>{
-          const state=current.has(a.id)?'Authorized':a.status!=='active'?a.status:a.expiresAt<=Date.now()?'Expired':'Scope inactive';
+          const state=account&&!a.remote&&a.status==='active'&&a.allowPayments?'Local · review for account use':current.has(a.id)?'Authorized':a.status!=='active'?a.status:a.expiresAt<=Date.now()?'Expired':'Scope inactive';
           return '<div class="ap-record">'+field(state+' · '+(a.mode||'Legacy'),(a.allowedOperations?.length?a.allowedOperations.join(', '):az.fmtAllowedOps(a))+
             ' · '+a.allowedTokens.join(', ')+' · '+a.allowedNetworks.join(', '))+
             field('Recipients',a.allowedRecipients.join(', '))+field('Remaining allowance',allowance(a))+
@@ -106,7 +111,8 @@
         try{
           await wallet(scope);
           if(!active())return;
-          fn();
+          await fn();
+          if(!active())return;
           w.AIWallet.renderPermissions?.();
           if(ctx)close();
           else open(place,'Permission updated. No payment submitted.');
@@ -126,6 +132,7 @@
         if(cmd==='back')return open(place);
         if(cmd.startsWith('revoke')){
           const a=records[Number(cmd.slice(6))];
+          if(a.remote)return submit(()=>w.AgentSync.manage('revoke',a));
           return submit(()=>{if(!az.revokeAuthorization(a.id,'Permission Center'))throw Error('Check current authorization');});
         }
         editing=cmd==='new'?null:records[Number(cmd.slice(4))];
@@ -137,9 +144,36 @@
         e.preventDefault();
         const data=new FormData(e.target);
         const list=name=>data.get(name).split(',').map(v=>v.trim()).filter(Boolean);
-        submit(()=>az.configure({...Object.fromEntries(data),allowedRecipients:list('recipients'),allowedNetworks:list('networks'),
+        const rules={...Object.fromEntries(data),allowedRecipients:list('recipients'),allowedNetworks:list('networks'),
           allowedOperations:data.getAll('Operations'),allowedTokens:data.getAll('Tokens'),
-          expiresAt:Date.parse(data.get('expires'))},editing?.id));
+          expiresAt:Date.parse(data.get('expires'))};
+        submit(async()=>{
+          const delegated=rules.allowedOperations.some(o=>['payment','multisend','scheduled','recurring'].includes(o));
+          if(!account||(!delegated&&!editing?.remote))return az.configure(rules,editing?.id);
+          if(!w.AgentSync.remote())throw Error('Refresh account permissions');
+          if(editing&&!editing.remote){
+            if(editing.status!=='active'||Object.keys(editing.holds||{}).length)throw Error('Check the local permission and pending transactions.');
+            // Reconfirmation creates a separate, narrower grant. Treat prior
+            // spending as a deduction, never as independently verified usage.
+            for(const [name,spent] of [['maxSpending',editing.usedSpending],['dailyLimit',editing.dailyUsed]]){
+              if(!rules[name]&&editing[name])throw Error('Keep the original limit or create a new permission.');
+              if(!rules[name])continue;
+              const cap=F.atomic(rules[name],18);
+              if(editing[name]&&cap>F.atomic(editing[name],18))throw Error('Review the original limit');
+              const left=cap-F.atomic(spent||0,18);
+              if(left<=0n)throw Error('Allowance already consumed');
+              rules[name]=F.format(left,18);
+            }
+            if(editing.maxUses){
+              rules.maxUses=Math.min(editing.maxUses,Number(rules.maxUses||editing.maxUses))-editing.useCount;
+              if(rules.maxUses<=0)throw Error('No uses remaining');
+            }
+            if(!confirm('Create a separate account permission for the reviewed scope? Remaining total: '+(rules.maxSpending||'no cap')+
+              ' · Daily: '+(rules.dailyLimit||'no cap')+' · Uses: '+(rules.maxUses||'no cap')+'. The original local record is preserved.'))throw Error('Permission unchanged');
+          }
+          if(!active())throw Error('Identity changed');
+          return w.AgentSync.manage('configure',editing,rules);
+        });
       };
       panel.scrollTop=0;
     }catch(e){
