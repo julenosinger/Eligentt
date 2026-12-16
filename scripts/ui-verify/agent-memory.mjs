@@ -33,7 +33,7 @@ async function setup(page,profile){
       const msg=q.postDataJSON().messages.at(-1).content;
       const reads=msg.includes('movement')||msg.includes('eclipse');
       const delta=reads?{tool_calls:['balance','history','invoices_list'].map((name,index)=>({
-        index,id:'call'+index,function:{name,arguments:'{}'}}))}:{content:'Block finality under consensus.'};
+        index,id:'call'+index,function:{name,arguments:'{}'}}))}:{content:msg.includes('sobre o apelido')?'consensus quorum':'Block finality under consensus.'};
       const body='data: '+JSON.stringify({choices:[{delta}]})+'\n\ndata: [DONE]\n\n';
       await observe(new Response(body).body,env,profile.userId,id,'deepseek','fixture',Date.now(),
         ['balance','history','invoices.list'].map(name=>({function:{name}})));
@@ -122,6 +122,11 @@ try{
   assert.match(await discussion.innerText(),/Block finality under consensus/);
   await discussion.getByRole('button',{name:'Source',exact:true}).click();
   await discussion.getByText(/Model text/).waitFor();
+  const recalled=await query('Naquela pergunta em inglês sobre o apelido e o consenso, qual era o termo de duas palavras em inglês? Repita apenas esse termo.');
+  assert.match(await recalled.innerText(),/consensus quorum/);
+  assert.equal(await recalled.getByRole('button',{name:'Source',exact:true}).count(),1);
+  assert.equal(await recalled.getByRole('button').count(),1);
+  assert.deepEqual(await second.evaluate(()=>readCounts),{balances:0,history:0});
   const unrelated=await query('Explain a lunar eclipse in a sentence.');
   assert.match(await unrelated.innerText(),/specify which records/i);
   assert.deepEqual(await second.evaluate(()=>readCounts),{balances:0,history:0});

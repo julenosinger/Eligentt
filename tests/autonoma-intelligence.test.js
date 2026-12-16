@@ -456,3 +456,46 @@ describe('current question isolated from earlier requests',()=>{
     expect(calls.filter(n=>A.requestedRead(msg,n))).toEqual(names);
   });
 });
+
+describe('Informational questions and remaining funds',()=>{
+  const previousQuestion='Naquela pergunta em inglês sobre o apelido e o consenso, qual era o termo de duas palavras em inglês? Repita apenas esse termo.';
+  const informational=[
+    previousQuestion,
+    'Qual era a pergunta sobre a finalidade de bloco?',
+    'Como funciona a sobreposição de imagens?',
+    'O que é um sobrado?',
+    'Qual é a diferença entre prestar atenção e ouvir?',
+    'What happens after a computer restart?',
+    'Why would a server restart after an update?'
+  ];
+  it.each(informational)('leaves a general question for the model without reviewing an old payment: %s',async q=>{
+    await say('Send 0.01 USDC to Maria.');
+    const saved=JSON.stringify(chat.draft);
+    w.AIWallet.reviewPayment.mockClear();
+    w.AIWallet.readOperational.mockClear();
+    const response=await say(q);
+    expect(w.AIWallet.reviewPayment).not.toHaveBeenCalled();
+    expect(w.AIWallet.readOperational).not.toHaveBeenCalled();
+    expect(w.CircleAgent.getTransactions).not.toHaveBeenCalled();
+    expect(JSON.stringify(chat.draft)).toBe(saved);
+    expect(response).toBeNull();
+  });
+  it('does not ask for financial parameters when recalling a general question in a restored chat',async()=>{
+    expect(await say(previousQuestion)).toBeNull();
+    expect(chat.draft).toBeUndefined();
+    expect(w.AIWallet.reviewPayment).not.toHaveBeenCalled();
+    expect(w.AIWallet.readOperational).not.toHaveBeenCalled();
+  });
+  it.each(['Quanto sobra?', 'Quanto vai sobrar?', 'Quanto sobraria?', 'Quanto sobrará?', 'Quantos USDC sobram?',
+    'Quanto vai restar?', 'Quanto restará?', 'Quantos USDC restaram?', 'Qual será meu saldo após o envio?', 'What would be left after that?'])(
+    'still estimates exact remaining funds for a relevant draft: %s',async q=>{
+      await say('Send 0.01 USDC to Maria.');
+      const saved=JSON.stringify(chat.draft);
+      w.AIWallet.reviewPayment.mockClear();
+      const answer=await say(q);
+      expect(answer).toMatch(/0\.03987 USDC/);
+      expect(w.AIWallet.reviewPayment).toHaveBeenCalledExactlyOnceWith({token:'USDC',amount:'0.01',to:addr(2)});
+      expect(JSON.stringify(chat.draft)).toBe(saved);
+      expect(answer).not.toContain('autReviewDraft');
+    });
+});

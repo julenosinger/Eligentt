@@ -679,8 +679,10 @@
       return intro(t('Saldo operacional após reservas, antes do gás','Operational balance after reserves, before gas')+
         ' · '+F.format(data.available,F.units[token])+' '+token,rate+'% · '+F.format(share,F.units[token])+' '+token);
     }
-    if (query && /sobr|restar|saldo restante|saldo apos|left (?:after|if)|remain(?:ing)? (?:balance|after|if)|would be left/.test(s) &&
-        !/limite|allowance|permission|autorizac/.test(s)) {
+    // A substring like "sobr" also matches "sobre" (about), and "restar"
+    // occurs in "restart". Neither should trigger a review of a prior payment.
+    const remainingFunds=/\b(?:sobr(?:as?|am|ou|avam?|ando|assem?)|(?:sobr|rest)ar(?:a|am|ao|iam?|em|mos|ei|emos)?|saldo (?:restante|apos)|left (?:after|if)|remain(?:ing)? (?:balance|after|if)|would be left)\b/;
+    if (query && remainingFunds.test(s) && !/limite|allowance|permission|autorizac/.test(s)) {
       const {amounts,names}=F.parts(s);
       if(amounts.length>1 || names.length>1 || /swap|bridge|usdt|\bbtc\b|gateway|capital hub|personal balance|saldo pessoal/.test(s))return clarification();
       const draft=prior?.op==='payment' && !prior.submitted && prior.wallet!=='personal' && !prior.calendar?prior:null;
