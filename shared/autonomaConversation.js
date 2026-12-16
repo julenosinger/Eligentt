@@ -32,6 +32,8 @@
   function detect(s,previous) {
     if (/\b(in english|em ingles)\b/.test(s)) return 'en';
     if (/\b(em portugues|in portuguese)\b/.test(s)) return 'pt';
+    if (/^(?:compare as |separe |se eu |resumo |outra coisa|dividir |analise |gastei |movimentacao |destinatarios |procure |busque |remova |exclua |inclua |adicione |calcule |nao |me explique |ontem |quanto )/.test(s))return 'pt';
+    if (/^(?:today|change |switch |remove |add |leave |split |if i |compare |what |which |how |daily |weekly |monthly |show |summari[sz]e |find |search |new topic|don.t |do not |keep |set aside |check |explain )/.test(s))return 'en';
     if (/\b(onde paramos|o que|sessao|por favor|posso|cancele|verifique|agendados|minhas|meus|sobrara|descontando|utilize|antes|disponivel|recebido|limites|crie|consulte|faca|prepare um|metade|retome|destinatario|repetir|altere|pessoal|depois|espere|anterior|porque|voce|tenho|como|transacoes|permissoes|carteiras?|quanto|qual|quais|explique|portugues|recebi|preco|faturas?|divida|cobranca|envi\w+|manda\w*|meu|pague|saldo|pagamento|troca\w*|troque|agora|amanha|agend\w+|altere?|para|quero|na verdade|por|toda|mostr\w+|esse|minha|ola|cancele)\b/.test(s)) return 'pt';
     if (/\b(resume|where we|check|list|continue in|half|split|my|available|personal|remaining|latest|last|money|paid|repeat|recipient|fees|can|give|use|why|permissions|what|how|the|send|show|my|explain|english|bridge to|into|to|change|tomorrow|schedule|cancel|instead|every|please|pay|which|balance|hello|previous|for)\b/.test(s)) return 'en';
     const preference=w.AgentSync?.preferences?.().language;
@@ -173,9 +175,9 @@
     if (/\b(?:usdt|dai|btc|wbtc|sol|doge|bnb|xrp|avax|brl|usd|eur)\b/i.test(s) && !/cotacao|preco|price/.test(s))throw Error('asset');
     if (/\b(?:withdraw|retirar|mint|burn|stake|unstake|borrow|emprestar|approve|aprovar)\b/.test(s))return null;
     const explicit=/\b(send|sent to|(?:prepare|start|make|fazer|faca|preparar) (?:um |a )?(?:pagamento|payment)|enviar?|envie|envia|manda[r]?|mande|pagar?|pague|pay|transferir|transfer|transfira|s[e3]nd|envair|eniva)\b/.test(s);
-    const correction=/^(?:na verdade|nao[, ]|agora|actually|no[, ]|instead|make it|change|altera|altere|aumente|reduza|corrija|troca para|use |mude|replace|update|same|em vez)/.test(s);
+    const correction=/^(?:troque para|switch to|na verdade|nao[, ]|agora|actually|no[, ]|instead|make it|change|altera|altere|aumente|reduza|corrija|troca para|use |mude|replace|update|same|em vez)/.test(s);
     const schedule=/\b(hoje|today|agenda[r]?|agende|schedule|recurring|recorrente|mensal|monthly|tomorrow|amanha|every|tod[ao]s?|proxima|next (?:monday|friday)|ultimo dia|last day|horario|as \d+|at \d+|durante \w+ meses|for \w+ months)\b/.test(s);
-    const swap=/\b(?:swap|swpa|troc(?:a[r]?|ar|ar?ia)|troque|converter|converta|convert|exchange)\b/.test(s) && !(last && /^agora troca para/.test(s));
+    const swap=!(last?.op==='payment' && /^(?:troque|troca|mude|change|switch) (?:o ativo |the asset )?(?:para|to) (?:usdc|eurc|cirbtc)[.! ]*$/.test(s)) && /\b(?:swap|swpa|troc(?:a[r]?|ar|ar?ia)|troque|converter|converta|convert|exchange)\b/.test(s) && !(last && /^agora troca para/.test(s));
     const networks=networkList(s);
     const bridge=/\b(bridge|ponte|cross.chain|brid[g]?e|brigde)\b/.test(s) || (explicit && (networks.length>=2 ||
       (networks.length===1 && networks[0]!==F.chain() && /\b(?:to|para) (?:a |o )?(?:base|ethereum|arc|arbitrum|polygon|optimism|avalanche)\b/.test(s))));
@@ -314,6 +316,7 @@
   }
   function batchPreview(chat,lines,t) {
     delete chat.draft;
+    delete chat.plan;delete chat.paused;
     chat.documentRows=lines;
     chat.documentId=crypto.randomUUID();
     const batch=parseRows(lines.join('\n'),contacts());
@@ -333,7 +336,7 @@
     }
     return {token,count:n,each:F.format(raw/BigInt(n),digits)};
   }
-  async function readBalances(s,t) {
+  async function readBalances(s,t,ctx) {
     const all=/total|todas|all balances/.test(s);
     const hub=/capital hub|gateway|unified balance/.test(s);
     const evm=/pessoal|personal|evm|metamask/.test(s);
@@ -355,6 +358,12 @@
           const value=data[sym];
           const row=b.balances?.find(r=>F.token(r.token?.symbol)===sym);
           const qty=row?.token?.isNative && sym==='USDC'?18:F.units[sym];
+          const meta=row?.token,registry=typeof CHAIN_REGISTRY!=='undefined'?CHAIN_REGISTRY:w.CHAIN_REGISTRY;
+          const configured=registry?.[5042]?.tokens?.[sym]?.address;
+          if(meta&&(meta.decimals!=null&&Number(meta.decimals)!==qty||meta.isNative&&sym!=='USDC'||
+             !meta.isNative&&meta.tokenAddress&&meta.tokenAddress.toLowerCase()!==configured?.toLowerCase())){
+            lines.push(sym+' · '+unknown);continue;
+          }
           lines.push(value==null?sym+' · '+unknown:F.decimal(value,qty,true)+' '+sym);
         }
         if(/disponivel|available|operacional|operational|reserv|gas|locked|bloque/.test(s)){
@@ -391,6 +400,8 @@
       }
     }
     if(all)lines.push(t('Saldos separados por origem. Não some representações do mesmo saldo.','Balances by source. Overlapping holdings are not added.'));
+    ctx?.mark?.('balance',lines.some(x=>x.includes(unknown))?'partial or unavailable':'result shown');
+    lines.push(t('Consulta','Checked')+' · '+new Date().toISOString());
     return intro(...lines);
   }
   function historyLimit(s){
@@ -399,13 +410,14 @@
     const n=match && (names[match[1]]||Number(match[1]));
     return Number.isSafeInteger(n)&&n>0?n:/\b(?:ultimo|ultima)\b|last (?:transaction|transfer|payment)\b/.test(s)?1:10;
   }
-  async function recent(resolveAmounts) {
+  async function recent(resolveAmounts,audit=false) {
     const scope=F.scope(),owner=agent();
     const b=await w.CircleAgent?.getTransactions?.({resolveAmounts});
     if(scope!==F.scope() || !b?.ok || !b.isPerUser || b.chainId!==5042 || b.chainId!==F.chain() ||
        !Array.isArray(b.transactions) || !validAddress(owner) || b.walletAddress?.toLowerCase()!==owner.toLowerCase() ||
        b.transactions.some(x=>!x || (x.walletId && b.walletId && x.walletId!==b.walletId) ||
          (x.blockchain && x.blockchain!=='ARC')))throw Error('identity');
+    if(audit)return b.transactions;
     const ids=new Set();
     return b.transactions.filter(x=>{
       if(!x.id || ids.has(x.id) || !Number.isFinite(Date.parse(x.createDate)) || Date.parse(x.createDate)>Date.now())return false;
@@ -469,6 +481,7 @@
     }
     const proof=/taxas|fees|(?:gastei|spent).*gas|(?:confirmad|confirmed|status|verifique|check).*(?:transfer|payment|pagamento)|(?:transfer|payment|pagamento).*(?:confirmad|confirmed|status)/.test(s);
     const entries=await recent(!proof).catch(()=>null);
+    ctx.mark?.('history',entries?'result shown':'unavailable');
     if(!entries)return notReady(t);
     if (proof)
       return historyEvidence(entries,s,t,ctx);
@@ -660,7 +673,7 @@
     const query=/\?|^(?:confira|exiba|show|list|tell|before|how|what|which|check|quanto|qual|quais|antes|verifique|mostre|consulte|calcule|calculate|compare|estimate|estime|is my|did my)\b/.test(s);
     const clarification=()=>intro(t('Confira ativo, valor e destinatário para calcular o saldo após o gás.','Specify asset, amount and recipient to calculate funds after gas.'));
     if(query && /\b(?:saldo|balance|disponivel|available)\b/.test(s) && /(?:historico|history|ultimas? (?:transacoes|transferencias)|recent transactions|last transfers)/.test(s)) {
-      const wallet=await bounded(readBalances(s,t));
+      const wallet=await bounded(readBalances(s,t,ctx));
       if(!current())return notReady(t);
       return wallet+await bounded(activity(s,t,ctx));
     }
@@ -722,7 +735,7 @@
     if(query && /(?:enviei|sent this|have i sent|how much did i send|taxas?.*(?:gastei|paguei)|gastei.*taxas|spent.*fees|fees.*paid|pagamentos (?:estao )?agendados|last transaction|ultima transacao|ultima transferencia|last payment|last \w+ transfers|latest \w+ transfers|ultimas? (?:\d+|cinco) (?:transacoes|transferencias))/.test(s))
       return bounded(activity(s,t,ctx));
     if(query && /ativos possuo|tokens do i (?:have|own)|assets do i (?:hold|own|have)|por carteira|por rede|per wallet|by wallet|by network|per network/.test(s))
-      return bounded(readBalances(s+' all balances',t));
+      return bounded(readBalances(s+' all balances',t,ctx));
     if(/^(?:crie|criar|create|make|prepare|gere|gerar)\b/.test(s) && /cobranca|charge|fatura|invoice|payment link|link de pagamento/.test(s)) {
       const isInvoice=/fatura|invoice/.test(s);
       const {names,amounts}=F.parts(s);
@@ -764,15 +777,18 @@
         const b=await bounded(Promise.resolve().then(()=>w.CircleAgent?.getStatus(true))).catch(()=>null);
         const ok=b?.ready && b.isPerUser && b.chainId===5042 && F.chain()===5042 &&
           validAddress(agent()) && agent().toLowerCase()===b.walletAddress?.toLowerCase();
+        ctx.mark?.('wallet_info',ok?'result shown':'unavailable');
         parts.push(intro('Circle AI Smart Wallet · Arc Mainnet',ok?agent():t('Verifique sua sessão e a carteira Circle.','Check your session and Circle wallet.')));
       }
     }
     if((question||/^(?:quero alterar|change my|review|manage|editar)/.test(s)) &&
         /permiss|permits?|autorizac|limite|spending limit|daily limit|allowance|spending power/.test(s)){
       const active=w.AgentAuthorization?.getActive?.();
+      ctx.mark?.('permissions',active?'result shown':'unavailable');
       parts.push(intro(t('Permissões ativas','Active permissions'),...(active?.length?active.map(a=>
         [a.agentWallet,a.allowedOperations?.join(', ')||w.AgentAuthorization.fmtAllowedOps(a),
           a.allowedTokens.join(', '),a.allowedNetworks.join(', '),new Date(a.expiresAt).toISOString(),
+          a.allowedRecipients?.join(', '),a.usedSpending!=null?t('Utilizado','Used')+' · '+a.usedSpending:'',
           w.AgentPayment?.allowance?.(a,ctx.lang),a.maxPerTx?t('Por operação','Per transaction')+' · '+a.maxPerTx:''].join(' · ')):
         [active?t('Nenhuma ativa nesta conta.','None active for this account.'):t('Consulta indisponível.','Lookup unavailable.')]))+
         btn('AgentPayment.open()','Review permissions'));
@@ -785,7 +801,7 @@
     }
     const fee=question && /\bgas\b|taxa de rede|network fee|transfer fee/.test(s) && !/gas reserve|reserva de gas/.test(s);
     const available=/disponivel|available|quanto posso enviar|how much can i (?:send|transfer)/.test(s);
-    if((balance || /(?:quanto (?:eu )?tenho disponivel|how much is available|disponivel no capital hub)/.test(s)) && !/%|metade|half|troque|swap \d|enviar \d/.test(s))parts.push(await bounded(readBalances(s+(available?' available':''),t)));
+    if((balance || /(?:quanto (?:eu )?tenho disponivel|how much is available|disponivel no capital hub)/.test(s)) && !/%|metade|half|troque|swap \d|enviar \d/.test(s))parts.push(await bounded(readBalances(s+(available?' available':''),t,ctx)));
     if((fee||available && balance) && !/hub|gateway|evm|personal|pessoal/.test(s)){
       if(prior?.op==='payment'&&!prior.missing && !prior.submitted && !prior.calendar && prior.wallet!=='personal'){
         const r=await bounded(Promise.resolve().then(()=>w.AIWallet.reviewPayment({
@@ -811,15 +827,40 @@
   async function respond(message,ctx) {
     const s=normalized(message);
     const chat=ctx.chat,scope=F.scope();
-    const prior=chat.draft?.scope===scope?chat.draft:null;
+    const resuming=/^(?:retom\w*|resume|continue|voltar? ao|prosseguir)\b/.test(s);
+    const prior=chat.draft?.scope===scope&&(!chat.paused||resuming)?chat.draft:null;
     if (!ctx.current())return null;
     const lang=detect(s,chat.lang),t=translate(lang);
     ctx.lang=chat.lang=lang;
     const recalled=w.AgentMemory?.recall(message,chat,lang);
     if(recalled)return intro(recalled);
-    if(quotedDiscussion(message))return null;
+    if(quotedDiscussion(message)){ctx.discuss?.();return null;}
     const current=()=>ctx.current() && scope===F.scope();
     try {
+      const archive=w.AgentMemory?.archive?.(message,ctx.archives?.()||[],lang);
+      if(archive)return intro(...archive);
+      if(w.AgentIntelligence){
+        const result=await w.AgentIntelligence.respond(message,s,{
+          chat,t,intro,open,prior,current,bounded,scope,quote,render,owner:agent,personal,
+          loadHistory:()=>recent(true,true),zone:timezone,registry:typeof CHAIN_REGISTRY!=='undefined'?CHAIN_REGISTRY:w.CHAIN_REGISTRY,
+          gas:rows=>historyEvidence(rows,'fees',t,ctx),mark:(name,outcome)=>ctx.mark?.(name,outcome),
+          discuss:()=>ctx.discuss?.()
+        });
+        if(!current())return notReady(t);
+        if(result!==undefined)return result;
+      }
+      if(resuming&&prior)delete chat.paused;
+      const remove=s.match(/^(?:remove|remova|exclua|delete) (?:o |a |the )?(?:destinatario|recipient|linha|row) (\d+)[.! ]*$/);
+      const add=message.match(/^(?:adicione|inclua|add|include) (?:o |a |the )?(?:destinat[aá]rio|recipient|linha|row) (.+)$/i);
+      if(chat.documentRows&&(remove||add)){
+        const rows=chat.documentRows.slice();
+        if(remove){
+          const i=Number(remove[1])-1;
+          if(!rows[i]||rows.length<2)return intro(t('Confira a linha ou cancele o lote.','Check the row or cancel the batch.'));
+          rows.splice(i,1);
+        }else rows.push(add[1]);
+        return batchPreview(chat,rows,t);
+      }
       if (/^(?:cancele?|cancelar|discard|descarte)\b/.test(s) && chat.documentRows){
         delete chat.documentRows;delete chat.reviewRows;delete chat.documentId;
         return intro(t('Lote descartado.','Batch discarded.'));
@@ -859,6 +900,19 @@
         if(prior.submitted)return intro(t('Confira a solicitação existente.','Check the existing request.'))+open('aiwallet','AI Smart Wallet');
         return render({...prior,lang});
       }
+      if(prior?.op==='payment'&&!prior.submitted&&/^(?:remova|exclua|remove|clear) (?:o |the )?(?:recipient|destinatario)[.! ]*$/.test(s)){
+        const d={...prior,rev:prior.rev+1,lang,missing:'recipient'};
+        delete d.recipient;delete d.quote;delete d.lastCheck;delete d.available;
+        chat.draft=d;
+        return render(d);
+      }
+      if(/^(?:qual (?:e )?a diferenca entre (?:as )?minhas carteiras|what.s the difference between my wallets|how do my wallets differ)/.test(s)){
+        return intro(t('Circle é a carteira individual do agente. A carteira pessoal usa seu provedor EVM. Capital Hub mostra o saldo unificado da Circle Gateway.','Circle is your individual agent wallet. Your personal wallet uses your EVM provider. Capital Hub shows the unified Circle Gateway balance.'));
+      }
+      if(/^(?:quanto tenho (?:na|no) (?:metamask|carteira circle|circle|gateway)|quanto tenho disponivel no gateway|how much (?:do i have |is available |is )(?:on|in) (?:metamask|circle|gateway))/.test(s))
+        return await bounded(readBalances(s,t,ctx));
+      if(/(?:gastei|spent|paid|paguei).*(?:gas|taxas|fees)/.test(s))return await bounded(activity('fees',t,ctx));
+      if(/(?:minhas movimentacoes anteriores|my (?:previous|past) movements)/.test(s))return await bounded(activity(s,t,ctx));
       const answer=await financialInquiry(s,prior,t,ctx,current);
       if(answer)return current()?answer:notReady(t);
       if (!current())return notReady(t);
@@ -889,7 +943,7 @@
         return batchPreview(chat,message.split(/\r?\n/),t);
       }
       if(/\b(saldo[s]?|balance[s]?|quanto (?:eu )?tenho|quanto (?:esta )?reservado|how much do i have|reserva de gas|gas reserve)\b/.test(s) &&
-          !/%|metade|half|troque|swap \d|enviar \d/.test(s))return await bounded(readBalances(s,t));
+          !/%|metade|half|troque|swap \d|enviar \d/.test(s))return await bounded(readBalances(s,t,ctx));
       if(/\b(pause|pausar|suspend|skip|cancel(?:e|ar)? (?:a )?proxima|cancel (?:the )?next|cancelar agendamento)\b/.test(s)){
         const skip=/proxima|next|skip/.test(s);
         const options=ctx.schedules().filter(r=>r.status==='Active' && r.scope===scope && Date.parse(r.nextRun)>Date.now());
@@ -933,10 +987,6 @@
           ...message.split(/\b(?:e depois|depois disso|em seguida|and then|then)\b/i).map((x,i)=>(i+1)+'. '+x.trim()));
       const d=interpret(message,prior,{scope});
       if(d)d.lang=lang;
-      if (d && !d.cancel){
-        delete chat.management;
-        delete chat.documentId;delete chat.reviewRows;delete chat.documentRows;delete chat.split;
-      }
       if(!d)return null;
       if(d.cancel) {
         if(prior?.submitted)return intro(t('A solicitação já foi encaminhada. Consulte o estado antes de cancelar.','Already submitted. Review its status before cancelling.'))+open('aiwallet','AI Smart Wallet');
@@ -944,6 +994,8 @@
         return intro(t('Rascunho descartado. Nenhuma operação enviada.','Draft discarded. Nothing submitted.'));
       }
       delete d.available;
+      // An unspecified asset never inherits a stale token after a topic
+      // switch. Ask for it before calculating a fractional transfer.
       if(d.percent && d.token){
         const v=d.wallet!=='personal' && d.source===5042 && await bounded(w.AIWallet?.readOperational(d.token));
         if(!v)return notReady(t);
@@ -954,12 +1006,16 @@
           d.source===F.chain() && (d.wallet==='personal'?bounded(w.CapitalHub?.walletBalanceOnChain(d.token,d.source)):
             bounded(w.AIWallet?.readOperational?.(d.token)))]);
         d.quote=route.value||null;
+        ctx.mark?.(d.op,d.quote?'estimate':'unavailable');
         const v=capacity.value;
         const available=d.wallet==='personal' && v?.chainId===d.source && v?.asset===d.token && Number(v?.decimals)===F.units[d.token]?v.atomic:v?.available;
         if(typeof available==='bigint')d.available=F.format(available,F.units[d.token]);
       }
       if(!current())return notReady(t);
       if (d.recipient?.personal && d.recipient.address && !validAddress(agent()))return notReady(t);
+      delete chat.plan;delete chat.paused;delete chat.pausedPlan;
+      delete chat.management;
+      delete chat.documentId;delete chat.reviewRows;delete chat.documentRows;delete chat.split;
       chat.draft=d;
       return render(d);
     } catch(error) {

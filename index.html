@@ -129,6 +129,7 @@
 <script src="/shared/autonomaNlu.js"></script>
 <script src="/shared/agentMemory.js"></script>
 <script src="/shared/autonomaAi.js"></script>
+<script src="/shared/agentIntelligence.js"></script>
 <script src="/shared/autonomaConversation.js"></script>
 <script src="/shared/autonomaAgentBrain.js"></script>
 <script src="/shared/agentCapabilityRouter.js"></script>
@@ -14242,7 +14243,7 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
           </div>
           <div class="aut-input-area">
             <div class="aut-listening-hint" id="aut-listening-hint" role="status" aria-live="polite"><span class="dot"></span>Listening…</div>
-            <input type="file" id="aut-csv-input" accept=".csv,.xlsx,.xls,.txt,.json" style="display:none" onchange="autonomaHandleFile(this)"/>
+            <input type="file" id="aut-csv-input" accept=".csv,.xlsx,.xls,.txt,.json,.pdf" style="display:none" onchange="autonomaHandleFile(this)"/>
             <button class="aut-send-btn" onclick="document.getElementById('aut-csv-input').click()" title="Upload Financial File (CSV, XLSX, TXT, JSON)" aria-label="Upload financial file" style="background:rgba(167,139,250,.12);border-color:rgba(167,139,250,.25);color:#a78bfa"><i class="ti ti-file-upload"></i></button>
             <textarea class="aut-input" id="aut-input" placeholder="Ask the Agent…" rows="1" aria-label="Message Autonoma" aria-multiline="true" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();autonomaSend()}"></textarea>
       <button class="aut-send-btn aut-mic-btn" id="aut-mic-btn" type="button" title="Voice input" aria-label="Start voice input"><i class="ti ti-microphone"></i></button>
@@ -60657,14 +60658,63 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   };
   // Messages are durable history. An action belongs to the one live
   // revision only, including after a reload or an interrupted review.
+  // Only a scoped intent can advance a receipt. Chat text and model output
+  // never determine execution status. The encrypted snapshot is display-only.
+  function autReceiptCards(chat){
+    const d=chat.draft;
+    if(d?.op!=='payment'||d.calendar||d.scope!==AgentFinance.scope()||d.source!==5042)return;
+    const it=AIWallet.getIntents().find(x=>x.scope===d.scope&&x.op==='payment'&&
+      (d.submitted?x.id===d.submitted:x.callId==='autonoma:'+d.id&&x.schedId)&&
+      x.token===d.token&&x.amount===d.amount&&x.to?.toLowerCase()===d.recipient?.address?.toLowerCase());
+    if(!it||!it.id)return;
+    if(!d.submitted)d.submitted=it.id;
+    const status=AgentPayment.status(it);
+    const receipt={state:status.state,hash:status.hash,confirmed:status.confirmed,amount:d.amount,token:d.token,to:d.recipient.address};
+    const card=chat.messages.findLast(m=>m.role==='ai'&&m.review===d.id&&m.rev===d.rev);
+    if(!card||JSON.stringify(card.receipt)===JSON.stringify(receipt))return;
+    const fresh=receipt.confirmed&&!card.receipt?.confirmed;
+    card.receipt=receipt;
+    if(receipt.confirmed)card.txHash=receipt.hash;
+    const node=Array.from(document.querySelectorAll('#aut-messages .aut-msg.ai')).findLast(el=>el.dataset.review===d.id&&el.dataset.rev===String(d.rev));
+    if(node)autShowReceipt(node,card);
+    autSave();
+    if(fresh){
+      // Reads only. The wallet module invalidates its data at settlement.
+      Promise.allSettled([Promise.resolve().then(()=>CircleAgent.refreshCard()),
+        Promise.resolve().then(()=>CircleAgent.getTransactions({resolveAmounts:false}))]).then(results=>{
+        if((results.some(r=>r.status==='rejected'||r.value?.ok===false))&&node?.isConnected)
+          node.querySelector('[data-payment-receipt]')?.append(' · Refresh wallet history to verify the latest activity.');
+      });
+    }
+  }
+  function autShowReceipt(node,m){
+    const r=m.receipt;
+    if(!r)return;
+    const body=node.querySelector('.aut-msg-body');
+    const card=document.createElement('div');
+    card.className='aut-intro';card.dataset.paymentReceipt='true';
+    card.style.overflowWrap='anywhere';
+    const hash=/^0x[a-f0-9]{64}$/i.test(r.hash)&&r.hash;
+    const state=r.state==='Confirmed'&&(!hash||r.confirmed!==true)?'Pending verification':r.state;
+    card.textContent=[state,r.amount+' '+r.token,'Arc Mainnet',r.to].join(' · ');
+    if(hash){
+      const a=document.createElement('a');
+      a.href='https://explorer.arc.io/tx/'+hash;a.target='_blank';a.rel='noopener noreferrer';
+      a.textContent='View on Explorer · '+hash;card.append(document.createElement('br'),a);
+    }
+    body.replaceChildren(body.querySelector('.aut-msg-meta'),card);
+    const detail=node.sourceDetail;
+    if(detail)body.append(detail);
+  }
   function autRefreshActions(chat){
     if(!chat || chat.id!==autCurId || autScope!==autStorageKey())return;
+    autReceiptCards(chat);
     const d=chat.draft;
     const nodes=document.querySelectorAll('#aut-messages button[onclick^="autReviewDraft("]');
     let kept=false;
     for(const button of Array.from(nodes).reverse()){
       const code=button.getAttribute('onclick');
-      if(!kept && d && code==="autReviewDraft('"+d.id+"',"+d.rev+")" && Conversation.reviewable(d,d.id,d.rev))kept=true;
+      if(!kept && d && !chat.paused && code==="autReviewDraft('"+d.id+"',"+d.rev+")" && Conversation.reviewable(d,d.id,d.rev))kept=true;
       else button.remove();
     }
     if(!d?.submitted || d.op!=='payment' || d.calendar)return;
@@ -60682,7 +60732,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   window.autReviewDraft=async function(id,rev){
     const chat=autChats.find(c=>c.id===autCurId),d=chat?.draft;
     const t=Conversation.translate(Conversation.language());
-    const current=()=>!!chat && autScope===autStorageKey() && autCurId===chat.id && chat.draft===d;
+    const current=()=>!!chat && autScope===autStorageKey() && autCurId===chat.id && !chat.paused && chat.draft===d;
     if(reviewing || autTurn)return;
     if(!current() || !Conversation.reviewable(d,id,rev)){
       autUI('ai',R.intro(t('Use o rascunho atual.','Use the current draft.')));return;
@@ -60701,6 +60751,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       if(d.op==='payment' && !d.calendar){
         return await AgentPayment.review({d,scope:AgentFinance.scope(),
           current:()=>current() && !autTurn && Conversation.reviewable(d,id,rev),
+          tracking:intent=>current()&&!autTurn&&d.id===id&&d.rev===rev&&d.submitted===intent,
           revalidate:()=>Conversation.revalidate(d),save:()=>{if(current()){autRefreshActions(chat);autSave();autRenderSidebar();}}});
       }
       const key='autonoma:'+d.id;
@@ -60737,7 +60788,15 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   };
 
 
-  function autUI(role, html, provider, timestamp=Date.now(), trace) {
+  function autObservation(turn,name,outcome){
+    if(!turn?.current()||!/^[a-zA-Z.]{2,36}$/.test(name))return;
+    (turn.observed||=[]).push({name,outcome});
+  }
+  function autResult(turn,name,html){
+    const outcome=!html||/unavailable|indispon[ií]ve|verify your|não foi possível|sign in again/i.test(html)?'partial or unavailable':'result shown';
+    autObservation(turn,name,outcome);
+  }
+  function autUI(role, html, provider, timestamp=Date.now(), trace, message) {
     const c = document.getElementById('aut-messages'); if(!c) return;
     const d = document.createElement('div'); d.className = 'aut-msg '+role;
     const icon = role==='ai' ? '<i class="ti ti-brain"></i>' : '<i class="ti ti-user"></i>';
@@ -60747,19 +60806,27 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     d.innerHTML = '<div class="aut-msg-avatar">'+icon+'</div><div class="aut-msg-body">'+meta+html+'</div>';
     // Fetch server-observed selection only on demand, for the signed-in
     // account. A tool suggestion is neither proof of a read nor a receipt.
-    if(role==='ai' && window.AgentSync && /^[a-f0-9-]{36}$/.test(trace)){
+    if(message?.review){d.dataset.review=message.review;d.dataset.rev=message.rev;}
+    const hasTrace=window.AgentSync&&/^[a-f0-9-]{36}$/.test(trace);
+    if(role==='ai' && (hasTrace||message?.observed?.length||message?.review)){
       const source=document.createElement('button');
       source.type='button';source.textContent='Source';
       source.style.cssText='border:0;background:transparent;color:inherit;font:inherit;text-decoration:underline;cursor:pointer';
       source.setAttribute('aria-expanded','false');
       const detail=document.createElement('div');
       detail.style.cssText='overflow-wrap:anywhere;font-size:11px;color:var(--muted)';
+      d.sourceDetail=detail;
       detail.hidden=true;
       source.onclick=async()=>{
         detail.hidden=!detail.hidden;
         source.setAttribute('aria-expanded',String(!detail.hidden));
         if(detail.hidden)return;
         const epoch=autEpoch;
+        const local=(message?.observed||[]).map(o=>'Called '+o.name+' · '+o.outcome);
+        const receipt=message?.receipt;
+        local.push(receipt?.confirmed&&/^0x[a-f0-9]{64}$/i.test(receipt.hash)?'Confirmed · Arc receipt '+receipt.hash:
+          receipt?'Wallet · '+receipt.state:'No financial execution evidence');
+        if(!hasTrace){detail.textContent=['Local application',...local].join(' · ');return;}
         detail.textContent='Checking source…';
         source.disabled=true;
         try{
@@ -60770,14 +60837,15 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           const kind=record.selection==='model_tool'&&names.length?'Model selected '+names.join(', '):
             record.selection==='model_text'?'Model text':'Unverified selection';
           detail.textContent=[record.provider,record.model,kind,new Date(record.at).toISOString(),record.latencyMs+' ms',
-            'Ref '+trace.slice(0,8),'Selection only. No execution proof.'].join(' · ');
+            'Ref '+trace.slice(0,8),'Selection only. No execution proof.',...local].join(' · ');
         }catch{
-          if(autCurrent(epoch)&&d.isConnected)detail.textContent='Source unavailable or expired. Try again later.';
+          if(autCurrent(epoch)&&d.isConnected)detail.textContent=['Source unavailable or expired. Try again later.',...local].join(' · ');
         }finally{source.disabled=false}
       };
       d.querySelector('.aut-msg-meta').append(source);
       d.querySelector('.aut-msg-body').append(detail);
     }
+    if(message?.receipt)autShowReceipt(d,message);
     c.appendChild(d); c.scrollTop = c.scrollHeight;
   }
 
@@ -61068,7 +61136,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         if(!turn.current()) return;
         autTurn=null;autHideTyping();
         window.AgentSync?.note(turn.trace?'provider':'application',turn.trace?'chat':chat.draft?'draft':'local','rendered',turn.trace);
-        chat.messages.push({role:'ai',content:r,providerText:turn.providerText,provider:turn.provider,trace:turn.trace,ts:Date.now()});
+        const reply={role:'ai',content:r,providerText:turn.providerText,provider:turn.provider,trace:turn.trace,observed:turn.observed,ts:Date.now()};
+        if(chat.draft?.op==='payment'&&r?.includes("autReviewDraft('"+chat.draft.id+"',"+chat.draft.rev+")")){
+          reply.review=chat.draft.id;reply.rev=chat.draft.rev;
+        }
+        chat.messages.push(reply);
         // A response, even one containing the word "sent", is not a receipt.
         chat.meta=chat.meta||{};
         chat.meta.status=chat.draft?.submitted?'pending':null;
@@ -61077,7 +61149,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           chat.meta.asset=chat.draft.token;
           chat.meta.op=chat.draft.calendar?'schedule':chat.draft.op;
         }
-        autUI('ai',r,turn.provider,Date.now(),turn.trace); autRefreshActions(chat); autSave(); autRenderSidebar();
+        autUI('ai',r,turn.provider,Date.now(),turn.trace,reply); autRefreshActions(chat); autSave(); autRenderSidebar();
       }catch(e){
         if(!turn.current()) return;
         autTurn=null;autHideTyping();
@@ -61089,7 +61161,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     autSyncIdentity();
     if(!autCurId)window.autonomaNewChat();
     autInterrupt();
-    const uploadScope=autScope,chatId=autCurId;
+    const uploadScope=autScope,chatId=autCurId,uploadEpoch=autEpoch;
     try {
       var file = input.files && input.files[0];
       if (!file) return;
@@ -61102,8 +61174,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       var name = file.name || '';
       var ext = name.split('.').pop().toLowerCase();
       var reader = new FileReader();
-      reader.onload = function(e) {
-        if(uploadScope!==autStorageKey()||chatId!==autCurId)return;
+      reader.onload = async function(e) {
+        if(uploadEpoch!==autEpoch||uploadScope!==autStorageKey()||chatId!==autCurId)return;
         try {
           input.value = '';
           var data = e.target.result;
@@ -61113,7 +61185,18 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
             return;
           }
           var isBinary = ext === 'xlsx' || ext === 'xls';
-          var result = docIntel.parseFile(name, data, isBinary, '');
+          if(ext==='pdf'){
+            const review=await docIntel.pdfReview(data);
+            if(uploadEpoch!==autEpoch||uploadScope!==autStorageKey()||chatId!==autCurId)return;
+            const amounts=Object.entries(review.totals).map(([key,value])=>value+' '+key).join(' · ');
+            autUI('ai',R.intro('PDF · Read only · '+review.count+' candidate lines · '+review.warnings+' warnings. '+
+              (amounts?'Partial amounts before duplicate review · '+esc(amounts)+'. ':'')+
+              'Only simple text is recognized. Verify the original and use CSV or XLSX for batch review.'));
+            return;
+          }
+          var result=ext==='xlsx'&&new Uint8Array(data)[0]===80?
+            await docIntel.workbook(data):docIntel.parseFile(name,data,isBinary,'');
+          if(uploadEpoch!==autEpoch||uploadScope!==autStorageKey()||chatId!==autCurId)return;
           if (result && result.success) {
             autRenderDocSummary(result);
           } else {
@@ -61125,15 +61208,16 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
             autUI('ai', R.intro('Could not process "' + esc(name) + '".') + R.card(R.head('alert-triangle', 'Parse Error'), R.row('Error', esc(errMsg), 'red') + errDetails));
           }
         } catch(innerErr) {
+          if(uploadEpoch!==autEpoch||uploadScope!==autStorageKey()||chatId!==autCurId)return;
           input.value = '';
-          autUI('ai', R.intro('Error reading file.') + R.card(R.head('alert-triangle', 'Error'), R.row('Details', (innerErr && innerErr.message || String(innerErr)).substring(0, 120), 'red')));
+          autUI('ai', R.intro('Error reading file.') + R.card(R.head('alert-triangle', 'Error'), R.row('Details', 'Use an unencrypted document with one visible sheet, literal values and no formulas. Try CSV for complex files.', 'red')));
         }
       };
       reader.onerror = function() {
         input.value = '';
         autUI('ai', R.intro('Failed to read the file. Please try again.') + R.card(R.head('alert-triangle', 'Read Error'), R.row('File', esc(name), 'red')));
       };
-      if (ext === 'xlsx' || ext === 'xls') reader.readAsArrayBuffer(file);
+      if (ext === 'xlsx' || ext === 'xls' || ext === 'pdf') reader.readAsArrayBuffer(file);
       else reader.readAsText(file);
     } catch(e) {
       autUI('ai', R.intro('Upload failed.') + R.card(R.head('alert-triangle', 'Upload Error'), R.row('Reason', (e && e.message || String(e)).substring(0, 120), 'red')));
@@ -61429,7 +61513,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     const c=document.getElementById('aut-messages'); if(!c) return; c.innerHTML='';
     const chat=autChats.find(x=>x.id===autCurId);
     if(!chat||!chat.messages.length){c.appendChild(mkWelcome());return;}
-    for(const m of chat.messages) autUI(m.role, m.role==='user'?esc(m.content):m.content,m.provider,m.ts??null,m.trace);
+    for(const m of chat.messages) autUI(m.role, m.role==='user'?esc(m.content):m.content,m.provider,m.ts??null,m.trace,m);
     autRefreshActions(chat);
     if(chat.draft?.submitted && chat.draft.op==='payment' && !chat.draft.calendar)
       window.AgentPayment?.track(chat.draft.submitted);
@@ -62168,6 +62252,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if(code==='invalid_request')return t('Pedido inválido. Reformule a pergunta.','Invalid request. Rephrase the question.');
     if(code==='forbidden')return t('Acesso à IA negado. Confira sua sessão.','AI access denied. Check your session.');
     if(['malformed_response','interrupted','incomplete','empty_response','invalid_tool'].includes(code))return t('Resposta incompleta. A conversa foi preservada.','Incomplete reply. Your conversation is saved.');
+    if(['server_error','provider_error'].includes(code))return t('O serviço de IA não respondeu. Tente novamente apenas a pergunta. Não reenvie pagamentos.','The AI service failed. Retry only the question. Do not resubmit payments.');
     if(['network','network_error'].includes(code))return t('Falha de conexão com o assistente.','I couldn\'t reach the AI service. Check your connection.');
     return t('Falha no serviço de IA. A conversa foi preservada.','AI service error. Your conversation is saved.');
   }
@@ -62237,6 +62322,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       return '<div class="aut-intro">' + _autAiFormat(out.text) + '</div>';
     }
 
+    if(readOnly&&turn?.discuss)return R.intro(t('O modelo propôs uma consulta que não foi solicitada. Peça a explicação novamente ou especifique os dados que deseja consultar.','The model proposed an unrelated lookup. Retry the explanation or specify which records you want to check.'));
     if(readOnly)return R.intro(t('Faça uma nova pergunta para consultar dados da carteira.','Ask a new question to check wallet data.'));
     if (Array.isArray(out.toolCalls) && out.toolCalls.length) {
       // All requested data stays local. A combination of independent
@@ -62244,6 +62330,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       const scopedReads=['balance','history','wallet_info','schedules'];
       if(out.toolCalls.every(c=>scopedReads.includes(c.name)||_autIsClientReadTool(c.name))){
         const requested=out.toolCalls.filter(c=>AutonomaAi.requestedRead(msg,c.name));
+        if(requested.some(c=>!AgentIntelligence.readAllowed(c.name,c.arguments)))
+          return R.intro(t('Parâmetros de consulta inválidos. Confira o pedido.','Invalid lookup parameters. Check your request.'));
         if(!requested.length)return R.intro(t('Especifique quais dados deseja consultar.','Please specify which records you want to check.'));
         out={...out,toolCalls:requested};
       }
@@ -62254,6 +62342,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           if(!turn?.current())return null;
           if(_autIsClientReadTool(call.name)){
             const html=_autReadSurface(call.name,call.arguments);
+            autResult(turn,call.name,html);
             if(html)results.push(html);
             continue;
           }
@@ -62261,6 +62350,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           const answer=await Conversation.toolRead(call,t,{lang:turn.chat.lang,schedules:autScopedSchedules,
             chat:turn.chat,current:turn.current});
           if(!turn.current())return null;
+          autResult(turn,call.name,answer);
           results.push(answer);
         }
         return results.join('');
@@ -62274,6 +62364,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         var _parts = [];
         for (var _ri = 0; _ri < _readCalls.length; _ri++) {
           var _rh = _autReadSurface(_readCalls[_ri].name, _readCalls[_ri].arguments || {});
+          autResult(turn,_readCalls[_ri].name,_rh);
           if (_rh) _parts.push(_rh);
         }
         if (_parts.length) return _parts.join('');
@@ -62370,8 +62461,9 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     try {
       var chat = autChats.find(function(c){ return c.id === autCurId; });
       if (!chat || !Array.isArray(chat.messages)) return [];
-      var msgs = chat.messages;
+      var msgs = chat.messages.slice(chat.contextStart||0);
       var hist = [];
+      hist.contextKey=chat;
       for (var i = 0; i < msgs.length; i++) {
         var m = msgs[i];
         if (!m || !m.role) continue;
@@ -62382,7 +62474,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           if (m.providerText && AutonomaAi.historyText(m.providerText)) hist.push({role:'assistant',content:m.providerText});
         }
       }
-      hist.draft=window.AgentSync?.draft(chat);
+      if(!chat.paused)hist.draft=window.AgentSync?.draft(chat);
       return hist;
     } catch(_e) { return []; }
   }
@@ -62424,6 +62516,9 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       }
       return Conversation.respond(msg,{
         chat:requestTurn.chat,current:requestTurn.current,
+        archives:()=>requestTurn.current()&&autScope===autStorageKey()?autChats:[],
+        mark:(name,outcome)=>autObservation(requestTurn,name,outcome),
+        discuss:()=>{requestTurn.discuss=true;},
         schedules:autScopedSchedules,
         market:async symbol=>{
           if(AgentFinance.chain()!==TreasuryIntegrity.profile.chainId)return null;
@@ -62444,6 +62539,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       const local=await autLocalResponse(msg,requestTurn);
       if(!requestTurn.current())return '';
       if(local)return local;
+      if(requestTurn.discuss)return (await _autAiProcess(msg,true))||_autAiUnavailable(msg);
       if(msg.startsWith('[CSV]') || msg.includes('\n') && /[,;\t]/.test(msg))
         return R.intro(Conversation.translate(requestTurn.chat.lang)('Use o anexo para verificar este arquivo.','Use the attachment control to review this file.'));
     }
