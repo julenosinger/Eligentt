@@ -68,19 +68,26 @@
       const p=await get();
       return {p,observed:p&&await chain(p)};
     };
+    const rpc=cctp&&net(n)?.testnet===false&&w.ElligenteCCTP?.CCTP_CONFIG?.[n]?.rpc;
+    const normal=()=>w.getChainProvider(n);
+    const registered=rpc&&w.getCachedProvider?()=>w.getCachedProvider(rpc):null;
+    // Pages can answer eth_chainId locally even when its upstream rejects
+    // eth_getCode. Use the configured Base CCTP reader for the entire review,
+    // including EOA ownership and receipt verification. Never retry a mismatch.
+    const direct=registered&&n===8453&&net(n).rpc==='/api/rpc/base';
+    const fallback=direct?normal:registered;
     let p,observed,timer;
     try{
-      const request=probe(()=>w.getChainProvider(n));
+      const request=probe(direct?registered:normal);
       ({p,observed}=await (cctp?Promise.race([request,new Promise((_,reject)=>{
         timer=setTimeout(()=>reject(Error('timeout')),1800);
       })]):request));
     }catch(err){
       // Some public proxies return transport errors even on eth_chainId.
       // Never retry a chain mismatch or fall back to an unrelated network.
-      const backup=cctp&&w.ElligenteCCTP?.CCTP_CONFIG?.[n]?.rpc;
-      if(!backup||net(n)?.testnet!==false||!w.getCachedProvider)throw err;
+      if(!fallback)throw err;
       clearTimeout(timer);
-      ({p,observed}=await Promise.race([probe(()=>w.getCachedProvider(backup)),new Promise((_,reject)=>{
+      ({p,observed}=await Promise.race([probe(fallback),new Promise((_,reject)=>{
         timer=setTimeout(()=>reject(Error('timeout')),2200);
       })]));
     }finally{clearTimeout(timer);}

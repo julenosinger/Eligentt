@@ -399,3 +399,38 @@ it('binds numbered routes to delivery choice and preserves the recipient and net
   await say('Envie para minha carteira conectada.');
   expect(chat.operations[0]).toMatchObject({op:'bridge',destination:8453,wallet:'personal',to:user});
 });
+
+it('can verify a connected Base payee when the Pages proxy reports its chain but rejects eth_getCode',async()=>{
+  const {w,readers,R,config,submit}=fixture();
+  w.CHAIN_REGISTRY[8453].rpc='/api/rpc/base';
+  const proxy={...readers[8453],getCode:vi.fn(async()=>{throw Error('upstream unavailable');})};
+  w.getChainProvider=async id=>id===8453?proxy:readers[id];
+  w.getCachedProvider=vi.fn(url=>url===config[8453].rpc?readers[8453]:null);
+  expect(await R.ownDestination(user,8453)).toBe(true);
+  expect(await R.provider(8453,true)).toBe(readers[8453]);
+  expect(w.getCachedProvider).toHaveBeenCalledWith(config[8453].rpc);
+  expect(await R.provider(8453)).toBe(proxy);
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it('rejects wrong-chain and contract evidence on the Base CCTP reader without switching to weaker evidence',async()=>{
+  const {w,readers,R,submit}=fixture();
+  w.CHAIN_REGISTRY[8453].rpc='/api/rpc/base';
+  w.getChainProvider=vi.fn(async id=>readers[id]);
+  w.getCachedProvider=()=>readers[1];
+  await expect(R.provider(8453,true)).rejects.toThrow('rpc');
+  expect(w.getChainProvider).not.toHaveBeenCalled();
+  w.getCachedProvider=()=>({...readers[8453],getCode:async()=>'0x1234'});
+  expect(await R.ownDestination(user,8453)).toBe(false);
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it('retains the checked Base proxy if the registered CCTP endpoint cannot be reached',async()=>{
+  const {w,readers,R}=fixture();
+  w.CHAIN_REGISTRY[8453].rpc='/api/rpc/base';
+  w.getCachedProvider=vi.fn(()=>({send:async()=>{throw Error('offline');}}));
+  expect(await R.provider(8453,true)).toBe(readers[8453]);
+  expect(w.getCachedProvider).toHaveBeenCalledTimes(1);
+  w.getChainProvider=async()=>readers[1];
+  await expect(R.provider(8453,true)).rejects.toThrow('rpc');
+});

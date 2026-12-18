@@ -56,7 +56,7 @@ try{
         },
         estimateGas:async()=>71000n,getFeeData:async()=>({maxFeePerGas:2000000000n})
       });
-      getCachedProvider=()=>rpc(5042);
+      getCachedProvider=url=>rpc(url===ElligenteCCTP.CCTP_CONFIG[8453].rpc?8453:5042);
       getChainProvider=async id=>rpc(id);
       provider=rpc(5042);
       signer={getAddress:async()=>walletAddress,sendTransaction:async()=>{calls.push('unexpected personal');throw Error('Isolated');}};
