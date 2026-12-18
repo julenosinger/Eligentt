@@ -9,7 +9,7 @@ if(out)fs.mkdirSync(out,{recursive:true});
 const browser=await chromium.launch({executablePath:process.env.CHROME_BIN});
 const errors=[],missing=[],writes=[];
 try{
-  for(const width of [320,360,390,430,768,1024,1440,1920]){
+  for(const width of [320,360,375,390,430,768,1024,1366,1440,1920,2560]){
     const page=await browser.newPage({viewport:{width,height:900},serviceWorkers:'block'});
     page.setDefaultTimeout(7000);
     page.on('pageerror',e=>errors.push(e.message));
@@ -51,6 +51,15 @@ try{
         const box=await card.boundingBox();
         assert.ok(box&&box.x>=-1&&box.x+box.width<=width+1&&box.height>50,JSON.stringify({op,width,box}));
         assert.ok(await card.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+        const layout=await card.evaluate(e=>{
+          const parent=e.closest('.aut-msg-body'),css=getComputedStyle(parent);
+          const usable=parent.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight);
+          const buttons=[...e.querySelectorAll('button')].filter(b=>b.clientWidth);
+          return {ratio:e.getBoundingClientRect().width/usable,
+            fit:buttons.every(b=>b.scrollWidth<=b.clientWidth+1&&b.scrollHeight<=b.clientHeight+1&&
+              (innerWidth>768||b.getBoundingClientRect().height>=44))};
+        });
+        assert.ok(layout.ratio>=.98&&layout.ratio<=1.01&&layout.fit,JSON.stringify({op,width,theme,layout}));
         assert.ok(await input.isVisible());
         if(out)await page.screenshot({path:out+'/'+width+'-'+theme+'-'+op+'.png'});
       };

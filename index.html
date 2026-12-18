@@ -8562,7 +8562,7 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
 /* Stacked (<=960px): the selector keeps its own max-height + inner scroll (unchanged), only the scrollbar look is shared */
 </style>
 <style>
-#aut-messages .aut-route{box-sizing:border-box;width:min(100%,440px);max-width:100%;min-width:0;border:1px solid var(--border);border-radius:12px;margin:8px 0 3px;padding:12px;font-size:12px;line-height:1.5;overflow-wrap:anywhere;white-space:normal}
+#aut-messages .aut-route{box-sizing:border-box;width:100%;max-width:100%;min-width:0;border:1px solid var(--border);border-radius:12px;margin:8px 0 3px;padding:12px;font-size:12px;line-height:1.5;overflow-wrap:anywhere;white-space:normal}
 #aut-messages .aut-route-row{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:6px;align-items:baseline;padding:3px 0}
 #aut-messages .aut-route-row strong{font-weight:500;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 #aut-messages .aut-route-row span,#aut-messages .aut-route small{color:var(--muted)}
@@ -8574,6 +8574,40 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
 #aut-messages .aut-route progress{width:100%;height:5px}
 #aut-messages .aut-route-list{max-height:210px;overflow-y:auto;padding-left:23px;overscroll-behavior:contain}
 @media(max-width:430px){#aut-messages .aut-route{padding:8px}#aut-messages .aut-route button{flex:1 1 90px}}
+/* Only the actions in chat reviews. Keep the message and inline panels as the width boundary. */
+#aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.aut-act[data-pay]){
+  min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;justify-content:center
+}
+@media(max-width:768px){
+  #aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.aut-act[data-pay],.ap-panel .btn){min-height:44px}
+}
+html[data-theme="light"] #aut-messages :is(.aut-route .das-btn.review,[data-review] .das-btn.review,.aut-act[data-pay].primary){
+  color:var(--teal);background:var(--lt-selected-bg);border-color:var(--teal)
+}
+html[data-theme="light"] #aut-messages :is(.aut-route .das-btn.review,[data-review] .das-btn.review,.aut-act[data-pay].primary):hover{
+  color:var(--card);background:var(--teal);box-shadow:none
+}
+html[data-theme="light"] #aut-messages :is(.aut-route .das-btn.confirm,.aut-act[data-pay].confirm){
+  background:var(--teal);color:var(--card);border:1px solid var(--teal);filter:none
+}
+html[data-theme="light"] #aut-messages :is(.aut-route .das-btn.confirm,.aut-act[data-pay].confirm):hover{
+  background:color-mix(in srgb,var(--teal) 82%,var(--text))
+}
+html[data-theme="light"] #aut-messages :is(.aut-act[data-pay]:not(.primary,.confirm,.danger),.ap-panel .btn:not(.primary)){
+  color:var(--muted2);border-color:var(--muted)
+}
+html[data-theme="light"] #aut-messages :is(.aut-act[data-pay]:not(.primary,.confirm,.danger),.ap-panel .btn:not(.primary)):hover{
+  color:var(--text);border-color:var(--teal);background:var(--lt-selected-bg)
+}
+html[data-theme="light"] #aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.aut-act[data-pay],.ap-panel .btn):focus-visible{
+  outline:2px solid var(--blue);outline-offset:2px
+}
+html[data-theme="light"] #aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.aut-act[data-pay],.ap-panel .btn):enabled:active{
+  transform:translateY(1px);box-shadow:inset 0 0 0 1px currentColor
+}
+html[data-theme="light"] #aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.aut-act[data-pay],.ap-panel .btn):disabled{
+  opacity:1;background:var(--card2);color:var(--muted2);border-color:var(--muted);border-style:dashed;cursor:not-allowed;transform:none;box-shadow:none
+}
 </style>
 </head>
 <body>
