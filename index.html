@@ -39513,24 +39513,34 @@ const ScheduleEngine = (() => {
   let _claimChannel = null;
   let _claimInstanceId = 'inst_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
 
-  function _persist(changed) {
+  function _persist(changed,removed) {
     // An unrelated edit in an older tab must never roll back a submitted row.
-    const disk = changed?.batch ? JSON.parse(localStorage.getItem('arcpay_schedules')||'[]') : Store.load('schedules',[]);
+    const protectedState=s=>s?.documentPayment||s?.batch;
+    const disk = protectedState(changed)||removed ? JSON.parse(localStorage.getItem('arcpay_schedules')||'[]') : Store.load('schedules',[]);
     if(!Array.isArray(disk))throw Error('Check stored schedules before continuing.');
     const others = disk.filter(s=>!visible(s));
-    const live = disk.filter(s=>s.batch&&visible(s));
-    if(changed?.batch){
+    const live = disk.filter(s=>protectedState(s)&&visible(s));
+    if(protectedState(changed)){
       const prior=live.find(s=>s.id===changed.id);
-      if((prior?.batch.version||0)+1!==changed.batch.version){
+      if((protectedState(prior)?.version||0)+1!==protectedState(changed).version){
         reload();
         throw Error('Batch changed. Refresh status.');
       }
     }
     for(const row of live){
-      if(changed?.batch&&changed.id===row.id)continue;
+      if(protectedState(changed)&&changed.id===row.id)continue;
+      if(removed?.id===row.id){
+        if(row.documentPayment.version!==removed.documentPayment.version){reload();throw Error('Refresh Schedule.');}
+        continue;
+      }
       const i=_schedules.findIndex(s=>s.id===row.id);
       if(i<0)_schedules.push(row);
       else _schedules[i]=row;
+    }
+    // A stale tab must not resurrect a payment removed via Schedule.
+    for(let i=_schedules.length-1;i>=0;i--){
+      const s=_schedules[i];
+      if(s.documentPayment&&s.id!==changed?.id&&!live.some(r=>r.id===s.id))_schedules.splice(i,1);
     }
     try{Store.save('schedules', _schedules.concat(others));}
     catch(e){reload();throw e;}
@@ -39599,6 +39609,10 @@ const ScheduleEngine = (() => {
     var idx = getAll().findIndex(function(s) { return s.id === id; });
     if (idx < 0) return null;
     if(_schedules[idx].batch&&!changes.batch)return null;
+    if(_schedules[idx].documentPayment&&!changes.documentPayment){
+      if(Object.keys(changes).some(k=>!['status','agentExecution'].includes(k)))return null;
+      _schedules[idx].documentPayment.version++;
+    }
     Object.assign(_schedules[idx], changes);
     _persist(_schedules[idx]);
     _emit('UPDATED', { id: id, changes: changes, item: _schedules[idx] });
@@ -39610,8 +39624,9 @@ const ScheduleEngine = (() => {
     if (idx < 0) return null;
     var sched = _schedules[idx];
     if(sched.batch)return null;
+    if(sched.documentPayment&&sched.documentPayment.items.some(AgentDocumentBatch.uncertain))return null;
     _schedules.splice(idx, 1);
-    _persist();
+    _persist(null,sched.documentPayment?sched:null);
     _emit('DELETED', sched || { id: id });
     return sched;
   }
@@ -40198,6 +40213,12 @@ async function scheduleRun(id){
   if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var sch = ScheduleEngine.getById(id);
   if(!sch) return;
+  if(sch.documentPayment){
+    const result=await AgentScheduleExecutor.runDocumentPayment(id);
+    renderSchedules();
+    toast(result.reason||('Schedule · '+result.status.replace(/_/g,' ')),result.status==='executed'?'success':'info');
+    return;
+  }
   // EVM-mode schedules run via the connected wallet, never the Agent path.
   if(sch.executor === 'evm'){ return scheduleRunEvm(id); }
   if(sch.status === 'Completed' || (sch.maxEx > 0 && (sch.execCount || 0) >= sch.maxEx)) {
@@ -40319,6 +40340,7 @@ async function scheduleRun(id){
 // building (USDC_ABI + getChainById) and the shared ScheduleEngine execution
 // claim. NEVER uses the Agent/Circle signer and NEVER runs on the auto tick.
 async function scheduleRunEvm(id){
+  if(ScheduleEngine.getById(id)?.documentPayment)return scheduleRun(id);
   if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var sched = ScheduleEngine.getById(id);
   if(!sched) return;
@@ -40505,6 +40527,7 @@ function scheduleToggleAgent(id){
 function scheduleDelete(id){
   if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var s = ScheduleEngine.remove(id);
+  if(!s)return toast('Check Schedule and reconcile pending transfers before removing.','warning');
   schedules = ScheduleEngine.getAll();
   renderSchedules();
   if(s) schLogEntry(id, 'deleted', '"' + s.name + '" removed');
@@ -40515,6 +40538,16 @@ function scheduleDuplicate(id) {
   if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var s = ScheduleEngine.getById(id);
   if (!s) { toast('Schedule not found', 'error'); return; }
+  if(s.documentPayment){
+    // A copy needs fresh consent. Never clone a grant, receipt or operation key.
+    scheduleCreateNew();
+    for(const [k,v] of Object.entries({name:s.name+' (copy)',amount:s.amount,address:s.address,
+      token:s.token,freq:s.freq,max:s.maxEx,gas:s.gas,network:s.network})){
+      const field=document.getElementById('sch-'+k);
+      if(field)field.value=v;
+    }
+    return;
+  }
   var cloneData = JSON.parse(JSON.stringify(s));
   delete cloneData.id;
   cloneData.name = (cloneData.name || 'Schedule') + ' (copy)';
@@ -41207,7 +41240,7 @@ function updateQueueStats() {
 function gatherQueueTasks() {
   var tasks = window.autRouteQueue?.()||[];
   if(window.ExecutionQueue?.getQueue)for(const t of window.ExecutionQueue.getQueue()){
-    if(t.batch)tasks.push({...t,recipient:t.destination});
+    if(t.batch||t.documentPayment)tasks.push({...t,recipient:t.destination});
   }
   if (typeof ExecutionQueue !== 'undefined' && ExecutionQueue.getAll) {
     var eq = ExecutionQueue.getAll();
@@ -41256,6 +41289,11 @@ function renderQueue() {
   tbody.innerHTML = filtered.map(function(t) {
     var sc = statusColor[t.status] || 'var(--muted2)';
     if(t.batch)return window.AgentDocumentView.queueRow(t);
+    if(t.documentPayment){
+      const cells=[t.id,t.type,t.recipient,AgentFinance.scheduleAmount(t.amount)+' '+t.asset,t.status,t.progressLabel];
+      return '<tr data-doc-payment>'+cells.map(x=>'<td>'+escHtml(String(x))+'</td>').join('')+
+        '<td><button class="btn" onclick="showPage(\'schedule\');schSetFilter(\'all\')">View Schedules</button></td></tr>';
+    }
     if(t.route){
       const cells=[t.id,t.type,t.recipient,t.amount+' '+t.asset,t.status,t.progress+'%'];
       return '<tr>'+cells.map(x=>'<td>'+String(x).replace(/[&<>"']/g,'')+'</td>').join('')+
@@ -65130,20 +65168,15 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     window.autSelectChat(chat.id);
     Array.from(document.querySelectorAll('#aut-messages .aut-doc')).find(el=>el.controller?.id()===id)?.scrollIntoView({block:'center'});
   };
-  function autRenderDocSummary(result,restored) {
-    const chat=autChats.find(c=>c.id===autCurId);
-    if(!chat||autScope!==autStorageKey())return autMissingDocument();
-    if (!result.requestId) result.requestId = crypto.randomUUID();
-    result.scope = result.scope || AgentFinance.scope();
-    // Dispatched keys include the request ID and survive switching files.
-    autDocData = result;
+  function autDocAnalysisCard(result) {
     var s = result.summary;
     var c = result.classification;
     var items = result.rows.slice(0, 5);
     var more = result.rows.length > 5 ? result.rows.length - 5 : 0;
 
+    const exactTotals=totalsForRows(result.rows);
     var tokenHtml = s.tokenSummary.map(function(t){
-      return '<div class="aut-tk"><div class="aut-tk-icon" style="background:rgba(167,139,250,.15);border:1px solid rgba(167,139,250,.25);color:#a78bfa">' + t.token.slice(0,2) + '</div><div class="aut-tk-info"><div class="aut-tk-sym">' + t.token + '</div><div class="aut-tk-name">' + t.count + ' payment(s)</div></div><div class="aut-tk-bal"><div class="aut-tk-amt">' + t.amount.toLocaleString('en-US',{maximumFractionDigits:2}) + '</div><div class="aut-tk-usd">Total</div></div></div>';
+      return '<div class="aut-tk"><div class="aut-tk-icon" style="background:rgba(167,139,250,.15);border:1px solid rgba(167,139,250,.25);color:#a78bfa">' + t.token.slice(0,2) + '</div><div class="aut-tk-info"><div class="aut-tk-sym">' + t.token + '</div><div class="aut-tk-name">' + t.count + ' payment(s)</div></div><div class="aut-tk-bal"><div class="aut-tk-amt">' + esc(exactTotals[t.token]) + '</div><div class="aut-tk-usd">Total</div></div></div>';
     }).join('');
 
     var entryHtml = items.map(function(r,i){
@@ -65172,11 +65205,32 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         }).join('') + '</div>';
     }
 
+    return R.card(
+        R.head('file-upload','Financial Document Analysis',{text:modeLabel,cls:'live'}),
+        R.row('File Type',String(result.type||'—').toUpperCase(),'teal') +
+        R.row('Valid Entries',validLabel,validCls) +
+        R.row('Total Value',Object.entries(exactTotals).map(([k,v])=>v+' '+k).join(' · '),'green') +
+        R.row('Suggested Mode', '<i class="ti ti-'+modeIcon+'" style="margin-right:3px;font-size:9px"></i>'+modeLabel, 'purple') +
+        R.sep() + R.section('Token Breakdown') + tokenHtml + errorSection +
+        (items.length ? R.sep() + R.section('Preview ('+(items.length+more)+' entries)') + '<table style="width:100%;font-size:8.5px;border-collapse:collapse">' + entryHtml + (more > 0 ? '<tr><td colspan="5" style="padding:4px;text-align:center;color:var(--muted2);font-size:8.5px">+ '+more+' more entries...</td></tr>' : '') + '</table>' : '') +
+        planHtml,
+        '<div class="aut-act-bar">'+['review','execute','schedule','recurring',c.isCrosschain&&'crosschain',
+          c.isMultiToken&&'swap_pay','payroll'].filter(Boolean).map(k=>
+            AgentDocumentView.button(k,AgentDocumentView.names[k],k==='execute')).join('')+'</div>'
+      );
+  }
+  function autRenderDocSummary(result,restored) {
+    const chat=autChats.find(c=>c.id===autCurId);
+    if(!chat||autScope!==autStorageKey())return autMissingDocument();
+    if (!result.requestId) result.requestId = crypto.randomUUID();
+    result.scope = result.scope || AgentFinance.scope();
+    // Dispatched keys include the request ID and survive switching files.
+    autDocData = result;
     // Only normalized draft fields belong in the scoped encrypted chat cache.
     // Sync transmits the informational marker, never controls, rows or grants.
     const message=restored||{role:'ai',ts:Date.now(),content:'Financial document · Local review',
       document:{repeat:result.repeat,requestId:result.requestId,scope:result.scope,chatId:chat.id,type:result.type,
-        readOnly:result.readOnly,previewOnly:result.previewOnly,format:result.format,errors:s.errors||[],
+        readOnly:result.readOnly,previewOnly:result.previewOnly,format:result.format,errors:result.summary.errors||[],
         rows:result.rows.map(({address,_token,_amount,_chain,note,name})=>({address,_token,_amount,_chain,note,name}))}};
     if(!restored){
       chat.activeDocument=result.requestId;
@@ -65185,26 +65239,21 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     }
     const entry=autUI('ai',
       R.intro('Document parsed successfully. Here\'s what I found:') +
-      R.card(
-        R.head('file-upload','Financial Document Analysis',{text:modeLabel,cls:'live'}),
-        R.row('File Type',String(result.type||'—').toUpperCase(),'teal') +
-        R.row('Valid Entries',validLabel,validCls) +
-        R.row('Total Value',autDocTotal(),'green') +
-        R.row('Suggested Mode', '<i class="ti ti-'+modeIcon+'" style="margin-right:3px;font-size:9px"></i>'+modeLabel, 'purple') +
-        R.sep() + R.section('Token Breakdown') + tokenHtml + errorSection +
-        (items.length ? R.sep() + R.section('Preview ('+(items.length+more)+' entries)') + '<table style="width:100%;font-size:8.5px;border-collapse:collapse">' + entryHtml + (more > 0 ? '<tr><td colspan="5" style="padding:4px;text-align:center;color:var(--muted2);font-size:8.5px">+ '+more+' more entries...</td></tr>' : '') + '</table>' : '') +
-        planHtml,
-        '<div class="aut-act-bar">'+['review','execute','schedule','recurring',c.isCrosschain&&'crosschain',
-          c.isMultiToken&&'swap_pay','payroll'].filter(Boolean).map(k=>
-            AgentDocumentView.button(k,AgentDocumentView.names[k],k==='execute')).join('')+'</div>'
-      ),null,message.ts
+      autDocAnalysisCard(result),null,message.ts
     );
     const select=()=>{
       if(autDocData?.requestId!==result.requestId)autDocFlow=null;
       autDocData=result;chat.activeDocument=result.requestId;
     };
     AgentDocumentView.mount(entry.querySelector('.aut-msg-body'),result,{
-      chatId:chat.id,message,select,save:()=>autSave(),
+      R,chatId:chat.id,message,select,save:()=>autSave(),
+      analysis:selected=>{
+        const rows=selected.map(r=>({address:r.addr,_amount:r.amount,_token:r.token,_chain:'Arc_Mainnet',name:r.name}));
+        const classification=AutonomaDocIntel.classifyOperation(rows,'');
+        const summary=AutonomaDocIntel.buildSummary({rows,totalPayments:rows.length,errors:[]},classification);
+        return autDocAnalysisCard({type:result.type,rows,summary,classification,
+          plan:AutonomaDocIntel.buildOrchestrationPlan(classification,rows)});
+      },
       current:()=>chat.id===autCurId&&autChats.includes(chat)&&autScope===autStorageKey()&&chat.messages.includes(message),
       alternative:()=>chat.operations?.some(o=>o.documentId===result.requestId&&!['Cancelled','Failed'].includes(o.state)),
       repeat:(previous,remaining)=>{
@@ -65371,6 +65420,10 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   function autDocScheduleAll(freq, nextRunIso, maxEx) {
     if (typeof ScheduleEngine === 'undefined') return { ok:false, created:0, failed:0, skipped:0, errors:['ScheduleEngine unavailable'] };
     var created = 0, failed = 0, skipped = 0, errors = [];
+    const flow=autDocFlow;
+    if(!flow||flow.consumed||flow.documentId!==autDocData?.requestId||Date.parse(nextRunIso)<=Date.now())
+      return {ok:false,created:0,failed:autDocCount(),skipped:0,errors:['Review the schedule again.']};
+    flow.consumed=true;
     autDocRows().forEach(function(r,index){
       try {
         var isXc = r._chain && r._chain !== 'Arc_Mainnet';
@@ -65383,113 +65436,33 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           token: r._token, amount: r._amount, total: r._amount,
           network: r._chain || 'Arc_Mainnet', fromNetwork: 'Arc_Mainnet', toNetwork: r._chain || 'Arc_Mainnet',
           recipients: [{ addr: r.address, amount: r._amount, note: r.note || '', chainId: r._chain || 'Arc_Mainnet', token: r._token }],
-          address: r.address, freq: freq, maxEx: maxEx, gas: 0.10,
+          address: r.address, freq: freq, maxEx: maxEx, gas: null,
           nextRun: nextRunIso, execCount: 0, executionHistory: [],
           status: 'Active', created: new Date().toISOString(), createdBy: 'autonoma_doc',
           agentExecution: true, walletAddress: (typeof walletAddress !== 'undefined' ? walletAddress : '')
         });
+        ScheduleEngine.reload();
+        const saved=ScheduleEngine.getById(id);
+        if(!saved||saved.nextRun!==nextRunIso||saved.address!==r.address||saved.amount!==r._amount||saved.token!==r._token)
+          throw Error('Check stored schedules.');
         created++;
       } catch(e){ failed++; errors.push(String(r.address).slice(0,8) + ': ' + (e.message || 'error')); }
     });
     try { if (typeof renderSchedules === 'function') renderSchedules(); } catch(e){}
-    try { if (typeof AgentScheduleExecutor !== 'undefined') AgentScheduleExecutor.start(); } catch(e){}
-    return { ok: created > 0, created: created, failed: failed, skipped: skipped, errors: errors };
+    return { ok: created > 0 && !failed && !skipped, created: created, failed: failed, skipped: skipped, errors: errors };
   }
 
-  // Dispatch every row through the Circle AI Smart Wallet (immediate).
-  // submitIntent is SYNCHRONOUS and returns an intent id (or null when rejected,
-  // e.g. emergency stop). We count "requested" (submitted for async validation)
-  // and "rejected" separately — never report a request as a completed payment.
-  function autDocDispatchAll() {
-    if (typeof AIWallet === 'undefined' || !AIWallet.submitIntent) return { ok:false, requested:0, rejected:0, error:'Circle AI Smart Wallet unavailable' };
-    var requested = 0, rejected = 0, ids = [];
-    autDocRows().forEach(function(r,index){
-      var a = autDocData.requestId+':'+index;
-      if (_autDocDispatched[a]) { rejected++; return; }
-      try {
-        var id = AIWallet.submitIntent({ idempotencyKey:a,op:'payment', name:(r.note||'Doc Payment'), amount:r._amount, token:r._token, to:r.address, network:r._chain||'Arc_Mainnet', freq:'once', source:'autonoma_doc' });
-        if (id) { requested++; ids.push(id); _autDocDispatched[a] = true; }
-        else rejected++;
-      } catch(e){ rejected++; }
-    });
-    try { if (AIWallet.renderExecutions) AIWallet.renderExecutions(); } catch(e){}
-    return { ok: requested > 0, requested: requested, rejected: rejected, ids: ids };
-  }
-
-  // ── Execute Now ──
-  window.autDocKeepRepeated = function() {
-    if (autDocData) { autDocData.keepRepeated = true; autDocFlowExecute(); }
-  };
+  // Old guided links may only reopen review, never submit or start execution.
   function autDocFlowExecute() {
-    autDocFlow = { mode:'execute', step:'review' };
-    var dupCount = autDocDuplicateIdx().length;
-    var invCount = autDocInvalidCount();
-    var blocked = dupCount > 0;
-    var warnHtml = autDocWarningsHtml();
-    var blockHtml = '';
-    if (blocked) {
-      blockHtml = R.sep() + R.section('Action required') +
-        '<div style="font-size:8.5px;color:var(--yellow);line-height:1.7">' +
-        '<div><i class="ti ti-alert-triangle"></i> '+dupCount+' repeated payment(s) — check each obligation before executing.</div>' +
-        (invCount ? '<div><i class="ti ti-alert-circle"></i> '+invCount+' invalid row(s) already excluded from this batch.</div>' : '') +
-        '</div>';
-    }
-    var netRows = Object.keys(autDocNetworkTotals()).map(function(k){
-      return R.row('· '+k.replace(/_/g,' '), autDocNetworkTotals()[k].toLocaleString('en-US',{maximumFractionDigits:2}), 'purple');
-    }).join('');
-    var actionsHtml;
-    if (blocked) {
-      actionsHtml = R.actions(
-        {icon:'filter',label:'Remove Duplicates',cls:'primary',action:'autDocFlowExecuteRemoveDups()'},
-        {icon:'list',label:'Keep separate payments',action:'autDocKeepRepeated()'},
-        {icon:'x',label:'Cancel',cls:'danger',action:'autDocBack()'}
-      );
-    } else {
-      actionsHtml = R.actions(
-        {icon:'check',label:'Confirm and Execute',cls:'confirm',action:'autDocFlowExecuteDo()'},
-        {icon:'x',label:'Cancel',cls:'danger',action:'autDocBack()'}
-      );
-    }
-    autUI('ai',
-      R.intro('Review the batch before executing <strong>now</strong>:') +
-      R.card(R.head('bolt','Execute Now — Review',{text:autDocCount()+' payments',cls:'live'}),
-        R.row('Payments', autDocCount(), 'green') +
-        R.row('Total', autDocTotal(), 'green') +
-        R.sep() + R.section('Totals by token') + autDocTokenTotalsHtml() +
-        R.sep() + R.section('Totals by network') + netRows +
-        R.sep() + R.section('Recipients') + '<div style="max-height:180px;overflow-y:auto">' + autDocRecipientsHtml() + '</div>' +
-        warnHtml + blockHtml,
-        actionsHtml
-      )
-    );
+    if(!autDocData)return autMissingDocument();
+    if(autDocRows().some(r=>r._chain!=='Arc_Mainnet'))return window.autDocFlowSchedulePick('now');
+    return window.autDocExecute('execute');
   }
-  window.autDocFlowExecuteRemoveDups = function() {
-    var removed = autDocRemoveDuplicates();
-    autDocFlowExecute();
-    autUI('ai', R.intro('Removed '+removed+' duplicate row(s). Totals recalculated below — review and confirm.'));
-  };
-  window.autDocFlowExecuteDo = function() {
-    if (autDocBusy) return;
-    // Final guard: never execute while duplicates remain.
-    if (autDocDuplicateIdx().length > 0) { autDocFlowExecute(); autUI('ai', R.intro('Duplicate addresses remain — remove them before executing.')); return; }
-    autDocBusy = true;
-    var res = autDocDispatchAll();
-    autUI('ai',
-      R.intro(res.ok ? 'Payments submitted to the Circle AI Smart Wallet for validation.' : 'Nothing was submitted.') +
-      R.card(R.head(res.ok?'bolt':'alert-triangle', res.ok?'Requested':'Not Submitted', {text: res.ok?'Requested':'Error', cls: res.ok?'live':'pending'}),
-        R.row('Requested', res.requested, res.ok?'green':'') +
-        R.row('Rejected', res.rejected, res.rejected?'yellow':'') +
-        R.row('Total', autDocTotal(), 'green') +
-        (res.error ? R.row('Error', esc(res.error), 'red') : ''),
-        R.actions({icon:'building-bank',label:'Open AI Smart Wallet',cls:'primary',action:"showPage('aiwallet')"})
-      )
-    );
-    autDocBusy = false;
-  };
+  window.autDocFlowExecuteDo = function() {return autDocFlowExecute();};
 
   // ── Schedule ──
   function autDocFlowSchedule() {
-    autDocFlow = { mode:'schedule', step:'options', customIso:(autDocFlow && autDocFlow.customIso) || '' };
+    autDocFlow = { documentId:autDocData.requestId, mode:'schedule', step:'options', customIso:(autDocFlow && autDocFlow.customIso) || '' };
     var opts = [
       { key:'now', label:'Execute Now', icon:'bolt' },
       { key:'m30', label:'In 30 minutes', icon:'clock' },
@@ -65515,7 +65488,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     var offsets = { now:60000, m30:1800000, h1:3600000, d1:86400000 };
     if (key === 'custom') {
       var prevIso = (autDocFlow && autDocFlow.customIso) || '';
-      autDocFlow = { mode:'schedule', step:'custom', customIso: prevIso };
+      autDocFlow = { documentId:autDocData.requestId, mode:'schedule', step:'custom', customIso: prevIso };
       autUI('ai',
         R.intro('Choose a future date and time:') +
         R.card(R.head('calendar-time','Custom Date and Time'),
@@ -65532,7 +65505,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     }
     var at = Date.now() + offsets[key];
     var display = autDocFormatDT(new Date(at));
-    autDocFlow = { mode:'schedule', step:'confirm', at:at, display:display, customIso:(autDocFlow && autDocFlow.customIso) || '' };
+    autDocFlow = { documentId:autDocData.requestId, mode:'schedule', step:'confirm', shortcut:key, at:at, display:display, customIso:(autDocFlow && autDocFlow.customIso) || '' };
     autDocFlowScheduleConfirm(at, display);
   };
   window.autDocFlowScheduleCustomConfirm = function() {
@@ -65543,7 +65516,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if (!d || isNaN(d.getTime())) { autUI('ai', R.intro('Invalid date — select a date and time from the picker.')); return; }
     if (d.getTime() <= Date.now()) { autUI('ai', R.intro('That time is in the past — pick a future time.')); return; }
     var display = autDocIsoToDisplay(iso);
-    autDocFlow = { mode:'schedule', step:'confirm', at: d.getTime(), display: display, customIso: iso };
+    autDocFlow = { documentId:autDocData.requestId, mode:'schedule', step:'confirm', at: d.getTime(), display: display, customIso: iso };
     autDocFlowScheduleConfirm(d.getTime(), display);
   };
   function autDocFlowScheduleConfirm(at, display) {
@@ -65565,8 +65538,9 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   }
   window.autDocFlowScheduleDo = function() {
     if (autDocBusy) return; autDocBusy = true;
-    var at = (autDocFlow && autDocFlow.at) || (Date.now() + 60000);
-    var display = (autDocFlow && autDocFlow.display) || autDocFormatDT(new Date(at));
+    var at = autDocFlow?.shortcut==='now'?Date.now()+60000:autDocFlow?.at;
+    if(!at||at<=Date.now()){autDocBusy=false;autDocFlowSchedule();return;}
+    var display = autDocFlow.shortcut==='now'?autDocFormatDT(new Date(at)):autDocFlow.display;
     var res = autDocScheduleAll('once', new Date(at).toISOString(), 1);
     autUI('ai',
       R.intro(res.ok ? 'Payments scheduled.' : 'Scheduling failed.') +
@@ -65592,7 +65566,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     { key:'m30', label:'Every 30 min', supported:false },
   ];
   function autDocFlowRecurring() {
-    autDocFlow = { mode:'recurring', step:'freq', firstVal:(autDocFlow && autDocFlow.firstVal) || '', maxVal:(autDocFlow && autDocFlow.maxVal) || '0' };
+    autDocFlow = { documentId:autDocData.requestId, mode:'recurring', step:'freq', firstVal:(autDocFlow && autDocFlow.firstVal) || '', maxVal:(autDocFlow && autDocFlow.maxVal) || '0' };
     var unsupported = AUTDOC_FREQS.filter(function(f){ return !f.supported; }).map(function(f){ return f.label; }).join(', ');
     var freqBtns = AUTDOC_FREQS.map(function(f){
       if (!f.supported) return '<span class="aut-act" style="opacity:.4;cursor:not-allowed"><i class="ti ti-repeat"></i>'+esc(f.label)+'</span>';
@@ -65613,7 +65587,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if (!autDocFlow || autDocFlow.mode !== 'recurring') return;
     var firstVal = (autDocFlow && autDocFlow.firstVal) || autDocFormatDT(new Date(Date.now() + 3600000));
     var maxVal = (autDocFlow && autDocFlow.maxVal) || '0';
-    autDocFlow = { mode:'recurring', step:'config', freq:key, firstVal:firstVal, maxVal:maxVal };
+    autDocFlow = { documentId:autDocData.requestId, mode:'recurring', step:'config', freq:key, firstVal:firstVal, maxVal:maxVal };
     autUI('ai',
       R.intro('Configure <strong>'+esc(key)+'</strong> recurrence:') +
       R.card(R.head('repeat','Recurring Options',{text:key,cls:'live'}),
@@ -65642,7 +65616,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if (d.getTime() <= Date.now()) { autUI('ai', R.intro('First run must be in the future.')); return; }
     var firstIso = d.toISOString();
     var maxEx = (maxEl && maxEl.value) ? Math.max(0, parseInt(maxEl.value, 10) || 0) : 0;
-    autDocFlow = { mode:'recurring', step:'confirm', freq:freq, firstIso:firstIso, firstVal:firstVal, maxVal:String(maxEx), maxEx:maxEx };
+    autDocFlow = { documentId:autDocData.requestId, mode:'recurring', step:'confirm', freq:freq, firstIso:firstIso, firstVal:firstVal, maxVal:String(maxEx), maxEx:maxEx };
     autUI('ai',
       R.intro('Confirm the recurring schedule:') +
       R.card(R.head('repeat','Recurring Summary',{text:freq,cls:'live'}),

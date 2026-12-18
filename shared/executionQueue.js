@@ -19,7 +19,7 @@
   function batchTask(id){
     if(typeof ScheduleEngine==='undefined'||!window.AgentDocumentBatch)return null;
     const s=ScheduleEngine.getById(id);
-    return s?.batch?window.AgentDocumentBatch.task(s):null;
+    return s?.batch||s?.documentPayment?window.AgentDocumentBatch.task(s):null;
   }
   function enqueue(opts){
     if(opts.circleSchedule)return batchTask(opts.circleSchedule);
@@ -76,7 +76,7 @@
   function getQueue(filter){
     var all = queue.slice();
     if(typeof ScheduleEngine!=='undefined'&&window.AgentDocumentBatch)
-      all=ScheduleEngine.getAll().filter(s=>s.batch).map(window.AgentDocumentBatch.task).concat(all);
+      all=ScheduleEngine.getAll().filter(s=>s.batch||s.documentPayment).map(window.AgentDocumentBatch.task).concat(all);
     if(filter === 'active') return all.filter(function(t){return ['pending','running','waiting_permit','waiting_confirm'].indexOf(t.status)!==-1;});
     if(filter === 'completed') return all.filter(function(t){return t.status==='completed';});
     if(filter === 'failed') return all.filter(function(t){return t.status==='failed'||t.status==='cancelled';});
