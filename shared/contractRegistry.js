@@ -36,8 +36,16 @@
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(REPUTATION_STORE)); } catch(e){}
   }
 
-  function lookup(addr){
+  function lookup(addr,operation){
     if(!addr) return null;
+    // The legacy prefixes below belong to older deployments. Only a complete
+    // reviewed mainnet address can identify a V2 messenger or LI.FI diamond.
+    if((operation==='bridge'||operation==='crosschain')&&/^0x[a-f0-9]{40}$/i.test(addr)){
+      const arc=window.getChainById?.(5042);
+      const name=addr.toLowerCase()===arc?.cctp?.tokenMessenger?.toLowerCase()?'CCTP V2 TokenMessenger':
+        addr.toLowerCase()===arc?.lifiDiamond?.toLowerCase()?'LI.FI Diamond':null;
+      if(name)return {name,trust:'high',type:'bridge',category:'bridge',chains:['Arc Mainnet'],verified:true};
+    }
     if(KNOWN_CONTRACTS[addr]) return KNOWN_CONTRACTS[addr];
     // Partial match
     var keys = Object.keys(KNOWN_CONTRACTS);

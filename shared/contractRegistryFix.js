@@ -143,6 +143,7 @@
     function tryInstall() {
       attempts++;
       if (typeof window.ContractRegistry !== 'undefined') {
+        if (window.ContractRegistry.classifyAddress === classifyAddress) return;
         // Add classification method without replacing existing APIs
         window.ContractRegistry.classifyAddress = classifyAddress;
         window.ContractRegistry.isSafeForOperation = isSafeForOperation;
@@ -166,11 +167,12 @@
     tryInstall();
   }
 
-  // Auto-install
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function() { setTimeout(install, 2000); });
+  // The core bundle loads this extension before the registry. A review can
+  // reach the destination policy as soon as the chat becomes interactive.
+  if (!window.ContractRegistry && document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', install, {once: true});
   } else {
-    setTimeout(install, 1000);
+    install();
   }
 
   window.ContractRegistryFix = {

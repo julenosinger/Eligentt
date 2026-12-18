@@ -36,11 +36,33 @@ export async function reviewQuote(env,body,step,now=Date.now(),deadline=Infinity
 }
 
 export async function reviewedDescriptor(env,body,wallet,now=Date.now()){
+  if(body?.request?.type==='reviewedCctp'){
+    // The individual Circle signer is provisioned on Arc only. Reconstruct
+    // every parameter at both proof issuance and consumption. No raw hook,
+    // destination caller, calldata or user-supplied target is accepted.
+    const r=body.request,zero='0x'+'0'.repeat(64);
+    const value=String(body.amount).match(/^(\d{1,78})(?:\.(\d{1,6}))?$/);
+    if(!address(wallet)||!address(r.mintRecipient)||!same(body.destination,r.mintRecipient)||
+       !['bridge','crosschain'].includes(body.operation)||body.chainId!==5042||
+       ![0,2,3,6,7].includes(r.destinationDomain)||r.finality!==2000||
+       !same(r.burnToken,'0x3600000000000000000000000000000000000000')||
+       r.destinationCaller!==zero||!positive(r.amount)||!value||
+       BigInt(value[1]+(value[2]||'').padEnd(6,'0'))!==BigInt(r.amount)||
+       typeof r.maxFee!=='string'||!/^(0|[1-9]\d{0,77})$/.test(r.maxFee)||BigInt(r.maxFee)>=BigInt(r.amount)||
+       !['manual','forward'].includes(r.delivery)||r.delivery==='forward'&&r.maxFee==='0')
+      throw Error('Review the CCTP transfer');
+    const descriptor=mapStructuredRequest({...r,type:'bridge'});
+    if(r.delivery==='forward'){
+      descriptor.abiFunctionSignature='depositForBurnWithHook(uint256,uint32,bytes32,address,bytes32,uint256,uint32,bytes)';
+      descriptor.abiParameters.push('0x636374702d666f72776172640000000000000000000000000000000100000000');
+    }
+    return descriptor;
+  }
   const q=body?.request?.quote;
   const amount=String(body?.amount??'');
   if(!proofAvailable(env)||!q||!isReviewedRouter(q.router)||!same(wallet,q.from)||
      !same(body.destination,q.recipient)||Number(body.chainId)!==5042||q.chain!==5042||
-     body.operation!==(q.to===5042?'swap':'bridge')||q.expires<=now||q.expires>now+PROOF_TTL_MS||
+     (q.to===5042?body.operation!=='swap':!['bridge','crosschain'].includes(body.operation))||q.expires<=now||q.expires>now+PROOF_TTL_MS||
      !Number.isSafeInteger(q.expires)||![6,8].includes(q.digits)||!positive(q.raw)||
      !/^\d{1,78}(?:\.\d{1,8})?$/.test(amount)||!/^0x(?:[0-9a-f]{2}){4,}$/i.test(q.data)||
      !/^[0-9a-f]{64}$/i.test(q.seal)||!timingSafeEqualHex(await sign(env,tuple(q)),q.seal))

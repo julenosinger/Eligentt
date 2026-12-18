@@ -19,9 +19,18 @@
   const multiple=/\b(lote|multi.?send|batch|payroll|divida|split|divide|distribute|distribua|rateie)\b/;
   const status=/\b(status|acompanhe|acompanhar|track|receipt|recibo|terminou|completed|recover|recupere|pendentes?|pending|confirmed|confirmad[oa])\b/;
   const cost=/\b(routes?|rota[s]?|cheapest|mais barata|fastest|mais rapida|g[aá]s|cost|fee[s]?|taxas?|custo|liquido|net output|receber|quanto recebo|quanto gasto|estimad[oa]|eta|price impact|best quote|melhor cotacao|duplicates?|duplicad[oa]s?)\b/;
-  const titles={swap:'Swap',bridge:'Bridge',batch:'Batch payment'};
-  const modules={swap:'swap',bridge:'bridge',batch:'batch'};
+  const titles={swap:'Swap',bridge:'Bridge',crosschain:'Cross-chain payment',batch:'Batch payment'};
+  const across=o=>o?.op==='bridge'||o?.op==='crosschain';
+  const is=(a,b)=>!!a&&!!b&&a.toLowerCase()===b.toLowerCase();
+  const protocol=/\b(cctp|li\.?fi)\b/;
+  const ownTarget=/\b(?:send it to|send to|receive (?:on|in)|envie para|enviar para|receber (?:na|em)|destino|destination wallet|recipient wallet|use as destination)\b/;
+  const checkStatus=/^(?:where is my bridge|did the recipient receive it|show me the transaction|what is the status|minha transferencia chegou|o destinatario recebeu|onde esta minha (?:bridge|ponte)|mostre o comprovante)\b/;
+  const modules={swap:'swap',bridge:'bridge',crosschain:'send',batch:'batch'};
   const reasons={
+    cctp:'No verified native CCTP V2 route for these terms. Review available alternatives.',
+    iris:'Circle fee data is unavailable. Refresh or choose another provider.',
+    contact:'Enter one exact saved name for this network or a valid address.',
+    ownership:'Verify control on the destination network. Choose another recipient if needed.',
     identity:'Check the selected account, wallet and network.',session:'Sign in again to verify your personal Circle wallet.',
     signer:'Check your Circle signer in AI Smart Wallet.',wallet:'Choose Circle or your connected wallet.',
     circleNetwork:'Circle uses its Arc account. Choose a compatible source explicitly.',
@@ -95,6 +104,7 @@
   function classify(text,prev){
     const s=fold(text).replace(/[?!.,]+$/,'');
     if(prev&&/^what is (?:the |my )?(?:gas cost|net output(?: after fees)?|remaining balance)$/.test(s))return 'inspect';
+    if(across(prev)&&checkStatus.test(s))return 'track';
     if(!s||info.test(s)||C().quotedDiscussion(text))return 'discussion';
     if(/\b(assunto|outra coisa|new topic|something else|change the subject|mudar de tema)\b/.test(s))return 'topic';
     if(cancel.test(s))return prev?'cancel':null;
@@ -103,8 +113,14 @@
     if(status.test(s)&&!/\b(new|nova|novo)\b/.test(s))return prev?'track':null;
     const addrs=text.match(addresses)||[], chains=s.match(network)||[];
     const batch=multiple.test(s)||(send.test(s)&&(addrs.length>1||/\bcada\b|\beach\b/.test(s)||paymentList(s)||!!namedGroup(text)));
-    const swap=tools.test(s),bridge=cross.test(s)||(send.test(s)&&chains.length&&/\b(to|para|da|from)\b/.test(s)&&
-      (chains.length>1||R.net(F.chain())?.shortName?.toLowerCase()!==chains[0]));
+    const swap=tools.test(s),bridge=cross.test(s)||(send.test(s)&&chains.length&&/\b(to|para|da|from|on|na|no|em)\b/.test(s)&&
+      (chains.length>1||C().networkList(s)[0]!==F.chain()));
+    const payee=addrs.length||/\b(?:pay|pague)\s+[a-z@]|\b(?:to|para)\s+(?!a |o |my |minha |the |arc\b|base\b|polygon\b|arbitrum\b|avalanche\b|ethereum\b|optimism\b)[a-z@]/.test(s);
+    if(across(prev)&&!prev.submitted&&!R.terminal(prev.state)){
+      if(/^(?:use (?:this address|este endereco|my saved recipient)|send it to|envie para|change (?:the )?(?:recipient|destination|network|source)|choose another|back to|receive in|usar destinatario)\b/.test(s)&&!/\d/.test(s.replace(addresses,'')))return 'edit';
+      if(/^(?:compare|show me the|which route|what will i receive|how much will i receive|use the safest|quero a rota|qual e a mais|quanto vou receber)/.test(s))return 'inspect';
+      if(protocol.test(s)&&!send.test(s)&&!swap&&!cross.test(s))return 'edit';
+    }
     if(prev&&!prev.submitted&&!R.terminal(prev.state)){
       if(prev.op==='swap'&&/^(?:para|to) (?:eurc|usdc|cirbtc)$/.test(s))return 'edit';
       if(wallets.test(s))return 'wallets';
@@ -123,7 +139,7 @@
     if(prev&&!prev.submitted&&!R.terminal(prev.state)&&
        /^(?:quero receber .*(?:outra carteira|outro endereco)|use (?:o )?saldo do gateway|show only a simulation|mostre apenas uma simulacao)\b/.test(s))return 'edit';
     if(swap&&/\b(depois|then|after|e (?:envie|enviar)|and (?:send|transfer))\b/.test(s))return 'swap';
-    if(bridge&&!swap)return 'bridge';
+    if(bridge&&!swap&&(!batch||/\b(then|depois)\b/.test(s)))return payee?'crosschain':'bridge';
     if(batch)return 'batch';
     if(swap)return 'swap';
     return null;
@@ -278,9 +294,12 @@
     const s=fold(text),fresh=!['edit','refresh'].includes(kind);
     const o=fresh?{id:crypto.randomUUID(),op:kind,source:F.chain(),scope,rev:0,events:[],
       wallet:circle()&&personal()?'choose':circle()?'circle':personal()?'personal':'choose'}:JSON.parse(JSON.stringify(prev));
+    // Keep the historical draft shape for the bridge editor. Resolve the financial
+    // operation separately, before preparing a quote or requesting authority.
+    if(o.op==='crosschain'){o.op='bridge';if(fresh)o.needsTarget=true;}
     requireValue(!o.submitted&&!R.terminal(o.state)&&scope===o.scope,'identity');
     o.rev++;o.lang=lang;
-    delete o.quoteLimited;
+    delete o.quoteLimited;delete o.providers;
     const pick=o.op==='batch'?null:routeChoice(s);
     if(pick){
       if(pick.index!=null){
@@ -308,8 +327,27 @@
       requireValue(stages.length===1&&/^(send|transfer|envie|enviar|split|divida|divide|distribua)\b/i.test(stages[0]),'amount');
       o.plan={next:stages[0],status:'Awaiting actual settlement'};
     }
+    const isRoute=o.op==='bridge';
+    const requestedProvider=isRoute&&p.match(protocol)?.[1];
+    if(requestedProvider||isRoute&&pick){
+      delete o.protocol;delete o.speed;delete o.delivery;
+      if(requestedProvider){
+        delete o.choice;
+        o.protocol=requestedProvider==='cctp'?'cctp':'lifi';
+        if(/fast|standard/.test(p))o.speed=/fast/.test(p)?1000:2000;
+        if(/manual|forward/.test(p))o.delivery=/forward/.test(p)?'forward':'manual';
+      }
+    }
+    if(isRoute&&/^(?:back to wallets|change source wallet)/.test(p))o.wallet='choose';
     const nextWallet=/^(?:nao quero conectar|i don't want to connect)\b/.test(p)?'choose':wallet(p);
-    if(nextWallet)o.wallet=nextWallet;
+    const targetWallet=isRoute&&nextWallet&&(
+      ownTarget.test(p)||(!fresh&&prev.missing==='target'&&!/source|origem/.test(p)));
+    if(nextWallet&&!targetWallet&&(!requestedProvider||/wallet|carteira/.test(p)))o.wallet=nextWallet;
+    // A connected EOA is an implicit self-address only while it is the
+    // source. Explicit destinations survive a change of funding wallet.
+    if(isRoute&&o.defaultRecipient&&o.wallet!=='personal'){
+      delete o.to;delete o.defaultRecipient;
+    }
     o.owner=o.wallet==='personal'?personal():o.wallet==='circle'?circle():null;
     const networks=C().networkList(p);
     requireValue(networks.length<=2&&!(/\b(testnet|sepolia|amoy)\b/.test(p)&&!networks.length),'network');
@@ -320,6 +358,30 @@
     }else if(networks.length){
       if(o.op==='bridge'&&!/\b(from|source|origem|da|de)\s+(?:a |o )?(arc|base|ethereum|arbitrum|polygon|optimism)\b/.test(p))o.destination=networks[0];
       else o.source=networks[0];
+    }
+    if(isRoute){
+      if(o.source!==5042&&o.wallet==='choose'&&personal()&&!/back to wallets|change source wallet/.test(p)){
+        o.wallet='personal';o.owner=personal();
+      }
+      if(prev&&!fresh&&o.destination!==prev.destination&&o.contact){delete o.to;delete o.contact;o.needsTarget=true;}
+      if(targetWallet){
+        const dest=nextWallet==='personal'?personal():nextWallet==='circle'&&o.destination===5042?circle():null;
+        requireValue(dest,'ownership');delete o.defaultRecipient;o.to=dest;delete o.needsTarget;delete o.contact;
+      }
+      if(/^(?:change recipient|choose another wallet|use this address$|use este endereco$|envie para o destinatario cadastrado|use my saved recipient[.!]?$)/.test(p)){
+        delete o.to;delete o.contact;o.needsTarget=true;
+      }
+      const name=primary.match(/^(?:use my saved recipient|usar destinat[aá]rio|use o destinat[aá]rio cadastrado)\s+(.+)$/i)?.[1]||
+        primary.match(/^(?:pay|pague)\s+([^\d]+?)\s+\d/i)?.[1]||
+        primary.match(/\b(?:to|para)\s+(.+?)\s+(?:on|na|em|no)\s+(?:base|ethereum|arbitrum|optimism|polygon|avalanche|arc)\b/i)?.[1];
+      if(name&&!targetWallet&&!/0x/i.test(name)){
+        const item=C().recipient(name,list);
+        if(!item.address||item.ambiguous){delete o.to;delete o.contact;o.needsTarget=true;o.missing='contact';}
+        else {
+          const valid=resolve(name,list,o.destination);
+          delete o.defaultRecipient;o.to=valid.address;o.contact=valid.name;delete o.needsTarget;
+        }
+      }
     }
     if(o.op==='batch'){
       makeBatch(o,primary,p,list);
@@ -347,7 +409,7 @@
       requireValue(names.length<=2,'asset');
       if(to.length){
         requireValue(o.op==='bridge'&&w.ethers.isAddress(to[0])&&!/^0x0+$/i.test(to[0]),'target');
-        o.to=to[0];
+        delete o.defaultRecipient;o.to=to[0];delete o.contact;delete o.needsTarget;
       }
       if(/\b(?:other wallet|outra carteira|outro endereco|different recipient)\b/.test(p)&&!to.length){delete o.to;o.needsTarget=true;}
       if(/\b(?:mesma carteira|same wallet|own address)\b/.test(p)){delete o.to;delete o.needsTarget;}
@@ -377,7 +439,14 @@
         delete o.requestedOutput;
         if(o.amount&&o.token)o.amount=F.decimal(o.amount,F.units[o.token]);
       }
-      if(o.needsTarget&&!o.to)o.missing='target';
+      if(o.op==='bridge'){
+        if(o.to&&is(o.to,circle())&&o.destination!==5042)throw Error('ownership');
+        o.operation=o.to&&!is(o.to,personal())&&!is(o.to,circle())||o.needsTarget&&!o.to?'crosschain':'bridge';
+        if(!o.to&&o.wallet==='personal'&&!o.needsTarget&&o.destination){
+          o.to=o.owner;o.defaultRecipient=true;
+        }
+      }
+      if(o.needsTarget&&!o.to&&!o.missing&&o.wallet!=='choose')o.missing='target';
     }
     return finish(o);
   }
@@ -390,6 +459,10 @@
     return o;
   }
   const prompts={
+    contact:['Informe o nome exato do destinatário nessa rede ou um endereço válido.','Enter the exact saved name on this network or an address.'],
+    ownership:['Não foi possível validar esta carteira no destino. Confira o destinatário.','Could not verify this wallet on the destination. Check the recipient.'],
+    iris:['Tarifas da Circle indisponíveis. Atualize ou selecione uma alternativa.','Circle fees unavailable. Refresh or select an alternative.'],
+    cctp:['CCTP V2 indisponível para estes dados. Confira as alternativas.','No native CCTP V2 route for these terms. Review alternatives.'],
     selection:['A rota ou o critério escolhido está indisponível. Confira as alternativas atuais.','That route or comparison is unavailable. Check current alternatives.'],
     minimum:['A cotação não garante a saída solicitada.','The requested minimum output is not guaranteed.'],
     rate:['O provedor atingiu o limite de consultas. Aguarde antes de atualizar.','The provider is rate limited. Wait before refreshing.'],
@@ -424,7 +497,20 @@
       return [...new Set(o.rows.map(r=>r.amount+' '+r.token))].join(' · ')+t(' por pagamento. Confira cada linha.',' per payment. Check each row.');
     if(o.review?.remaining&&/saldo depois|saldo restante|remaining balance/.test(s)&&o.review.phase==='transfer')
       return t('Saldo estimado','Estimated remaining')+' · '+o.review.remaining+' '+o.token;
-    if(o.review?.minimum&&/quanto chega|quanto vou receber|net output/.test(s))
+    if(across(o)&&/safest|mais segur/.test(s))return t('Não tenho uma comparação de segurança verificada. Confira a finalidade e a entrega de cada rota.','No verified safety ranking. Review finality and delivery for each route.');
+    if(across(o)&&/which route gives me more|maior retorno/.test(s)&&o.routes?.length){
+      const top=R.ranked(o.routes.filter(x=>x.expires>Date.now()),'return',F.units[o.output||o.token])[0];
+      if(top)return t('Maior estimativa de recebimento','Highest estimated return')+' · '+top.provider+' · '+top.estimate+' '+(o.output||o.token);
+    }
+    if(across(o)&&o.routes?.length&&/compare as taxas|compare (?:the )?fees/.test(s)){
+      const rows=o.routes.filter(x=>x.expires>Date.now());
+      if(!rows.length)return t('Atualize as rotas.','Refresh the routes.');
+      return rows.map(x=>x.provider+' · '+(x.fees?.join(' · ')||t('Taxas não detalhadas','Fees not itemized'))).join('\n')+
+        t('\nO gás depende da etapa e da rede.','\nGas depends on the step and network.');
+    }
+    if(across(o)&&o.review?.expires<=Date.now()&&!o.submitted)
+      return t('Cotação expirada. Atualize antes de comparar.','Quote expired. Refresh before comparing.');
+    if(o.review?.minimum&&/quanto chega|quanto vou receber|net output|how much will i receive/.test(s))
       return t('Mínimo estimado','Estimated minimum')+' · '+o.review.minimum+' '+(o.output||o.token);
     if(o.routes?.length&&/\b(rotas?|routes?|rapida|barata|cheapest|fastest|best|melhor|custa menos|lowest cost|cotacoes|economica)\b/.test(s)){
       if(o.review?.expires<=Date.now())return t('Cotação expirada. Atualize antes de comparar.','Quote expired. Refresh before comparing.');
@@ -538,6 +624,7 @@
     let o;
     try{
       o=draft(text,kind,prev,scope,chat.lang,book());
+      if(o.operation)o.op=o.operation;
       if(prev&&!prev.submitted)R.revoke(prev);
     }catch(e){
       if(prev&&!prev.submitted)R.revoke(prev);
@@ -559,6 +646,8 @@
 
   function source(o){
     return [o.simulation?'Simulation':o.review?.stepHash?'Prepared operation':'Local draft',o.review?.provider?'Provider response · '+o.review.provider:null,
+      ...(o.providers?['Circle CCTP V2 · '+o.providers.circle,'LI.FI · '+o.providers.lifi]:[]),
+      o.bridgeStatus?'Delivery · '+o.bridgeStatus:null,
       o.review?.permission?'Permission checked · not a signature':null,
       o.submitted?.hash?'Submitted transaction · '+o.submitted.hash:null,
       o.state==='Completed'?'Confirmed execution · '+(o.destinationHash||o.submitted?.hash):o.state].filter(Boolean);
@@ -604,6 +693,7 @@
     const state=node(head,'strong',!final&&!o.submitted&&o.state==='Ready for review'&&!canConfirm?'Refresh required':o.state);
     state.setAttribute('role','status');
     if(o.requestedOutput)field(el,'Requested minimum',o.requestedOutput+' '+(o.output||''));
+    if(across(o)&&o.providers&&!o.submitted&&!final)field(el,'Route availability','CCTP V2 · '+o.providers.circle+' / LI.FI · '+o.providers.lifi);
     if(o.quoteLimited&&!o.submitted&&!final)node(el,'small',r?'Single quote rate limited · Advanced route':'Single quote rate limited');
     if(o.simulation)node(el,'small','Simulation only · No payment or permission used');
     field(el,'From',o.amount?o.amount+asset:(o.percent?o.percent+'%':'Amount required'));
@@ -625,19 +715,37 @@
     }else{
       field(el,done?'Received':'Estimated output',o.received||r?.estimate?(o.received||r.estimate)+' '+(o.output||o.token):o.output);
       field(el,'Minimum received',r?.minimum?r.minimum+' '+(o.output||o.token):null);
-      if(o.op==='bridge')field(el,'Destination',o.missing==='target'?'Address required':to);
+      if(across(o)){
+        field(el,'Recipient',o.to?(o.contact?o.contact+' · ':'')+o.to:'Choose a destination wallet');
+        if(r){
+          field(el,'Platform fee',r.cctp?'No separate charge':'Included in provider terms');
+          field(el,'Protocol fee',r.cctp?F.format(BigInt(r.cctp.protocol),6)+' USDC':r.fees?.join(' · ')||'Not itemized');
+          field(el,'Total required',r.required+asset+' + source gas');
+          if(r.cctp){
+            const c=r.cctp;
+            if(c.delivery==='forward')field(el,'Circle forwarding',F.format(BigInt(c.forward),6)+' USDC · included');
+            field(el,'Delivery',c.delivery==='forward'?'Circle forwarding · claim if forwarding fails':
+              'Manual claim · connected wallet needs '+R.net(o.destination).nativeCurrency.symbol+' gas on '+C().chainName(o.destination));
+            field(el,'Source finality',c.finality+' · '+(c.threshold===1000?'Fast requested · Standard possible':'Standard'));
+            field(el,'Estimated arrival','Depends on attestation and destination execution');
+            if(c.capacity)field(el,'Fast capacity at review',c.capacity+' USDC');
+            if(o.feeExecuted!=null)field(el,'Actual Circle fee',o.feeExecuted+' USDC');
+            if(o.finalityExecuted)field(el,'Attested finality',o.finalityExecuted===2000?'Standard':'Fast');
+          }
+        }
+      }
       if(r)field(el,'Route',r.provider);
       if(r?.seconds)field(el,'Estimated arrival',r.seconds+' s');
     }
     if(o.updatedBalance!==undefined)field(el,'Available after refresh',o.updatedBalance==null?'Unavailable':o.updatedBalance+asset);
     if(o.balance!=null)field(el,'Available at review',o.balance+asset);
     if(r?.gas)field(el,o.actualGas?'Source gas paid':r.phase==='approval'?'Estimated approval gas':'Estimated source gas',(o.actualGas||r.gas)+' '+r.native);
-    if(o.submitted&&o.op==='bridge'){
+    if(o.submitted&&across(o)){
       const progress=node(el,'progress');progress.max=4;progress.value=done?4:o.sourceConfirmed?2:o.submitted.hash?1:0;
       progress.setAttribute('aria-label','Bridge progress');
       node(el,'small',done?'Destination confirmed':o.sourceConfirmed?'Source confirmed · Waiting for destination':'Awaiting source confirmation');
     }
-    if(o.op==='bridge'&&o.submitted&&!done&&o.bridgeStatus)field(el,'Provider status',o.bridgeStatus);
+    if(across(o)&&o.submitted&&!done&&o.bridgeStatus)field(el,'Provider status',o.bridgeStatus);
     if(o.reason&&reasons[o.reason])node(el,'div',reasons[o.reason],'aut-route-note');
     if(o.plan){
       node(el,'div','Step 2 of 2 · '+o.plan.next,'aut-route-note');
@@ -652,16 +760,22 @@
     field(details,'Revision',o.rev);
     field(details,'Source address',o.owner);
     field(details,'Recipient',!o.rows&&o.missing!=='target'?to:null);
+    if(r?.cctp){
+      field(details,'CCTP domains',r.cctp.src.domain+' → '+r.cctp.dst.domain);
+      field(details,'Maximum Circle fee',F.format(BigInt(r.cctp.maxFee),6)+' USDC');
+      field(details,'Steps',(r.phase==='approval'?'Approve USDC → ':'')+'Burn → Attestation → '+(r.cctp.delivery==='manual'?'Claim':'Forward')+' → Verify receipt');
+      field(details,'Message nonce',o.nonce);
+    }
     if(o.rows){
       const list=node(details,'ol',null,'aut-route-list');
       o.rows.forEach(row=>node(list,'li',(row.name?row.name+' · ':'')+row.addr+' · '+row.amount+' '+row.token+' · '+
         C().chainName(row.chainId)+' · '+(done?'Confirmed':o.state==='Failed'?'Failed':o.submitted?.phase==='transfer'?o.state:'Not started')));
     }
     if(o.routes?.length){
-      node(details,'small',o.submitted||final?'Estimates at review':'Recommended by highest minimum among compatible routes. Cost includes reported fees and gas.');
+      node(details,'small',o.submitted||final?'Estimates at review':across(o)?'Compare amounts in the same asset. Source gas is estimated for the selected step. Manual delivery needs separate destination gas.':'Recommended by highest minimum among compatible routes. Cost includes reported fees and gas.');
       o.routes.forEach((route,i)=>field(details,(i+1)+'. '+route.provider,route.estimate+' · min '+route.minimum+' '+(o.output||o.token)+
         (route.seconds?' · '+route.seconds+' s':'')+(route.cost!=null?' · $'+route.cost:' · Cost incomplete')+
-        (route.key?'':' · Original module')));
+        (route.finality?' · Finality '+route.finality+' · '+route.fees.join(' · '):'')+(route.key?'':' · Original module')));
     }
     if(r){
       if(o.op!=='batch'&&r.estimate&&o.amount){
@@ -679,7 +793,7 @@
         field(details,'Price impact',r.impact==null?'Not reported':F.format(BigInt(r.impact),2)+'%');
         field(details,'Slippage',F.format(BigInt(o.slippage),2)+'%');
         field(details,'Provider costs',r.fees?.join(' · ')||'Not itemized');
-        if(o.op==='bridge')field(details,'Destination gas','Check route and claim requirements');
+        if(across(o)&&!r.cctp)field(details,'Destination gas','Check route and claim requirements');
       }
       if(r.permission){
         field(details,'Permission',o.op+' · '+r.permission.authId);
@@ -697,7 +811,7 @@
     };
     explorer(o.source,o.approved,'Approval');
     explorer(o.source,o.submitted?.hash,'Source');
-    explorer(o.destination,o.destinationHash,'Destination');
+    explorer(o.destination,o.destinationHash||o.claimHash,'Destination');
     if(r&&!o.submitted&&!final&&o.state!=='Expired'){
       const ttl=node(el,'small');
       const tick=()=>{
@@ -724,7 +838,8 @@
     const request=msg=>ui.command(o,msg);
     if(canEdit){
       const options=o.routes?.filter(x=>x.key&&x.expires>Date.now())||[];
-      if(options.length>1&&!o.exact){
+      if(options.length&&(options.length>1||across(o))&&!o.exact){
+        if(across(o))button('Review routes',()=>{details.open=true;details.scrollIntoView({block:'nearest'});});
         const selection=node(details,'div',null,'aut-route-actions');
         const choose=(label,command)=>{
           const action=button(label,()=>request(command));
@@ -738,8 +853,29 @@
           if(options.includes(item))choose('Route '+(i+1)+' · '+item.provider,'Choose route '+(i+1));
         });
       }
+      if(across(o)&&o.destination&&o.wallet!=='choose'){
+        if(!o.to||o.missing==='contact'){
+          const option=(name,address,command)=>{
+            if(!address)return;
+            const target=button(name,()=>request(command));target.disabled=true;
+            R.ownDestination(address,o.destination).then(ok=>{
+              if(ok&&ui.current(o))target.disabled=false;
+              else target.remove();
+            }).catch(()=>target.remove());
+          };
+          if(o.destination===5042)option('My Circle Wallet',circle(),'Receive in my Circle wallet');
+          option('My Connected Wallet',personal(),'Receive in my connected wallet');
+          button('Another Wallet',()=>ui.compose(o,'Use this address '));
+          button('Saved Recipient',()=>ui.compose(o,'Use my saved recipient '));
+          button('Back',()=>request('Back to wallets'));
+        }else{
+          button('Edit recipient',()=>request('Change recipient'));
+          button('Change network',()=>ui.compose(o,'Change destination to '));
+          button('Change wallet',()=>request('Change source wallet'));
+        }
+      }
       if(o.wallet==='choose'){
-        button('Circle wallet',()=>request('Use my Circle wallet'));
+        if(!across(o)||o.source===5042)button('Circle wallet',()=>request('Use my Circle wallet'));
         button('Connected wallet',()=>request('Use my connected wallet'));
       }
       if(canConfirm){
@@ -760,7 +896,7 @@
         },true);
       }
       if(o.groups)for(const g of o.groups)button('Review '+g.key,()=>request('Select rows '+o.rows.flatMap((row,i)=>row.chainId+'/'+row.token===g.key?[i+1]:[]).join(', ')));
-      button(o.rows?'Edit payments':'Edit',()=>ui.input(o,false));
+      button(o.rows?'Edit payments':across(o)?'Edit amount':'Edit',()=>ui.input(o,false));
       if(o.rows)button('Add recipient',()=>ui.input(o,true));
       if(!o.missing)button(o.rows?'Recalculate':'Refresh quote',()=>request('Refresh quote'));
       if(o.simulation)button('Prepare for review',()=>request('Prepare for review'));
@@ -773,9 +909,25 @@
         if(text&&ui.compose(o,text)){o.nextOpened=true;return ui.save(o);}
       });
     }
-    if(o.submitted&&!final)button('Check status',()=>ui.track(o));
+    if(o.submitted&&!final){
+      button('Check status',()=>ui.track(o));
+      if(o.claimable&&o.review?.cctp&&ui.current(o)){
+        button('Review claim',async()=>{
+          const preview=await R.reviewClaim(o,()=>ui.current(o));
+          if(!ui.current(o)||!el.isConnected)return;
+          field(el,'Claim gas payer',preview.from);
+          field(el,'Estimated claim gas',preview.cost);
+          node(el,'small','Switch to '+C().chainName(o.destination)+' and claim to the reviewed address. Return to '+
+            C().chainName(o.source)+' to refresh this receipt.');
+          button('Confirm claim',()=>R.claim(o,()=>ui.current(o),()=>ui.save(o)),true);
+        });
+      }
+    }
     if(o.rows)button('Export',()=>exportRows(o));
-    if(o.reason==='permission'||o.reason==='policy')button('Permissions',()=>w.AgentPayment.open('chat','',{kind:o.op,anchor:el,current:()=>ui.current(o)}));
+    if(across(o)&&o.wallet==='circle'&&canEdit&&r&&o.to&&o.amount){
+      button('Review permissions',()=>w.AgentPayment.open('chat','',{kind:'route',route:o,anchor:el,
+        current:()=>ui.current(o),resume:()=>request('Refresh quote')}));
+    }else if(o.reason==='permission'||o.reason==='policy')button('Permissions',()=>w.AgentPayment.open('chat','',{kind:o.op,anchor:el,current:()=>ui.current(o)}));
     button('Open '+(o.wallet==='gateway'?'Capital Hub':o.op==='batch'?'Batch Payments':title),()=>w.showPage(o.wallet==='gateway'?'capital-hub':modules[o.op]));
   }
   w.AgentOrchestration=Object.freeze({classify,draft,respond,modelQuote,followup,group,distribute,allocateRows,duplicates,summarize,render,source,finish});

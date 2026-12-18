@@ -130,6 +130,7 @@
 <script src="/shared/agentMemory.js"></script>
 <script src="/shared/autonomaAi.js"></script>
 <script src="/shared/agentIntelligence.js"></script>
+<script src="/shared/agentCctp.js"></script>
 <script src="/shared/agentRouteReview.js"></script>
 <script src="/shared/agentOrchestration.js"></script>
 <script src="/shared/autonomaConversation.js"></script>
@@ -60875,7 +60876,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         const hash=o.submitted.hash;
         if(o.op==='swap')swpLocalRecord({txHash:hash,tokenIn:o.token,tokenOut:o.output,amountIn:o.amount,amountOut:o.received,
           chainId:o.source,provider:o.review.provider,status:'done',timestamp:o.submitted.time,explorerBase:getChainById(o.source)?.explorer});
-        if(o.op==='bridge')updateBridgeHistory(o.id,{txHash:hash,fromChain:o.source,toChain:o.destination,amount:o.amount,
+        if(o.op==='bridge'||o.op==='crosschain')updateBridgeHistory(o.id,{txHash:hash,fromChain:o.source,toChain:o.destination,amount:o.amount,
           token:o.token,recipient:o.to||o.owner,txHashDst:o.destinationHash,status:o.destinationHash?'completed':'pending',timestamp:o.submitted.time});
         // logToReports also resolves a manual schedule and coerces all assets
         // to USDC. Route receipts instead stay in the scoped chat and Queue.
@@ -60927,7 +60928,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if(!autScope||autScope!==autStorageKey())return [];
     const scope=AgentFinance.scope();
     return autChats.flatMap(chat=>(chat.operations||[]).flatMap(o=>{
-      if(o.scope!==scope||!o.submitted||!/^[0-9a-f-]{36}$/.test(o.id)||!['batch','bridge','swap'].includes(o.op)||
+      if(o.scope!==scope||!o.submitted||!/^[0-9a-f-]{36}$/.test(o.id)||!['batch','bridge','crosschain','swap'].includes(o.op)||
           !AgentFinance.token(o.token)||!/^\d+(?:\.\d+)?$/.test(o.amount))return [];
       const status=({Completed:'confirmed',Cancelled:'cancelled',Failed:'failed'})[o.state]||'processing';
       return [{route:true,id:o.id,type:o.op,recipient:o.rows?o.rows.length+' recipients':shortAddr(o.to||o.owner),

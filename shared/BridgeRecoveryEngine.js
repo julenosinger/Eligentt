@@ -173,11 +173,52 @@
     return results;
   }
 
+  // Shared read-only Iris client for reviewed transfers. A cancelled subscriber
+  // cannot invalidate another caller's read. Never retry a submission here.
+  const reads=new Map();
+  let resumeAt=0;
+  async function readIris(path,signal){
+    if(!/^(burn\/USDC\/fees\/\d+\/\d+\?forward=true|fastBurn\/USDC\/allowance|messages\/\d+\?transactionHash=0x[\da-f]{64})$/i.test(path))throw Error('iris');
+    if(signal?.aborted)throw Error('timeout');
+    if(Date.now()<resumeAt)throw Error('rate');
+    if(!reads.has(path)){
+      const request=async()=>{
+        for(let i=0;i<2;i++){
+          const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),2400);
+          let response;
+          try{
+            response=await window.fetch(new URL('/v2/'+path,window.ElligenteCCTP.IRIS_V2_URL),{
+              signal:ctrl.signal,credentials:'omit',cache:'no-store'});
+            if(response.ok){
+              const raw=await response.text();
+              // Preserve USDC quantities and decimal basis points before JSON conversion.
+              return JSON.parse(raw.replace(/("(?:allowance|minimumFee|med|medium)"\s*:\s*)(\d+(?:\.\d+)?)(?=\s*[,}])/g,'$1"$2"'));
+            }
+          }catch(e){if(i)throw Error(ctrl.signal.aborted?'timeout':'iris');}
+          finally{clearTimeout(timer);}
+          if(response?.status===404&&path.startsWith('messages/'))return {messages:[]};
+          const wait=response?.headers?.get('Retry-After');
+          if(response?.status===429||wait){
+            const delay=Number(wait)*1000||Date.parse(wait)-Date.now();
+            resumeAt=Date.now()+(delay>0?delay:300000);throw Error('rate');
+          }
+          if(i||response&&![502,503,504].includes(response.status))throw Error('iris');
+          await new Promise(resolve=>setTimeout(resolve,250));
+        }
+      };
+      reads.set(path,request().finally(()=>reads.delete(path)));
+    }
+    const data=await reads.get(path);
+    if(signal?.aborted)throw Error('timeout');
+    return data;
+  }
+
   function getRecoveryHistory() { return recoveryState.history.slice(0, 20); }
 
   load();
 
   window.BridgeRecoveryEngine = {
+    readIris: readIris,
     resumeTransfer: resumeTransfer,
     retryAttestation: retryAttestation,
     retryMint: retryMint,

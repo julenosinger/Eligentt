@@ -43,8 +43,8 @@ for(const {scope,lang,text,action,expected} of examples)it(lang+' '+scope+' · '
 
 
 const env={AGENT_SIGNER_PROOF_SECRET:crypto.randomUUID()+crypto.randomUUID()};
-async function provider(dst=5042,now=Date.now()){
-  const s=step(addr(8),dst),before=structuredClone(s);
+async function provider(dst=5042,now=Date.now(),recipient=addr(8)){
+  const s=step(addr(8),dst,recipient),before=structuredClone(s);
   delete before.transactionRequest;
   const request={...s.action,fromTokenAddress:addr(1),toTokenAddress:addr(2),options:{integrator:'elligentt',simulate:true}};
   const route={...s.action,id:'route',steps:[before],toAmount:s.estimate.toAmount,toAmountMin:s.estimate.toAmountMin};
@@ -84,7 +84,17 @@ for(const [key,field,value] of [
   expect(await reviewStep(env,before,ticket,s)).toBeNull();
 });
 for(const dst of [5042,8453])it('hydrates only a proven single step after 429 for '+dst+' without reserving funds',async()=>{
-  const {w,make,submit}=setup(),{s,before,signed,ticket}=await provider(dst);
+  // Arc-only Circle address is not a verified self-destination on Base.
+  // Keep the same signed LI.FI step, but bind it to the proved connected EOA.
+  const {w,make,submit,p}=setup(),target=dst===5042?addr(8):addr(9);
+  const {s,before,signed,ticket}=await provider(dst,Date.now(),target);
+  if(dst===8453){
+    w.CHAIN_REGISTRY[dst].isEvm=true;
+    const dest={...p,send:async()=>dst};
+    p.getCode=dest.getCode=async address=>address===target?'0x':'0x0102';
+    w.getChainProvider=async id=>id===dst?dest:p;
+    await expect(make('Bridge 10 USDC from Arc to Base to '+addr(8)+' using Circle')).rejects.toThrow('ownership');
+  }
   const unit={ok:false,code:'RATE_LIMIT',source:'lifi'};
   const route={ok:true,expiresAt:ticket.expires,toAmountRaw:9100000n,toAmountMinRaw:9090000n,_rawRoute:signed};
   w.LiFiAdapter.getQuote=async()=>unit;
@@ -92,7 +102,8 @@ for(const dst of [5042,8453])it('hydrates only a proven single step after 429 fo
   w.SwapAggregator.getBestQuote=async opts=>({quotes:[unit,{...opts,ok:true,source:'lifi-advanced',expiresAt:ticket.expires,
     expectedOutRaw:route.toAmountRaw,minOutRaw:route.toAmountMinRaw,_rawLifiRoute:signed}]});
   w.LiFiAdapter.getStepTransaction=vi.fn(async(b,o)=>({ok:true,step:s,...await reviewStep(env,b,o.ticket,s)}));
-  const o=await make(dst===5042?undefined:'Bridge 10 USDC from Arc to Base to '+addr(8)+' using Circle');
+  const o=await make(dst===5042?undefined:'Bridge 10 USDC from Arc to Base to '+target+' using Circle');
+  if(dst===8453)expect(o.to).toBe(target);
   expect(o).toMatchObject({quoteLimited:true,state:'Ready for review',review:{tool:'synthetic',minimum:'9.09',contract:diamond}});
   expect(w.LiFiAdapter.getStepTransaction).toHaveBeenCalledExactlyOnceWith(before,expect.objectContaining({ticket}));
   expect(submit).not.toHaveBeenCalled();

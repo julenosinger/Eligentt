@@ -235,7 +235,7 @@
       vres = az.validateExecution({
         operation: operation, amount: amount, asset: asset,
         network: network, destination: destination || '', contract: intent.contract || '',
-        ...(intent.authId ? {authId:intent.authId,recipients:intent.recipients}: {})
+        ...(intent.authId ? {authId:intent.authId,recipients:intent.recipients,destinationChainId:intent.destinationChainId}: {})
       });
     } catch (e) { return _block('authorization_error'); }
     if (vres?.wrongWallet) return _block('user_wallet_mismatch');
@@ -270,7 +270,7 @@
 
     // Chat bridge plans are prepared before this check. A missing or
     // synthetic plan hash cannot stand in for the prepared calldata.
-    if (operation === 'bridge' && !/^0x[0-9a-fA-F]{64}$/.test(intent.simulationHash || '')) {
+    if ((operation === 'bridge' || (operation === 'crosschain' && intent.destinationChainId)) && !/^0x[0-9a-fA-F]{64}$/.test(intent.simulationHash || '')) {
       return _block('policy_denied', 'Missing bridge simulation hash');
     }
 
@@ -280,7 +280,7 @@
       pReport = pol.validateExecution({
         operation: operation, amount: amount, asset: asset, network: network,
         contract: intent.contract || '', destination: destination || '',
-        simulationHash: intent.simulationHash || null,
+        destinationChainId: intent.destinationChainId, simulationHash: intent.simulationHash || null,
         authId: auth.id, maxRiskLevel: auth.maxRiskLevel || 'MEDIUM',
         estimatedGas: intent.estimatedGas ?? 0.01, slippage: intent.slippage ?? null
       });
