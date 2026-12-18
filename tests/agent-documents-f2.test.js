@@ -340,3 +340,141 @@ describe('secure signer and backend terms',()=>{
     expect(x.db.records).toHaveLength(0);
   });
 });
+
+// F.2 grouped terms above remain executable only for historical automations.
+describe('Individual handoff from an imported document',()=>{
+  async function prepare(x,key='now'){
+    const {b,d}=x;
+    d.mode='schedule';
+    const seen=await b.review(d,b.shortcut(key,d.zone));
+    expect(seen.issue).toBeFalsy();
+    return ()=>b.schedule(d,seen,()=>true);
+  }
+  it.each([['now',60],['m30',1800],['h1',3600],['d1',86400]])('%s preserves the correct anchor through review and retry',async(key,seconds)=>{
+    const x=instance(),{db,ex}=x,reviewed=db.clock;
+    const confirm=await prepare(x,key);
+    db.clock+=27411;
+    const due=(key==='now'?db.clock:reviewed)+seconds*1000;
+    expect(await confirm()).toMatchObject({created:5,failed:0,skipped:0});
+    expect(db.records).toHaveLength(5);
+    expect(new Set(db.records.map(s=>s.intentId)).size).toBe(5);
+    expect(db.records.map(s=>s.address)).toEqual(x.d.rows.map(r=>r.addr));
+    for(const s of db.records){
+      expect(s.batch).toBeUndefined();
+      expect(s).toMatchObject({type:'payment',token:'USDC',amount:'0.02',freq:'once',network:'Arc_Mainnet',
+        agentAddress:address(5),executionHistory:[],nextRun:new Date(due).toISOString(),maxEx:1});
+      expect(s.recipients).toHaveLength(1);
+    }
+    db.clock=due-1;
+    expect((await ex.tickNow()).processed).toBe(0);
+    expect(db.calls).toHaveLength(0);
+    db.clock++;
+    expect((await ex.tickNow()).executed).toBe(5);
+    expect(db.records.every(s=>s.status==='Completed'&&s.executionHistory.length===1&&s.executionHistory[0].txHash)).toBe(true);
+    expect(db.calls.every(c=>c.scheduled&&c.circle.amount==='20000'&&!c.recurring)).toBe(true);
+    expect(await confirm()).toMatchObject({created:0,skipped:5,failed:0});
+    await ex.tickNow();
+    expect(db.calls).toHaveLength(5);
+  });
+  it('100 concurrent confirmations and restarts have five independent payment effects',async()=>{
+    const x=instance(),confirm=await prepare(x);
+    const results=await Promise.all(Array.from({length:100},confirm));
+    expect(results.reduce((n,r)=>n+r.created,0)).toBe(5);
+    expect(results.reduce((n,r)=>n+r.skipped,0)).toBe(495);
+    expect(x.db.records).toHaveLength(5);
+    expect(x.db.calls).toHaveLength(0);
+    x.db.clock+=60001;
+    await Promise.all([...Array.from({length:100},()=>x.run()),x.ex.tickNow()]);
+    await instance(5,{},x.db).ex.tickNow();
+    expect(new Set(x.db.calls.map(o=>o.executionId)).size).toBe(5);
+    expect(x.db.calls).toHaveLength(5);
+  });
+  it('counts verified writes, partial loss and duplicates independently',async()=>{
+    const x=instance(),confirm=await prepare(x),write=x.se.create;
+    let i=0;
+    x.se.create=s=>{if(++i===2)return s;if(i===4)throw Error('full');return write(s);};
+    expect(await confirm()).toMatchObject({created:3,failed:2,skipped:0});
+    expect(await confirm()).toMatchObject({created:0,failed:2,skipped:3});
+    expect(x.db.records).toHaveLength(3);
+    expect(x.db.calls).toHaveLength(0);
+  });
+  it('never reports an unpersisted document as scheduled',async()=>{
+    const x=instance(),confirm=await prepare(x);
+    x.se.create=r=>r;
+    expect(await confirm()).toMatchObject({created:0,failed:5,skipped:0});
+    expect(x.db.records).toHaveLength(0);
+  });
+  it('retains repeated legitimate lines, selections, token precision and separate documents',async()=>{
+    const x=instance();
+    x.s.AIWallet.toggleToken({getAttribute:()=>'cirBTC'});
+    x.d.rows[1]={...x.d.rows[0]};
+    x.d.rows[2].selected=false;
+    Object.assign(x.d.rows[3],{token:'EURC',amount:'0.000001'});
+    Object.assign(x.d.rows[4],{token:'cirBTC',amount:'0.00000001'});
+    for(const id of ['first','second']){
+      x.d.documentId=id;
+      expect(await (await prepare(x))()).toMatchObject({created:4});
+    }
+    expect(x.db.records.map(s=>s.documentPayment.terms.line)).toEqual([1,2,4,5,1,2,4,5]);
+    expect(x.db.records.slice(0,4).map(s=>s.amount)).toEqual(['0.02','0.02','0.000001','0.00000001']);
+    expect(new Set(x.db.records.map(r=>r.id)).size).toBe(8);
+  });
+  it('prevents submission when the reviewed time expires',async()=>{
+    const x=instance(),c=await prepare(x,'m30');
+    x.db.clock+=1800000;
+    await expect(c()).rejects.toThrow(/expired/);
+    expect(x.db.records).toHaveLength(0);
+  });
+  it.each(['session','account','recipient','amount','network','grant'])('rejects changed %s at handoff',async key=>{
+    const x=instance(),confirm=await prepare(x);
+    if(key==='session')x.s.session='';
+    if(key==='account')x.s.user='other';
+    if(key==='recipient')x.d.rows[2].addr=address(125);
+    if(key==='amount')x.d.rows[1].amount='1';
+    if(key==='network')x.s.activeChainId=5042002;
+    if(key==='grant')x.az.revokeAuthorization(x.auth.id);
+    await expect(confirm()).rejects.toThrow();
+    expect(x.db.records).toHaveLength(0);
+    expect(x.db.calls).toHaveLength(0);
+  });
+  it('one compromised row cannot change a recipient or impede independent payments',async()=>{
+    const x=instance();await (await prepare(x))();
+    x.record().recipients[0].addr=address(108);
+    x.db.clock+=60000;
+    await x.ex.tickNow();
+    expect(x.record().status).toBe('Paused');
+    expect(x.db.calls.map(o=>o.destination)).toEqual(x.d.rows.slice(1).map(r=>r.addr));
+  });
+  it('stops after revocation between scheduling and the due time',async()=>{
+    const x=instance();await (await prepare(x))();
+    x.az.revokeAuthorization(x.auth.id);x.db.clock+=60000;
+    await x.ex.tickNow();
+    expect(x.db.calls).toHaveLength(0);
+    expect(x.db.records.every(s=>s.status==='Paused')).toBe(true);
+  });
+  it('preserves recurring permission, calendar boundaries and independent histories',async()=>{
+    const x=instance(2),{d,b,db}=x;
+    Object.assign(d,{mode:'recurring',freq:'custom',interval:'2',max:'3',end:'2026-12-20'});
+    await b.schedule(d,await b.review(d),()=>true);
+    for(const day of [18,20,22]){
+      db.clock=Date.UTC(2026,11,day,17);await x.ex.tickNow();
+    }
+    expect(db.calls).toHaveLength(4);
+    expect(db.calls.every(c=>c.recurring&&c.scheduled)).toBe(true);
+    expect(new Set(db.calls.map(c=>c.executionId)).size).toBe(4);
+    for(const s of db.records){
+      expect(s.status).toBe('Completed');
+      expect(s.executionHistory.map(h=>h.due)).toEqual(['2026-12-20T17:00:00.000Z','2026-12-18T17:00:00.000Z']);
+    }
+  });
+  it('cannot convert payment-only consent into a scheduled or recurring permission',async()=>{
+    const {d,b,db}=instance(1,{allowedOperations:['payment']});
+    for(const mode of ['schedule','recurring']){
+      d.mode=mode;d.freq=mode==='schedule'?'once':'monthly';
+      const seen=await b.review(d);
+      expect(seen.issue).toBeTruthy();
+      await expect(b.schedule(d,seen,()=>true)).rejects.toThrow();
+    }
+    expect(db.records).toHaveLength(0);
+  });
+});

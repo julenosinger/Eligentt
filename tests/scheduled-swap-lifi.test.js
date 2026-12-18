@@ -32,7 +32,7 @@ describe('ScheduleEngine — collision-resistant IDs', () => {
   });
 
   it('CSV batch idempotency id includes network + start time (no cross-context collision)', () => {
-    const fn = html.slice(html.indexOf('function autDocScheduleAll('), html.indexOf('function autDocDispatchAll('));
+    const fn = html.slice(html.indexOf('function autDocScheduleAll('), html.indexOf('// Old guided links'));
     expect(fn).toContain("'|' + (r._chain||'Arc_Mainnet') + '|'");
     expect(fn).toContain("'|' + String(nextRunIso||'')");
   });

@@ -3723,7 +3723,8 @@
     validateIntent: validateIntent,
     recordCircleRow(s,key,row,txHash) {
       syncOwner();
-      if(!s.batch || s.scope!==owner || !s.batch.items.some(i=>i.key===key&&i.rowId===row.rowId) ||
+      const state=s.documentPayment||s.batch;
+      if(!state || s.scope!==owner || !state.items.some(i=>i.key===key&&i.rowId===row.rowId) ||
          !/^0x[a-f0-9]{64}$/i.test(txHash))throw Error('Check the payment receipt.');
       if(!lsLoad(K.history,history).some(e=>e.kind==='execution'&&e.txHash===txHash)){
         const usd=usdAtoms(row.amount,row.token);

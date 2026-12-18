@@ -4,8 +4,8 @@
   'use strict';
   const B=w.AgentDocumentBatch,F=w.AgentFinance;
   const safe=x=>String(x??'').replace(/[<>&"']/g,c=>'&#'+c.charCodeAt(0)+';');
-  const button=(action,label,main=false)=>'<button type="button" class="aut-act '+(main?'primary':'')+
-    '" data-pay="'+action+'">'+safe(label)+'</button>';
+  const button=(action,label,main=false,icon='')=>'<button type="button" class="aut-act '+(action==='confirm'?'confirm':main?'primary':'')+
+    '" data-pay="'+action+'">'+(icon?'<i aria-hidden="true" class="ti ti-'+icon+'"></i>':'')+safe(label)+'</button>';
   const field=(k,v)=>'<div class="aut-rc-row"><span class="aut-rl">'+safe(k)+'</span><span class="aut-rv">'+safe(v)+'</span></div>';
   const input=(k,label,value,type='text',list='')=>'<label>'+safe(label)+'<input type="'+type+'" data-field="'+k+
     '" value="'+safe(value)+'" '+list+'></label>';
@@ -14,7 +14,6 @@
   const names={review:'Review batch in chat',execute:'Execute Now',schedule:'Schedule',recurring:'Recurring',
     payroll:'Payroll',crosschain:'Crosschain',swap_pay:'Swap & Pay'};
   const actions=(...buttons)=>'<div class="aut-act-bar">'+buttons.join('')+'</div>';
-  const method='Sequential Circle Wallet Payments';
   const fmt=o=>Object.entries(o).map(([k,v])=>F.scheduleAmount(v)+' '+k).join(' · ');
   const when=(iso,zone)=>iso?new Date(iso).toLocaleString('en-US',{timeZone:zone})+' · '+zone:'Now';
   const status=s=>B.task(s).progressLabel;
@@ -72,12 +71,83 @@
     const original=()=>({scope:doc.scope,chatId:ctx.chatId,documentId:id,repeat:doc.repeat,name:'Circle payments',mode:'review',
       wall:'',zone:w.AutonomaConversation.timezone(),freq:'once',interval:'',max:'',end:'',reference:'',period:'',
       rows:doc.rows.map(r=>({name:r.name||r.note||'',addr:r.address,amount:r._amount,token:r._token,network:r._chain,selected:true}))});
-    const originalTitle=summary?.previousElementSibling;
+    const originalTitle=summary?.previousElementSibling,originalCard=summary.innerHTML;
     let d=display.edits?structuredClone(display.edits):original(),version=0,review=null,busy=false,mode='summary',detail='',warning='';
     const valid=()=>host.isConnected&&ctx.current()&&doc.scope===F.scope()&&d.chatId===ctx.chatId&&d.documentId===id;
+    if(display.scheduleResult||display.batchId)doc.locked=true;
     function save(){
       display.edits=display.batchId?undefined:structuredClone(d);
       ctx.save();
+    }
+    let beforeEdit;
+    const R=ctx.R,trail=[];
+    const local=(at,zone)=>new Intl.DateTimeFormat('en-US',{timeZone:zone,month:'2-digit',day:'2-digit',
+      year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(at)).replace(',','');
+    const back=()=>button('back','Back',false,'arrow-left');
+    const routeButtons=()=>['execute','schedule','recurring','payroll'].map(k=>button(k,names[k],k==='execute'));
+    function step(message){
+      const note=busy?'<div role="status">Checking wallet, balances and authorization…</div>':message;
+      const done=display.scheduleResult;
+      if(done){
+        const ok=done.created>0&&!done.failed&&!done.skipped;
+        return R.intro(ok?'Payments scheduled.':done.created?'Some payments were scheduled.':'No new schedules created.')+
+          R.card(R.head(ok?'check':'alert-triangle',ok?'Scheduled':'Check Schedule',
+            {text:ok?'Complete':done.failed?'Incomplete':'Already scheduled',cls:ok?'live':'pending'}),
+          R.row('Created',done.created,'green')+R.row('Failed',done.failed,done.failed?'red':'')+
+          R.row('Skipped',done.skipped,done.skipped?'yellow':'')+R.row('For',local(done.at,done.zone),'blue')+
+          (done.failed?'<p>Storage or schedule conflict. Check the saved payments before retrying.</p>':''),
+          actions(button('schedules','View Schedules',true,'external-link'),!done.created&&!done.skipped?back():''));
+      }
+      if(mode==='edit'){
+        const contacts=(w.RecipientRegistry?.list?.()||[]).map(r=>'<option value="'+safe(r.addr||r.address)+'">'+safe(r.name)+'</option>').join('');
+        return R.card(R.head('edit','Edit payments'),editRows(d)+'<datalist id="doc-contacts">'+contacts+'</datalist>'+
+          button('add','Add recipient')+note,actions(button('apply','Recalculate',true),back()));
+      }
+      const rows=B.rowsOf(d.rows),n=rows.length,label=n+' payment'+(n===1?'':'s');
+      const totals=Object.entries(F.totals(rows));
+      const repeated=new Set(rows.map(r=>r.addr)).size<n;
+      const total=totals.map(([k,v])=>v+' '+k).join(' · ');
+      const breakdown=R.row('Total',total,'green')+R.sep()+R.section('Totals by token')+
+        totals.map(([k,v])=>R.row('· '+k,v,'green')).join('')+R.sep()+R.section('Totals by network')+
+        R.row('· Arc Mainnet',totals.length===1?totals[0][1]:total,'purple')+
+        (repeated?'<p>Repeated address. Each selected row is a separate payment. Check every line.</p>':'');
+      const badge={text:label,cls:'live'};
+      if(mode==='pick'){
+        return R.intro('When should I schedule '+(n===1?'this payment':'these <strong>'+n+'</strong> payments')+'?')+
+          R.card(R.head('calendar-event','Schedule Batch',badge),breakdown+note,
+            actions(button('now','Execute Now',true,'bolt'),button('m30','In 30 minutes',false,'clock'),
+              button('h1','In 1 hour',false,'clock'),button('d1','In 1 day',false,'calendar'),
+              button('custom','Custom date and time',false,'calendar-time'),back()));
+      }
+      if(mode==='confirm'&&review){
+        const t=review.terms,c=t.cal,once=c.freq==='once',pay=t.mode==='payroll';
+        const how=c.freq==='custom'?'Every '+c.interval+' days':c.freq;
+        const timing=c.shortcut==='now'?'60 seconds after confirmation':local(c.startAt,c.zone);
+        const label=pay?'Payroll':once?'One-time':'Recurring';
+        const details=(!once?R.row('Frequency',how)+R.row('Occurrences',B.count(c)||'Until cancelled')+
+          (c.end?R.row('Ends',safe(c.end)):''):'')+(pay?R.row('Payroll',safe(t.reference+' · '+t.period)):'');
+        return R.intro(once&&!pay?'Confirm the one-time schedule:':'Confirm the '+label.toLowerCase()+' schedule:')+
+          R.card(R.head('calendar-event','Schedule Summary',{text:label,cls:'live'}),
+            R.row('Payments',n,'green')+breakdown+details+
+            '<details><summary title="Payment details" style="display:block;cursor:pointer">'+
+              R.row('Scheduled for',timing+' <i class="ti ti-chevron-down" aria-label="Payment details"></i>','blue')+
+            '</summary>'+reviewHTML(review)+'</details>'+
+            (!c.shortcut?R.row('Timezone',safe(c.zone)):'')+
+            (review.issue?R.row('Review required',safe(review.issue),'yellow'):'')+note,
+            actions(...(busy?[]:review.issue?[button('permissions','Permission Center')]:
+              [button('confirm','Confirm and Schedule',true,'check')]),back()));
+      }
+      if(mode==='review'){
+        return R.card(R.head('list','Review batch in chat',badge),breakdown+rowsHTML(rows)+note,
+          actions(...routeButtons(),button('edit','Edit'),button('v4','Review Multisend V4'),back(),button('discard','Cancel')));
+      }
+      const payroll=d.mode==='payroll';
+      return R.intro(payroll?'Review the payroll and choose a date:':d.mode==='recurring'?
+        'How often should these payments repeat?':'Choose a future date and time:')+
+        R.card(R.head(payroll?'briefcase':d.mode==='recurring'?'repeat':'calendar-time',
+          payroll?'Payroll':d.mode==='recurring'?'Recurring Schedule':'Custom Date and Time',badge),
+          breakdown+(payroll?rowsHTML(rows):'')+options(d)+note,
+          actions(...(busy?[]:[button('calculate','Review payments',true),button('edit','Edit')]),back(),button('discard','Cancel')));
     }
     function show(){
       if(!host.isConnected)return;
@@ -86,11 +156,11 @@
         if(summary)summary.hidden=true;
         return;
       }
-      if(summary)summary.hidden=mode!=='summary'||!!display.batchId;
+      if(summary)summary.hidden=mode!=='summary'||!!display.batchId||!!display.scheduleResult;
       if(originalTitle)originalTitle.hidden=summary.hidden;
       const scroller=host.closest('#aut-messages');
       const reset=host.querySelector('.doc-lines')?.scrollTop||0;
-      const message='<p role="status" aria-live="polite">'+safe(warning)+'</p>';
+      const message=warning?'<p role="status" aria-live="polite">'+safe(warning)+'</p>':'';
       if(display.batchId){
         try{
           const s=B.current(display.batchId),b=s.batch,t=b.terms;
@@ -118,8 +188,18 @@
                 button('remaining','Review unsent only'):'',
               !pending&&['Cancelled','Completed','Failed'].includes(s.status)?button('repeat','New separate batch'):'')+'</div>';
         }catch{host.innerHTML='<p>Batch unavailable for this account. Check Schedule before importing again.</p>'+button('schedules','View Schedule');}
-      }else if(mode==='summary'){
+      }else if(mode==='summary'&&!display.scheduleResult){
         host.innerHTML=message;
+        if(JSON.stringify(original().rows)!==JSON.stringify(d.rows)){
+          try{
+            const card=document.createElement('template');
+            card.innerHTML=ctx.analysis(B.rowsOf(d.rows));
+            summary.replaceChildren(...card.content.firstElementChild.childNodes);
+          }catch{
+            summary.hidden=true;
+            host.innerHTML+=button('edit','Check edits')+button('discard','Discard edits');
+          }
+        }else if(summary.innerHTML!==originalCard)summary.innerHTML=originalCard;
       }else if(mode==='cancelled'){
         host.innerHTML='<p>Draft cancelled. No payment submitted.</p>'+button('back','Back');
       }else if(mode==='other'){
@@ -128,24 +208,9 @@
           rowsHTML(d.rows)+'<p>Review the destination and route before continuing. No conversion or transfer has been made.</p>'+message+
           '</div>'+actions(button('legacy',d.mode==='crosschain'?'Review cross-chain execution':d.mode==='swap_pay'?'Open Swap':'Continue to review'),button('back','Back'),button('discard','Cancel'))+'</div>';
       }else{
-        let total='Check selected payments';
-        try{total=fmt(F.totals(B.rowsOf(d.rows)));}catch{}
-        const duplicates=new Set(d.rows.filter(r=>r.selected).map(r=>r.addr.toLowerCase())).size<d.rows.filter(r=>r.selected).length;
-        const contacts=(w.RecipientRegistry?.list?.()||[]).map(r=>'<option value="'+safe(r.addr||r.address)+'">'+safe(r.name)+'</option>').join('');
-        host.innerHTML='<div class="aut-rc"><div class="aut-rc-body"><b>'+names[d.mode]+'</b>'+
-          field('Execution method',method)+field('Source','Circle AI Smart Wallet · Arc Mainnet 5042')+
-          field('Payment total',total)+field('Selected',d.rows.filter(r=>r.selected).length)+
-          (duplicates?'<p>Repeated address. Each selected row is a separate transfer. Verify every line.</p>':'')+
-          (mode==='edit'?editRows(d)+'<datalist id="doc-contacts">'+contacts+'</datalist>'+button('add','Add recipient'):
-            options(d)+(review?reviewHTML(review):rowsHTML(d.rows.filter(r=>r.selected))))+
-          (busy?'<p>Checking wallet, balances and authorization…</p>':'')+message+'</div>'+
-          actions(...(busy?[]:mode==='edit'?[button('apply','Recalculate',true)]:[
-            ...(d.mode==='review'?['execute','schedule','recurring','payroll'].map(k=>button(k,names[k],k==='execute')):[]),
-            button('edit','Edit'),button('calculate',review?'Refresh balance':'Review payments',true),
-            review&&!review.issue&&d.mode!=='review'?button('confirm',d.mode==='execute'?'Confirm payments':'Confirm and Schedule',true):'',
-            button('permissions','Permission Center'),d.mode==='review'?button('v4','Review Multisend V4'):''
-          ]),button('back','Back'),button('discard','Cancel'))+'</div>';
-        for(const el of host.querySelectorAll('input,select'))el.disabled=busy||!!review;
+        try{host.innerHTML=step(message);}
+        catch(e){host.innerHTML=field('Check document',e.message)+button('edit','Edit')+back();}
+        if(busy)for(const el of host.querySelectorAll('input,select,button'))el.disabled=mode==='confirm'||el.dataset.pay!=='back';
       }
       const lines=host.querySelector('.doc-lines');if(lines)lines.scrollTop=reset;
       if(scroller&&mode!=='summary'&&!display.batchId&&mode!=='edit')scroller.scrollTop=scroller.scrollHeight;
@@ -158,7 +223,7 @@
     }
     async function run(key,node){
       if(!valid()){show();return;}
-      if(busy&&!['back','discard'].includes(key))return;
+      if(busy&&(mode==='confirm'||key!=='back'))return;
       ctx.select();warning='';
       if(key==='queue'){showPage('queue');renderQueue();return;}
       if(key==='schedules'){showPage('schedule');schSetFilter('all');return;}
@@ -173,74 +238,88 @@
         }
         if(key==='yesCancel'||key==='pause'||key==='resume'){
           B.control(display.batchId,key==='yesCancel'?'cancel':key);
-          if(key==='resume')w.AgentScheduleExecutor.start();
           detail='';
         }else if(key==='editSchedule'){
           const s=B.current(display.batchId),t=s.batch.terms;
           if(s.status!=='Paused'||!s.batch.items.every(x=>['waiting','prepared'].includes(x.status)))throw Error('Pause before editing.');
           const c=t.cal;
-          d={...original(),rows:t.rows.map(r=>({...r,selected:true})),name:t.name,mode:t.mode,period:t.period,reference:t.reference,
+          d={...original(),rows:t.rows.map(r=>({...r,selected:true})),name:t.name,mode:t.mode==='execute'?'schedule':t.mode,period:t.period,reference:t.reference,
             replace:s.id,repeat:crypto.randomUUID(),freq:c.freq,zone:c.zone,interval:c.interval,max:c.max||'',end:c.end||'',
             wall:c.startAt?new Date(w.AutonomaConversation.localParts(Date.parse(c.startAt),c.zone)).toISOString().slice(0,16):''};
           display.batchId=null;mode='form';review=null;
           warning='The previous schedule stays paused until you confirm its replacement.';save();
         }else if(key==='refresh'){
-          const s=B.current(display.batchId);
-          if(s.batch.items.some(B.uncertain))await w.AgentScheduleExecutor.runDocumentBatch(s.id);
+          B.current(display.batchId);
           warning='Status refreshed.';
         }else detail=key===detail?'':key;
         return show();
       }
+      if(display.scheduleResult){
+        if(key!=='back'||display.scheduleResult.created||display.scheduleResult.skipped)return;
+        delete display.scheduleResult;
+      }
       const ticket=++version,live=()=>ticket===version&&valid();
       if(key==='discard'||key==='back'){
         busy=false;
-        if(d.replace&&key==='discard'){display.batchId=d.replace;mode='summary';}
-        else mode=key==='discard'?'cancelled':mode==='edit'||review&&d.mode!=='review'?'form':'summary';
-        if(key==='discard')d=original();
+        if(key==='discard'){
+          if(d.replace){display.batchId=d.replace;mode='summary';}
+          else mode='cancelled';
+          d=original();trail.length=0;
+        }else{
+          if(mode==='edit'&&beforeEdit)d=beforeEdit;
+          const prev=trail.pop();
+          mode=prev?.mode||'summary';
+          if(prev){d.mode=prev.method;d.freq=prev.freq;}
+        }
         review=null;save();show();return;
       }
       if(key==='confirm'){
-        if(!node||!review||mode!=='form'||d.mode==='review'||review.issue)throw Error('Review payments first.');
+        if(!node||!review||mode!=='confirm'||review.issue)throw Error('Review payments first.');
+        const clickTime=Date.now();
         busy=true;show();
-        const saved=await B.commit(d,review,live);
-        display.batchId=saved.id;busy=false;review=null;save();show();
-        w.AgentScheduleExecutor.start();
-        if(!saved.batch.terms.cal.startAt&&saved.status==='Active')await w.AgentScheduleExecutor.runDocumentBatch(saved.id);
-        if(valid())show();
-        return;
+        const result=await B.schedule(structuredClone(d),review,live,clickTime);
+        if(!live())return;
+        if(result.created||result.skipped)doc.locked=true;
+        display.scheduleResult=result;busy=false;review=null;mode='result';save();show();return;
       }
       review=null;
+      const remember=()=>trail.push({mode,method:d.mode,freq:d.freq});
       if(key==='v4'||key==='legacy'){
         if(!node)return;
         if(key==='v4'&&JSON.stringify(d.rows)!==JSON.stringify(original().rows))
           throw Error('Review the original file again before switching methods. Unsaved edits do not transfer.');
         ctx.other(key==='v4'?'review':d.mode);return;
       }
-      if(key==='edit'){mode='edit';}
+      if(key==='edit'){remember();beforeEdit=structuredClone(d);mode='edit';}
       else if(key==='add'){d.rows.push({addr:'',token:'USDC',amount:'',selected:true,network:'Arc_Mainnet'});}
       else if(key==='remove')d.rows.splice(Number(node.closest('[data-line]').dataset.line),1);
-      else if(Object.hasOwn(names,key)){
+      else if(key==='apply'){
+        B.rowsOf(d.rows);
+        const prev=trail.pop();
+        mode=prev?.mode==='form'?'form':'review';
+        if(mode==='review')d.mode='review';
+        if(mode==='review'&&!trail.length)trail.push({mode:'summary',method:'review',freq:'once'});
+      }else if(Object.hasOwn(names,key)){
         if(doc.readOnly||doc.previewOnly||doc.format==='pdf'||doc.summary.errors.some(x=>!/duplicate address/i.test(x)))
           throw Error('Correct the reported file errors and import it again.');
-        const existing=ctx.alternative();
-        if(existing){warning='This file already has a Multisend review. Return to that review.';show();return;}
-        setMode(key);
+        if(ctx.alternative())throw Error('This file already has a Multisend review. Return to that review.');
+        remember();setMode(key);
         if(key==='crosschain'||key==='swap_pay'||d.rows.some(r=>r.network!=='Arc_Mainnet'))mode='other';
-      }
-      if(key==='apply'){
-        B.rowsOf(d.rows);mode='form';
-      }
+        else if(key==='review')mode='review';
+        else if(key==='schedule')mode='pick';
+        else if(key==='execute'){mode='pick';d.mode='schedule';key='now';}
+      }else if(key==='custom'){remember();mode='form';}
       save();
-      if(mode==='form'&&(['review','execute','calculate'].includes(key)||key==='apply'&&['review','execute'].includes(d.mode))){
+      if((mode==='pick'&&['now','m30','h1','d1'].includes(key))||(mode==='form'&&key==='calculate')){
         if(d.mode==='payroll'&&(!d.period||!d.reference.trim()))throw Error('Enter a payroll reference and pay period.');
+        const cal=mode==='pick'?B.shortcut(key,d.zone):B.calendar(d);
         busy=true;show();
-        let result;
-        try{result=await B.review(structuredClone(d));}
-        finally{if(live())busy=false;}
+        const result=await B.review(structuredClone(d),cal);
         if(!live())return;
-        if(result.existing){
-          display.batchId=result.existing;save();warning='Matching batch found. No new payment created.';
-        }else review=result;
+        busy=false;
+        if(result.existing)throw Error('A matching schedule already exists. Check Schedule.');
+        if(key!=='now'||node?.dataset.pay==='now')remember();
+        review=result;mode='confirm';
       }
       show();
     }
@@ -249,6 +328,12 @@
       return task.catch(e=>{
         if(stamp!==version)return;
         if(!valid()){show();return;}
+        if(mode==='confirm'&&review){
+          const prev=trail.pop();
+          mode=prev?.mode||'pick';
+          if(prev){d.mode=prev.method;d.freq=prev.freq;}
+          if(mode==='summary'){mode='pick';d.mode='schedule';}
+        }
         busy=false;review=null;
         warning=e.message==='time'?'Check date and timezone. Avoid ambiguous or skipped local times.':e.message||'Check the document.';
         show();
@@ -275,9 +360,21 @@
       const s=text.trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
       const pt=/\b(agende|agendar|para|esses|esses|essa|minha|minutos|horas|nao|mostre|total de|quanto|quantas|altere|pagamentos|faca|abra|cancele|quero|folha|use minha|coloque|deixe|destinatario|planilha|pessoas|recibos|fila|agora)\b/.test(s);
       const t=(a,b)=>pt?a:b;
-      if(!valid())return;
+      if(!valid()||busy)return;
       if(/\b(?:abra|open|view)\b.*\b(?:fila|queue)\b/.test(s)){
         await trigger('queue');return t('Abri a fila de pagamentos.','Opened the payment queue.');
+      }
+      if(display.scheduleResult){
+        if(/quantas pessoas|how many.*paid|batch status/.test(s)){
+          ScheduleEngine.reload();
+          const records=ScheduleEngine.getAll().filter(r=>r.documentPayment?.terms.documentId===id);
+          const paid=records.filter(r=>r.executionHistory.some(h=>h.status==='executed')).length;
+          return t('Registros com recibo confirmado','Schedules with a confirmed receipt')+' · '+paid+'/'+records.length;
+        }
+        if(/recibos|receipts|pagamentos|payments|agende|schedule|execute|confirm/.test(s))
+          return t('Confira os registros e recibos em Schedule. Nenhum novo pagamento foi solicitado.',
+            'Check the records and receipts in Schedule. No new payment requested.');
+        return;
       }
       if(display.batchId){
         const item=B.current(display.batchId),b=item.batch;
@@ -314,6 +411,7 @@
         try{c=B.when(s,d.zone);}catch{return t('Confira o horário e o fuso.','Check the time and timezone.');}
         key=c.freq==='once'?'schedule':'recurring';d.wall=c.wall||'';
         await trigger(key);
+        if(c.wall&&mode==='pick')await trigger('custom');
         if(key==='recurring'){d.freq=c.freq;show();save();}
         return c.business?t('Selecione o horário e confira feriados locais.','Select a time and check local holidays.'):
           t('Revise a data, a hora e as permissões no cartão.','Review the date, time and permission on the card.');
@@ -324,7 +422,7 @@
         return t('Confira o cartão do lote. Nenhum pagamento foi enviado.','Check the batch card. No payment was sent.');
       }
     }
-    host.controller={select:ctx.select,trigger,talk,update:()=>{if(display.batchId)show();},id:()=>display.batchId};
+    host.controller={select:ctx.select,trigger:key=>trigger(key),talk,update:()=>{if(display.batchId)show();},id:()=>display.batchId};
     show();
   }
   const cells=values=>values.map(x=>'<td>'+safe(x)+'</td>').join('');

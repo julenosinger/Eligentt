@@ -921,6 +921,11 @@
 
   /* ÔöÇÔöÇ Execute a single due schedule ÔöÇÔöÇ */
   async function _executeSchedule(sched){
+    if(sched.documentPayment||/^SCH_DOC_[a-f0-9]{64}$/.test(sched.id)){
+      if(!sched.documentPayment||!window.AgentDocumentBatch)return {status:'unavailable'};
+      return window.AgentDocumentBatch.serial('run:'+sched.scope+':'+sched.id,
+        ()=>_circleRows(sched),'aiw-permission:'+sched.scope);
+    }
     if(sched.batch || sched.createdBy==='autonoma_circle'){
       if(!sched.batch || !window.AgentDocumentBatch)return {status:'unavailable'};
       return window.AgentDocumentBatch.serial('run:'+sched.scope+':'+sched.id,
@@ -1812,24 +1817,24 @@
     if(record.scope!==F.scope())return {status:'interrupted'};
     let s=B.current(id);
     if(!isEligible(s))return {status:'not_due'};
-    const t=s.batch.terms, provider=wm?.getAgentProvider();
-    const scheduled=t.mode!=='execute',recurring=t.cal.freq!=='once';
+    const t=B.stateOf(s).terms, provider=wm?.getAgentProvider();
+    const scheduled=!!s.documentPayment||t.mode!=='execute',recurring=t.cal.freq!=='once';
     const check=()=>{
       const live=B.current(id);
-      if(live.batch.version!==s.batch.version||live.status!=='Active'||live.batch.cancelled||
-        live.batch.seal!==s.batch.seal||JSON.stringify(live.batch.terms)!==JSON.stringify(t)||
+      if(B.stateOf(live).version!==B.stateOf(s).version||live.status!=='Active'||live.nextRun!==s.nextRun||live.agentExecution===false||B.stateOf(live).cancelled||
+        B.stateOf(live).seal!==B.stateOf(s).seal||JSON.stringify(B.stateOf(live).terms)!==JSON.stringify(t)||
         F.scope()!==t.scope||F.chain()!==5042||_isEmergencyStopped()||wm?.isPaused?.()||wm?.isShutdown?.()||
         !window.AuthManager?.isAuthenticated?.()||session!==window.AuthManager.getSessionToken?.()||
         Date.now()>=t.expiresAt||_agentIdentityAddr()?.toLowerCase()!==t.owner.address||
         !SecureSignerProvider.isCircleMode()||scheduled&&!isAutoEnabled())throw Error('Review account, schedule and authorization.');
     };
     const save=(i,patch,phase)=>{
-      Object.assign(s.batch.items[i],patch);
-      s.batch.phase=phase;
+      Object.assign(B.stateOf(s).items[i],patch);
+      B.stateOf(s).phase=phase;
       s=B.persist(s);
     };
     async function reconcile(i,wait){
-      const item=s.batch.items[i],row=t.rows[i],key=item.key;
+      const item=B.stateOf(s).items[i],row=t.rows[i],key=item.key;
       if(wait&&item.txHash)await _waitReceipt(provider,item.txHash);
       const state=await SecureSignerProvider.getOperationStatus(key);
       let hash=state?.txHash||item.txHash;
@@ -1837,7 +1842,7 @@
         throw Error('Check Circle status before continuing.');
       const providerId=state.circleOperationId||item.providerId||null;
       s=B.current(id);
-      if(s.batch.items[i]?.key!==key||!B.uncertain(s.batch.items[i]))return false;
+      if(B.stateOf(s).items[i]?.key!==key||!B.uncertain(B.stateOf(s).items[i]))return false;
       if(state.status==='failed'){
         az.settle(key,false);
         s.status='Failed';
@@ -1848,13 +1853,16 @@
         const receipt=await provider.getTransactionReceipt(hash);
         if(await _verifiedPayment({...s,immediatePayment:true,token:row.token,amount:row.amount,address:row.addr},
           provider,hash,receipt)){
-          if(s.batch.items.some(x=>x.key!==key&&x.txHash===hash))throw Error('Duplicate receipt. Check Circle status.');
+          if(B.stateOf(s).items.some(x=>x.key!==key&&x.txHash===hash))throw Error('Duplicate receipt. Check Circle status.');
+          if(s.documentPayment&&ScheduleEngine.getAll().some(other=>other.documentPayment&&
+            (other.executionHistory.some(h=>h.txHash===hash)||other.id!==s.id&&other.documentPayment.items[0].txHash===hash)))
+            throw Error('Duplicate receipt. Check Circle status.');
           az.settle(key,true);
           window.AIWallet.recordCircleRow(s,key,row,hash);
           const proof={block:receipt.blockNumber,hash,gasUsed:receipt.gasUsed?.toString()};
           s=B.current(id);
-          if(s.batch.cancelled)s.status='Cancelled';
-          save(i,{status:'confirmed',providerId,txHash:hash,receipt:proof,reason:null},s.batch.cancelled?'Cancelled remaining':'Processing');
+          if(B.stateOf(s).cancelled)s.status='Cancelled';
+          save(i,{status:'confirmed',providerId,txHash:hash,receipt:proof,reason:null},B.stateOf(s).cancelled?'Cancelled remaining':'Processing');
           if(s.status==='Active')return true;
           return false;
         }
@@ -1866,7 +1874,7 @@
       await B.verify(s);
       if(!provider||Number(await provider.send('eth_chainId',[]))!==5042)throw Error('Check Arc connection.');
       for(let i=0;i<t.rows.length;i++){
-        const item=s.batch.items[i],row=t.rows[i],key=item.key;
+        const item=B.stateOf(s).items[i],row=t.rows[i],key=item.key;
         if(item.status==='confirmed')continue;
         if(B.uncertain(item)){
           if(!await reconcile(i,false))return {status:'reconciling'};
@@ -1929,28 +1937,28 @@
       if(t.scope!==F.scope())return {status:'interrupted'};
       s=B.current(id);
       if(s.status==='Active'){
-        const pending=s.batch.items.some(B.uncertain);
+        const pending=B.stateOf(s).items.some(B.uncertain);
         const issue=/^(Review|Check|Session|Permission|Transfer|Insufficient|Circle|Gas |Balance |Pre-execution|Duplicate|Wallet |Verify |Identity |Scheduled |No active)/i.test(e.message)?
           e.message:'Check session, network and authorization.';
         if(!pending)s.status='Paused';
-        s.batch.phase=pending?'Reconciliation pending':issue;
+        B.stateOf(s).phase=pending?'Reconciliation pending':issue;
         B.persist(s);
       }
-      return {status:'interrupted',reason:s.batch.phase};
+      return {status:'interrupted',reason:B.stateOf(s).phase};
     }finally{
-      if(t.scope===F.scope()&&s.batch.items.some(i=>i.status==='confirmed'))
+      if(t.scope===F.scope()&&B.stateOf(s).items.some(i=>i.status==='confirmed'))
         await Promise.allSettled([window.CircleAgent.refreshCard(),window.CircleAgent.getTransactions({resolveAmounts:false})]);
     }
   }
 
   async function runDocumentBatch(id){
     const s=_engine()?.getById(id);
-    if(!s?.batch||!isEligible(s)||_isEmergencyStopped())return {status:'not_due'};
+    if(!(s?.batch||s?.documentPayment)||!isEligible(s)||_isEmergencyStopped())return {status:'not_due'};
     return _executeSchedule(s);
   }
 
   var API = {
-    runDocumentBatch,circleToken:_tokenInfo,
+    runDocumentBatch,runDocumentPayment:runDocumentBatch,circleToken:_tokenInfo,
     runConfirmedPayment,checkPaymentStatus,
     changeFutureOccurrence,
     start: start,

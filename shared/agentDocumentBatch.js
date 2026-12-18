@@ -137,8 +137,8 @@
     return {gas:String(gas),reserve:String(reserve),native:String(native),amounts,available,remaining,required,
       allocated:Object.fromEntries(Object.entries(funds).map(([k,v])=>[k,F.format(v.allocated,F.units[k])]))};
   }
-  async function review(d){
-    const rows=rowsOf(d.rows),cal=calendar(d),scheduled=!!cal.startAt;
+  async function review(d,selectedTime){
+    const rows=rowsOf(d.rows),cal=selectedTime||calendar(d),scheduled=!!cal.startAt;
     const session=w.AuthManager?.getSessionToken?.();
     const owner=await wallet(d.scope);
     await w.AgentSync?.refresh();
@@ -180,6 +180,14 @@
     });
   }
   function task(s){
+    if(s?.documentPayment){
+      const state=s.documentPayment,item=state.items[0];
+      return {id:s.id,_scheduleId:s.id,documentPayment:true,type:'payment',operation:'payment',
+        asset:s.token,amount:s.amount,chain:s.network,destination:s.address,
+        created:Date.parse(s.created),txHash:item.txHash||null,
+        status:s.status==='Active'?(item.status==='waiting'?'pending':'running'):s.status.toLowerCase(),
+        progress:s.status==='Completed'?100:0,progressLabel:state.phase};
+    }
     const b=s.batch,rows=b.items.map((i,k)=>({...b.terms.rows[k],...i}));
     const confirmed=rows.filter(i=>i.status==='confirmed').length;
     return {id:s.id,_scheduleId:s.id,batch:true,type:'Sequential',amount:s.amount,asset:s.token,
@@ -188,25 +196,98 @@
       status:({Completed:'completed',Paused:'paused',Cancelled:'cancelled',Failed:'failed'})[s.status]||
         (rows.some(i=>i.status!=='waiting')?'running':'pending')};
   }
+  // The document identifies a submission, the source line identifies one payment.
+  // Keep the due time in the reviewed terms, never in the retry key.
+  const offsets=Object.freeze({now:60000,m30:1800000,h1:3600000,d1:86400000});
+  function shortcut(key,zone,time=Date.now()){
+    requireThat(Object.hasOwn(offsets,key),'Select a schedule.');
+    return {freq:'once',max:1,zone,startAt:new Date(time+offsets[key]).toISOString(),shortcut:key};
+  }
+  async function schedule(d,seen,live,confirmedAt=Date.now()){
+    requireThat(live()&&seen?.seal&&!seen.issue&&seen.terms.mode!=='review','Review payments first.');
+    const t=structuredClone(seen.terms);
+    requireThat(t.documentId&&t.chatId&&t.scope===F.scope()&&await digest(t)===seen.seal,'Document changed. Review again.');
+    const session=w.AuthManager.getSessionToken?.();
+    if(t.cal.shortcut==='now')t.cal=shortcut('now',t.cal.zone,confirmedAt);
+    const checked=await review(d,t.cal);
+    requireThat(!checked.existing,'A matching schedule exists. Check Schedule.');
+    requireThat(!checked.issue,checked.issue);
+    // The time of a "now" review changes its content fingerprint, not its identity.
+    requireThat(checked.terms.gas.every((v,i)=>BigInt(v)<=BigInt(t.gas[i]))&&
+      await digest({...checked.terms,gas:t.gas,fingerprint:t.fingerprint})===await digest(t),
+      'Payment, gas or authorization changed. Review again.');
+    const source=await digest([t.scope,t.owner.user,t.owner.walletId,t.chatId,t.documentId]);
+    const lines=d.rows.flatMap((r,i)=>r.selected===false?[]:[i+1]);
+    const records=await Promise.all(t.rows.map(async (r,i)=>{
+      const line=lines[i],fingerprint=await digest([source,line]),id='SCH_DOC_'+fingerprint;
+      const row={...r,rowId:1},terms={...t,source,line,fingerprint,rows:[row],contracts:[t.contracts[i]],gas:[t.gas[i]]};
+      const title=t.name==='Circle payments'?(t.mode==='payroll'?'Payroll':'Doc Payment'):t.name;
+      return {id,intentId:id,scope:t.scope,type:'payment',createdBy:'autonoma_doc',executor:'agent',agentExecution:true,
+        authId:t.grant,agentAddress:t.owner.address,name:title+' to '+r.addr.slice(0,6)+'…',
+        token:r.token,amount:r.amount,total:r.amount,address:r.addr,network:'Arc_Mainnet',fromNetwork:'Arc_Mainnet',
+        toNetwork:'Arc_Mainnet',recipients:[{addr:r.addr,amount:r.amount,token:r.token,chainId:'Arc_Mainnet',note:r.name}],
+        gas:F.format(BigInt(t.gas[i]),18),freq:t.cal.freq,maxEx:t.cal.max||0,nextRun:t.cal.startAt,
+        status:'Active',execCount:0,executionHistory:[],created:new Date(confirmedAt).toISOString(),
+        documentPayment:{version:0,terms,seal:await digest(terms),items:items(id,[row],1),approvedAt:confirmedAt,phase:'Waiting'}};
+    }));
+    return serial(Symbol(source),()=>{
+      requireThat(live()&&t.scope===F.scope()&&w.AuthManager.isAuthenticated()&&session===w.AuthManager.getSessionToken?.()&&
+        w.CircleAgent.peekAddress()?.toLowerCase()===t.owner.address,'Review in the original account and conversation.');
+      ScheduleEngine.reload();
+      const prior=ScheduleEngine.getAll().filter(s=>s.documentPayment?.terms.source===source);
+      requireThat(!ScheduleEngine.getAll().some(s=>s.id!==d.replace&&s.batch?.terms.documentId===t.documentId),
+        'A previous schedule exists for this document. Check Schedule.');
+      const result={created:0,failed:0,skipped:0,zone:t.cal.zone,at:t.cal.startAt};
+      if(prior.length){
+        // A restored draft must never fill in a different set of lines or reschedule
+        // missing/deleted obligations without a new explicit review.
+        result.skipped=records.filter(r=>prior.some(s=>s.id===r.id&&s.address===r.address&&
+          s.token===r.token&&s.amount===r.amount&&s.network===r.network&&s.freq===r.freq)).length;
+        result.failed=records.length-result.skipped;
+        result.at=prior[0].documentPayment.terms.cal.startAt;
+        return result;
+      }
+      requireThat(Date.now()<t.expiresAt&&Date.parse(t.cal.startAt)>Date.now(),'Time or permission expired. Choose a future time.');
+      if(d.replace){
+        const old=current(d.replace);
+        requireThat(old.status==='Paused'&&old.batch.items.every(x=>['waiting','prepared'].includes(x.status)),
+          'Review the previous schedule.');
+        control(old.id,'cancel');
+      }
+      for(const record of records){
+        try{
+          requireThat(live()&&t.scope===F.scope()&&Date.parse(t.cal.startAt)>Date.now(),'Schedule changed.');
+          persist(record,true);
+          result.created++;
+        }catch{
+          ScheduleEngine.reload();
+          result.failed++;
+        }
+      }
+      return result;
+    },'elligentt:document-schedules');
+  }
+  const stateOf=s=>s?.documentPayment||s?.batch;
   function current(id){
     ScheduleEngine.reload();
     const s=ScheduleEngine.getById(id);
-    requireThat(s?.batch&&s.scope===F.scope()&&s.batch.terms.scope===s.scope,'Check account and schedule.');
+    requireThat(stateOf(s)&&s.scope===F.scope()&&stateOf(s).terms.scope===s.scope,'Check account and schedule.');
     return structuredClone(s);
   }
   function persist(s,create=false){
     requireThat(s.scope===F.scope(),'Identity changed.');
     if(!create){
       const previous=current(s.id);
-      requireThat(previous.batch.version===s.batch.version&&previous.batch.seal===s.batch.seal,
+      requireThat(stateOf(previous).version===stateOf(s).version&&stateOf(previous).seal===stateOf(s).seal,
         'Batch changed. Refresh its status.');
     }
-    s.batch.version++;
+    stateOf(s).version++;
     const result=create?ScheduleEngine.create(s):ScheduleEngine.update(s.id,s);
     requireThat(result?.id===s.id,'Batch could not be saved.');
     const saved=current(s.id);
-    requireThat(JSON.stringify(saved.batch)===JSON.stringify(s.batch)&&saved.status===s.status&&saved.nextRun===s.nextRun,
+    requireThat(JSON.stringify(stateOf(saved))===JSON.stringify(stateOf(s))&&(!s.documentPayment||!create||samePayment(saved))&&saved.status===s.status&&saved.nextRun===s.nextRun,
       'Storage unavailable. Check Schedule before continuing.');
+    if(s.documentPayment)return saved; // Queue already reads individual Schedule records.
     if(create)w.ExecutionQueue.enqueue({circleSchedule:s.id});
     else w.ExecutionQueue.updateStatus(s.id,s.status,{circleSchedule:s.id});
     return saved;
@@ -265,10 +346,18 @@
     }else throw Error('Refresh batch status.');
     return persist(s);
   }
+  function samePayment(s){
+    const t=s.documentPayment.terms,r=t.rows[0],dest=s.recipients?.[0];
+    return t.rows.length===1&&s.id===s.intentId&&s.createdBy==='autonoma_doc'&&
+      s.address===r.addr&&s.amount===r.amount&&s.total===r.amount&&s.token===r.token&&
+      s.recipients.length===1&&dest.addr===r.addr&&dest.amount===r.amount&&dest.token===r.token&&
+      dest.chainId==='Arc_Mainnet'&&s.toNetwork===dest.chainId&&s.fromNetwork===dest.chainId&&
+      s.gas===F.format(BigInt(t.gas[0]),18)&&s.maxEx===(t.cal.max||0)&&s.execCount===s.executionHistory.length;
+  }
   async function verify(s){
-    const b=s.batch,t=b.terms;
+    const b=stateOf(s),t=b.terms;
     requireThat(t.scope===F.scope()&&s.scope===t.scope&&F.chain()===t.chain&&t.chain===5042&&
-      s.id==='SQ_'+t.fingerprint&&s.authId===t.grant&&s.agentAddress===t.owner.address&&s.freq===t.cal.freq&&
+      (s.documentPayment? s.id==='SCH_DOC_'+t.fingerprint&&samePayment(s):s.id==='SQ_'+t.fingerprint)&&s.authId===t.grant&&s.agentAddress===t.owner.address&&s.freq===t.cal.freq&&
       b.items.length===t.rows.length&&b.items.every((i,k)=>i.rowId===k+1&&i.key===s.id+'|o'+(s.execCount+1)+'.p'+(k+1))&&
       s.network==='Arc_Mainnet'&&s.executor==='agent'&&s.type==='payment'&&s.agentExecution&&
       (!t.cal.startAt||s.nextRun===(s.execCount?next(t.cal,s.executionHistory[0].due,s.execCount):t.cal.startAt))&&
@@ -277,10 +366,11 @@
     requireThat(JSON.stringify(owner)===JSON.stringify(t.owner),'Circle identity changed.');
   }
   function complete(s){
-    const b=s.batch,t=b.terms;
+    const b=stateOf(s),t=b.terms;
     requireThat(b.items.every(i=>i.status==='confirmed'),'Reconciliation required.');
     s.execCount++;
     s.executionHistory.unshift({ts:new Date().toISOString(),due:s.nextRun,status:'executed',rows:b.items,
+      ...(s.documentPayment?{txHash:b.items[0].txHash,to:s.address}:{}),
       sender:t.owner.address,amount:s.amount,token:s.token});
     const date=b.cancelled?null:next(t.cal,s.nextRun,s.execCount);
     s.nextRun=date;
@@ -291,6 +381,6 @@
     }
     return persist(s);
   }
-  w.AgentDocumentBatch=Object.freeze({rowsOf,when,calendar,count,next,authorize,review,fundsFor,task,
+  w.AgentDocumentBatch=Object.freeze({schedule,shortcut,stateOf,rowsOf,when,calendar,count,next,authorize,review,fundsFor,task,
     current,persist,serial,commit,control,uncertain,verify,complete});
 })(window);
