@@ -390,6 +390,9 @@ async function compatibility(){
   await click(old,'cancel');await click(old,'yesCancel');
   assert.match(await old.innerText(),/Cancelled remaining/);
   const original=await records(p);
+  await talk(p,'pague 0,02 USDC para '+addresses[1],/Rascunho · Pagamento/);
+  await p.getByRole('button',{name:'Authorize via AI Smart Wallet'}).waitFor();
+  assert.deepEqual(await records(p),original);
   await p.evaluate(()=>autonomaNewChat());
   const x=await upload(p);
   await click(x,'schedule');await click(x,'m30');await ready(x);
@@ -652,8 +655,130 @@ async function permissionBoundaries(){
   }
 }
 
+// Use the same isolated Circle/RPC fixture as documents. Commands enter via
+// the chat input. Only the synthetic signer above can return a receipt.
+async function singleSend(){
+  const literal='0x01dE545e8Fea5EcAAb78eC2C09E6D98117f7687d';
+  const command=(value='0,02',to=literal)=>'send '+value+' usdc to '+to;
+  const draft=async(p,text,to)=>{
+    await talk(p,text,/Draft · Payment|Rascunho · Pagamento/);
+    const reply=p.locator('#aut-messages .aut-msg.ai:not(#aut-typing)').last();
+    const body=await reply.innerText();
+    assert.ok(body.includes('Circle Agent Wallet · Arc Mainnet')&&body.includes('0.02 USDC')&&body.includes(to),body);
+    assert.doesNotMatch(body,/batch|multisend|scheduled?|add recipient|edit payments|choose.*wallet|platform fee/i);
+    assert.equal(await reply.locator('.aut-route,[data-pay]').count(),0);
+    const button=reply.getByRole('button',{name:'Authorize via AI Smart Wallet',exact:true});
+    await button.waitFor();
+    return button;
+  };
+  const idle=async p=>assert.deepEqual(await p.evaluate(()=>[sends.length,AIWallet.getIntents().length]),[0,0]);
+  const p=await setup(1440,null,false);
+  try{
+    for(const value of ['0,02','0.02']){
+      const start=await draft(p,command(value),literal);
+      const single=await start.evaluate(el=>{
+        const r=el.closest('.aut-msg-body'),css=getComputedStyle(r),draft=r.querySelector('.aut-intro');
+        return [draft.clientWidth,r.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight)];
+      });
+      assert.ok(single[0]>=0.98*single[1]&&single[0]<=single[1]+1);
+      await capture(p,'single-'+(value.includes(',')?'comma':'dot'));
+      await start.click();
+      const panel=p.locator('#aut-messages .aut-msg.ai + #aut-payment');
+      await panel.locator('[data-action="permissions"]').waitFor();
+      const review=await panel.innerText();
+      assert.ok(review.includes(literal)&&review.includes('5042 / Immediate')&&review.includes('Direct transfer · network only'));
+      assert.equal(await panel.locator('[data-action="confirm"]').count(),0);
+      await panel.locator('[data-action="close"]').click();
+      await talk(p,'Cancel',/Draft discarded/);
+      assert.equal(await p.locator('#aut-messages [onclick^="autReviewDraft"]').count(),0);
+      await idle(p);
+    }
+    assert.equal((await records(p)).length,0);
+
+    // Cancellation must leave a five-row CSV schedulable in this chat.
+    await p.evaluate(addresses=>AgentAuthorization.configure({
+      mode:'custom',allowedTokens:['USDC'],allowedOperations:['scheduled','payment'],allowedNetworks:['Arc Mainnet'],
+      allowedRecipients:addresses,maxSpending:'0.1',expiresAt:Date.now()+86400000
+    }),addresses);
+    const file=await upload(p);
+    await click(file,'execute');await ready(file);
+    assert.match(await file.innerText(),/60 seconds after confirmation/);
+    const confirmed=await p.evaluate(()=>Date.now());
+    await confirm(file);
+    const rows=await records(p);
+    assert.equal(rows.length,5);
+    assert.ok(rows.every(r=>Date.parse(r.nextRun)===confirmed+60000));
+    await draft(p,command(),literal);
+    assert.equal(await file.locator('[data-pay="schedules"]:visible').count(),1);
+    assert.equal(await p.locator('#aut-messages .aut-msg.user').filter({hasText:command()}).count(),2);
+    assert.deepEqual(await records(p),rows);
+    await idle(p);
+  }finally{await p.close()}
+
+  for(const state of ['valid','missing','insufficient','expired','revoked']){
+    const p=await setup(390,null,false);
+    try{
+      if(state!=='missing'){
+        await p.evaluate(({state,addr})=>{
+          AgentAuthorization.configure({mode:'custom',allowedTokens:['USDC'],allowedOperations:['payment'],
+            allowedNetworks:['Arc Mainnet'],allowedRecipients:[addr],maxSpending:state==='insufficient'?'0.01':'0.02',
+            expiresAt:Date.now()+3600000});
+          const [a]=AgentAuthorization.getActive();
+          if(state==='revoked')AgentAuthorization.revokeAuthorization(a.id);
+        },{state,addr:addresses[0]});
+        if(state==='expired')await at(p,base+3601000);
+      }
+      const start=await draft(p,command('0,02',addresses[0]),addresses[0]);
+      await start.click();
+      const review=p.locator('#aut-payment');
+      await review.locator('[data-action="permissions"]').waitFor();
+      const send=review.locator('[data-action="confirm"]');
+      assert.equal(await send.count(),state==='valid'?1:0,state);
+      await idle(p);
+      assert.deepEqual(await records(p),[]);
+      if(state==='missing'){
+        await review.locator('[data-action="permissions"]').click();
+        const form=p.locator('#aut-messages > #aut-payment + #aut-permissions');
+        await form.locator('[data-action="new"]').click();
+        assert.equal(await form.locator('[name=maxPerTx]').inputValue(),'0.02');
+        await form.locator('button[type=submit]').click();
+        await send.waitFor();
+        assert.equal(await form.count(),0);
+        assert.match(await review.innerText(),/Permission saved/);
+        await idle(p);
+      }
+      if(state==='valid'||state==='missing'){
+        assert.equal(await send.innerText(),'Confirm & Execute');
+        await send.dblclick();
+        await p.locator('#aut-messages [data-payment-receipt]').getByText(/Confirmed/).first().waitFor();
+        const result=await p.evaluate(()=>{
+          const intents=AIWallet.getIntents(),[a]=AgentAuthorization.getAll();
+          const history=AIWallet.getHistory().filter(e=>e.kind==='execution');
+          return [sends.map(s=>[s.to,s.amount]),intents.length,intents[0].status,history.map(e=>e.status),
+            history.every(e=>e.intentId===intents[0].id),a.useCount,a.usedSpending,Object.keys(a.holds||{}).length];
+        });
+        assert.deepEqual(result,[[[addresses[0],'20000']],1,'executed',['executed','dispatched'],true,1,'0.02',0]);
+      }
+      // The original immediate executor records its idempotency key in
+      // ScheduleEngine. It must complete now and never leave a future job.
+      const entries=await records(p);
+      if(state==='valid'||state==='missing'){
+        assert.equal(entries.length,1);
+        const [entry]=entries;
+        assert.ok(entry.immediatePayment&&!entry.documentPayment&&!entry.batch&&!entry.calendar);
+        assert.equal(entry.status,'Completed');
+        assert.equal(entry.nextRun,null);
+        assert.equal(entry.executionHistory.length,1);
+      }else assert.deepEqual(entries,[]);
+      console.log('Individual review',state,'synthetic calls',await p.evaluate(()=>sends.length));
+    }finally{await p.close()}
+  }
+}
+
+
 let page;
 try{
+  await singleSend();
   await permissionBoundaries();
   for(const width of (process.env.DOC_QUICK?[1280]:[320,360,390,430,768,1024,1440,1920])){
     page=await setup(width);
