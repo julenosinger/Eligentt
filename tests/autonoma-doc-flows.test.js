@@ -19,6 +19,8 @@ import { fileURLToPath } from 'url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const view=fs.readFileSync(path.join(root,'shared','agentDocumentView.js'),'utf8');
+const handoff=fs.readFileSync(path.join(root,'shared','agentDocumentBatch.js'),'utf8');
 const intelSrc = fs.readFileSync(path.join(root, 'shared', 'autonomaDocumentIntelligence.js'), 'utf8');
 
 function loadIntel() {
@@ -63,7 +65,7 @@ describe('Schedule flow — time submenu + confirmation', () => {
   });
 
   it('requires confirmation before scheduling (ScheduleEngine.create in Do)', () => {
-    const fn = html.slice(html.indexOf('function autDocScheduleAll('), html.indexOf('function autDocDispatchAll('));
+    const fn = html.slice(html.indexOf('function autDocScheduleAll('), html.indexOf('// Old guided links'));
     expect(fn).toContain('ScheduleEngine.create({');
     expect(fn).toContain('nextRun: nextRunIso');
   });
@@ -90,11 +92,11 @@ describe('Recurring flow — supported frequencies only', () => {
 
 describe('Execute Now / Payroll — review + duplicates + guard', () => {
   it('Execute Now reviews count/total/network/recipients before confirming', () => {
-    const fn = html.slice(html.indexOf('function autDocFlowExecute()'), html.indexOf('window.autDocFlowExecuteDo'));
-    expect(fn).toContain('Payments');
-    expect(fn).toContain('Recipients');
-    expect(fn).toContain('Confirm and Execute');
-    expect(fn).toContain('Cancel');
+    expect(view).toContain("R.row('Payments',n");
+    expect(view).toContain('Totals by network');
+    expect(view).toContain('rowsHTML(t.rows,[],t.gas)');
+    expect(view).toContain("button('confirm','Confirm and Schedule'");
+    expect(view).toContain("button('back','Back'");
   });
 
   it('Payroll reviews recipients and routes to Pay Now / Schedule / Recurring', () => {
@@ -111,9 +113,12 @@ describe('Execute Now / Payroll — review + duplicates + guard', () => {
     expect(html).toContain('if (autDocBusy) return;');
   });
 
-  it('dispatches through the Circle AI Smart Wallet (no mock executor)', () => {
-    const fn = html.slice(html.indexOf('function autDocDispatchAll()'), html.indexOf('// ── Execute Now ──'));
-    expect(fn).toContain('AIWallet.submitIntent({');
+  it('both Execute Now links use Schedule with reviewed individual Circle ownership', () => {
+    expect(html).not.toContain('function autDocDispatchAll(');
+    expect(view).not.toMatch(/submitIntent|runDocumentBatch|AgentScheduleExecutor\.start|tickNow|B\.commit/);
+    expect(view).toContain('await B.schedule(');
+    expect(handoff).toContain('agentAddress:t.owner.address');
+    expect(handoff).toContain("shortcut('now',t.cal.zone,confirmedAt)");
   });
 });
 
@@ -167,35 +172,31 @@ describe('AutonomaDocIntel — CSV validation', () => {
 });
 
 describe('Execute Now — duplicate blocking + real states', () => {
-  it('blocks execution and offers duplicate removal', () => {
-    expect(html).toContain('function autDocRemoveDuplicates()');
-    expect(html).toContain('window.autDocFlowExecuteRemoveDups = function');
-    expect(html).toContain("label:'Remove Duplicates'");
-    expect(html).toContain("label:'Confirm and Execute'");
+  it('warns about repeated addresses, supports removal and keeps distinct legitimate rows', () => {
+    expect(view).toContain('Repeated address.');
+    expect(view).toContain("button('remove','Remove')");
+    expect(handoff).toContain('digest([source,line])');
   });
-
-  it('re-checks duplicates before dispatch (final guard)', () => {
-    const fn = html.slice(html.indexOf('window.autDocFlowExecuteDo = function'), html.indexOf('// ── Schedule ──'));
-    expect(fn).toContain('if (autDocDuplicateIdx().length > 0)');
+  it('requires a real click and a reviewed confirmation', () => {
+    expect(view).toContain('!event.isTrusted');
+    expect(view).toContain("!node||!review||mode!=='confirm'||review.issue");
+    expect(handoff).toContain('requireThat(live()&&seen?.seal&&!seen.issue');
   });
-
-  it('counts requested vs rejected from submitIntent return value', () => {
-    const fn = html.slice(html.indexOf('function autDocDispatchAll()'), html.indexOf('// ── Execute Now ──'));
-    expect(fn).toContain('if (id) { requested++;');
-    expect(fn).toContain('else rejected++;');
+  it('counts only persisted records and separates duplicates', () => {
+    expect(handoff).toContain('persist(record,true);');
+    expect(handoff).toContain('const saved=current(s.id)');
+    expect(handoff).toContain('result.skipped=records.filter');
   });
-
-  it('reports requested/rejected (never a false "completed")', () => {
-    const fn = html.slice(html.indexOf('window.autDocFlowExecuteDo = function'), html.indexOf('// ── Schedule ──'));
-    expect(fn).toContain("R.row('Requested', res.requested");
-    expect(fn).toContain("R.row('Rejected', res.rejected");
-    expect(fn).not.toContain("'Dispatched'");
+  it('reports scheduled, failed and skipped separately without claiming payment', () => {
+    for(const k of ['Created','Failed','Skipped'])expect(view).toContain("R.row('"+k+"',done.");
+    expect(view).toContain("done.created>0&&!done.failed&&!done.skipped");
+    expect(view).toContain("Payments scheduled.");
   });
 });
 
 describe('Schedule / Recurring — idempotency + partial results', () => {
   it('schedules with a deterministic id (no duplicate on retry)', () => {
-    const fn = html.slice(html.indexOf('function autDocScheduleAll('), html.indexOf('// Dispatch every row'));
+    const fn = html.slice(html.indexOf('function autDocScheduleAll('), html.indexOf('// Old guided links'));
     expect(fn).toContain("var id = 'SCH_DOC_' + _autDocHash(");
     expect(fn).toContain('ScheduleEngine.getById(id)');
   });
