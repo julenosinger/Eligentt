@@ -424,6 +424,10 @@
       const pt=/\b(agende|agendar|para|esses|esses|essa|minha|minutos|horas|nao|mostre|total de|quanto|quantas|altere|pagamentos|faca|abra|cancele|quero|folha|use minha|coloque|deixe|destinatario|planilha|pessoas|recibos|fila|agora)\b/.test(s);
       const t=(a,b)=>pt?a:b;
       if(!valid()||busy)return;
+      // A new, addressed payment is not a command to repeat a recorded file.
+      // Let the normal conversation parser validate the entire instruction.
+      if((display.batchId||display.scheduleResult)&&/^(?:pague|pay|send|transfer|envie|mande|transfira|agende|schedule)\b/.test(s)&&
+        /\d\s*(?:usdc|eurc|cirbtc)\b.*\b(?:para|pra|to|for)\s+\S/.test(s))return;
       if(/\b(?:abra|open|view)\b.*\b(?:fila|queue)\b/.test(s)){
         await trigger('queue');return t('Abri a fila de pagamentos.','Opened the payment queue.');
       }

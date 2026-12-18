@@ -71,6 +71,27 @@
   }
   const inverse=/^(?:reverse (?:the )?(?:pair|tokens)|swap (?:the )?tokens around|inverta (?:o par|os tokens|os ativos))\b/;
   const wallets=/\b(which (?:of my )?wallets?|compare (?:my |both )?wallets|can i use (?:my )?circle|qual (?:das minhas )?carteiras?|consigo fazer (?:isso )?pela circle|compare (?:as |minhas )?carteiras|cada carteira|each wallet)\b/;
+  // Classify the same boundaries the named payment parser consumes. A comma
+  // between digits belongs to the amount. AgentFinance validates its precision.
+  const paymentBreak=/(?:,(?!\d)|(?<!\d),|;|\n|\b(?:e|and)\b)\s*(?:(?:send|pay|transfer|envie|mande|pague|transfira)\s+)?(?=\d)/i;
+  function paymentList(text){
+    const rows=text.split(paymentBreak);
+    return rows.length>1&&/\d/.test(rows[0])&&rows.slice(1).some(row=>/\b(para|to|for)\b/.test(row));
+  }
+  // A literal address must not hide a second payee from the address book.
+  // An exact contact name containing "and" or "e" remains one recipient.
+  function namedGroup(text,list){
+    const tail=text.match(/\b(?:para|pra|to|for|entre|between|among)\s+(.+)$/i)?.[1];
+    if(!tail||paymentList(text))return;
+    const names=tail.replace(/^(?:cada um de |each of )/i,'').split(/[,;]|\s+(?:and|e)\s+/i).map(n=>n.trim());
+    if(names.length<2)return;
+    list||=book();
+    if(C().recipient(tail,list).address)return;
+    if(names.some(name=>{
+      const r=C().recipient(name,list);
+      return r.name||r.ambiguous;
+    }))return names;
+  }
   function classify(text,prev){
     const s=fold(text).replace(/[?!.,]+$/,'');
     if(prev&&/^what is (?:the |my )?(?:gas cost|net output(?: after fees)?|remaining balance)$/.test(s))return 'inspect';
@@ -81,7 +102,7 @@
     if(prev&&/\b(andamento|ja chegou|ja caiu|foi recebida|has it arrived|did it arrive|has my transfer arrived|track my transfer)\b/.test(s))return 'track';
     if(status.test(s)&&!/\b(new|nova|novo)\b/.test(s))return prev?'track':null;
     const addrs=text.match(addresses)||[], chains=s.match(network)||[];
-    const batch=multiple.test(s)||(send.test(s)&&(addrs.length>1||/\bcada\b|\beach\b/.test(s)||/\d[^,]*(?:,|\be\b|\band\b)\s*\d.*\b(para|to|for)\b/.test(s)));
+    const batch=multiple.test(s)||(send.test(s)&&(addrs.length>1||/\bcada\b|\beach\b/.test(s)||paymentList(s)||!!namedGroup(text)));
     const swap=tools.test(s),bridge=cross.test(s)||(send.test(s)&&chains.length&&/\b(to|para|da|from)\b/.test(s)&&
       (chains.length>1||R.net(F.chain())?.shortName?.toLowerCase()!==chains[0]));
     if(prev&&!prev.submitted&&!R.terminal(prev.state)){
@@ -115,8 +136,8 @@
     return item;
   }
   function pairRows(text,list,chain){
-    const items=text.replace(/^(?:send|envie|pague|pay|batch|multisend|adicione|add|inclua|include)\s+/i,'')
-      .split(/\s*(?:[,;]\s+|;|\n|\s+(?:e|and)\s+)(?=\d)/i);
+    const items=text.replace(/^(?:send|envie|mande|transfira|transfer|pague|pay|batch|multisend|adicione|add|inclua|include)\s+/i,'')
+      .split(paymentBreak);
     const found=items.map(t=>t.trim().match(/^(\d+(?:[.,]\d+)?)\s*(USDC|EURC|cirBTC)?\s+(?:para|pra|to|for)\s+(.+)$/i));
     requireValue(found.length&&found.every(Boolean),'rows');
     const tokens=[...new Set(found.map(m=>F.token(m[2])).filter(Boolean))];
@@ -191,7 +212,12 @@
       const common=/\b(each|cada|per recipient)\b/.test(s);
       let created=[];
       let resolved=[];
-      if((split||common)&&!addrs.length&&/\b(between|among|entre|para|to)\b/.test(s)){
+      const labels=namedGroup(input,list);
+      if(labels){
+        requireValue(split||common,'participants');
+        resolved=labels.map(name=>resolve(name,list,o.source));
+        addrs=resolved.map(r=>r.address);
+      }else if((split||common)&&!addrs.length&&/\b(between|among|entre|para|to)\b/.test(s)){
         const tail=input.split(/\b(?:entre|between|among|para|to)\b/i).at(-1).replace(/^(?:cada um de |each of )/i,'');
         if(!/^\s*(?:\d+|two|three|four|duas|tres|quatro|essas|these|estes)\b/i.test(fold(tail)))
           resolved=tail.split(/\s*(?:,|;|\s+(?:and|e)\s+)\s*/i).map(n=>resolve(n,list,o.source));
@@ -208,6 +234,8 @@
         if(shares)requireValue(shares.length===addrs.length&&(ratio||shares.reduce((a,b)=>a+b,0n)===100000000n),'rows');
         if(split)o.split={token,total:amount,weights:shares?.map(String),percent:main.includes('%')};
         created=addrs.map((addr,i)=>({...F.normalize({addr,token,amount}),name:resolved[i]?.name||'',chainId:o.source}));
+      }else if(addrs.length===1&&paymentList(input)){
+        created=pairRows(input,list,o.source);
       }else if(addrs.length){
         if(append)input=input.replace(/^(?:add|inclua|include|adicione)\s+/i,'');
         const numeric=F.parts(input);
