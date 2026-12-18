@@ -25,8 +25,14 @@ try{
       if(r.method()!=='GET'&&/^\/api\/(agent-signer|agent\/|payments|gateway\/execute)/.test(url.pathname))writes.push(url.pathname);
       return serveOffline(route,root,missing);
     });
-    await page.addInitScript(()=>localStorage.setItem('elligente_owner_mode','1'));
+    await page.addInitScript(payee=>{
+      localStorage.setItem('elligente_owner_mode','1');
+      window.addEventListener('DOMContentLoaded',()=>{
+        window.recipientReady=window.ContractRegistry?.isKnown(payee);
+      },{once:true});
+    },payee);
     await page.goto('http://localhost/');
+    assert.equal(await page.evaluate(()=>window.recipientReady),true,'recipient classification at DOM ready');
     await page.evaluate(payee=>{
       walletAddress='0x'+'5'.repeat(40);
       AuthManager.isAuthenticated=()=>true;
