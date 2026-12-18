@@ -51,6 +51,30 @@ export function reviewedBatch(descriptor,tokens,body){
     asset:asset==='CIRBTC'?'cirBTC':asset,to:lines[0].to,token:token.toLowerCase(),lines,scheduled:false,recurring:false};
 }
 
+// Only this verifier may produce the doc1 namespace. The existing SQLite
+// coordinator enforces that exact automationId, grant revision, holds and
+// consumption. A caller-provided execution prefix is never proof of membership.
+async function documentScope(terms,id,proof){
+  check(!terms.automationId.startsWith('doc1.'),'invalid_document_execution',403);
+  if(!proof)return;
+  const match=/^(SCH_DOC_[a-f0-9]{64})\|o([1-9]\d*)\.p1$/.exec(id);
+  const {path,plan}=proof;
+  check(match&&terms.scheduled&&terms.operation==='payment'&&Array.isArray(plan)&&plan.length===8&&
+    Array.isArray(path)&&path.length<=53,'invalid_document_execution',403);
+  const [mode,freq,cycles]=plan;
+  const occurrence=Number(match[2]);
+  check(['schedule','payroll','recurring'].includes(mode)&&['once','daily','weekly','biweekly','monthly','custom'].includes(freq)&&
+    Number.isSafeInteger(occurrence)&&Number.isSafeInteger(cycles)&&cycles>=0&&(!cycles||occurrence<=cycles)&&
+    (freq==='once'?cycles===1&&!terms.recurring&&mode!=='recurring':terms.recurring&&mode!=='schedule'),
+    'invalid_document_occurrence',403);
+  let leaf=await digest(['document-payment-v1',plan,match[1],terms.to,terms.asset,terms.contract,terms.atomic]);
+  for(const peer of path){
+    check(typeof peer==='string'&&/^[a-f0-9]{64}$/.test(peer),'invalid_document_proof',403);
+    leaf=await digest([leaf,peer].sort());
+  }
+  terms.automationId='doc1.'+leaf;
+}
+
 export async function reserveTransfer(env,request,session,body,descriptor,tokens){
   if(!distributed(env)){
     check(!String(body.grantId||'').startsWith('srv-'),'coordinator_unavailable',503);
@@ -79,6 +103,7 @@ export async function reserveTransfer(env,request,session,body,descriptor,tokens
   if(body.operation!=='payment'&&descriptor.abiFunctionSignature!=='transfer(address,uint256)')return null;
   const terms=transferTerms(descriptor,tokens,body);
   const id=body.executionId;
+  await documentScope(terms,id,body.documentProof);
   const requestHash=await digest(descriptor);
   let grantId=body.grantId;
   const until=Date.now()+PROOF_TTL_MS;

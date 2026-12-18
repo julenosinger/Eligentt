@@ -157,6 +157,9 @@
 <script src="/shared/agentDocumentView.js"></script>
 <style>
 .ap-panel:empty{display:none}
+#aut-messages>.ap-panel{flex:none;max-height:none;overflow:visible;width:min(682px,calc(100% - 38px));margin-left:38px}
+#aut-messages>.ap-panel input[type=checkbox]{appearance:auto;width:13px;height:13px;vertical-align:middle}
+@media(max-width:768px){#aut-messages>.ap-panel{margin-left:0;width:100%}}
 .ap-panel{box-sizing:border-box;flex:0 1 auto;max-height:min(44dvh,420px);overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;min-width:0;padding:12px 16px;background:var(--card);border:1px solid var(--border2);border-radius:12px;color:var(--text);font-size:12px;line-height:1.5}
 .ap-panel .btn,.ap-panel label{display:inline-block;margin:4px 4px 4px 0;font-size:11px;max-width:100%;white-space:normal}
 .ap-panel .cinput{display:block;width:100%;box-sizing:border-box;min-width:0;font-size:12px}
@@ -14204,8 +14207,6 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
               </select>
             </span>
           </div>
-          <section class="ap-panel" id="aut-permissions" aria-label="Permission Center"></section>
-          <section class="ap-panel" id="aut-payment" aria-label="Payment review" aria-live="polite"></section>
           <div class="aut-messages" id="aut-messages">
             <div class="aut-welcome" id="aut-welcome">
               <svg class="aut-welcome-avatar" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" fill="none">
@@ -14272,6 +14273,10 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
               <!-- Circle AI Smart Wallet status card -->
               <div id="aut-circle-agent-card" style="margin-top:12px;width:100%;max-width:420px;text-align:left"></div>
             </div>
+          </div>
+          <div hidden id="aut-panel-home">
+          <section class="ap-panel" id="aut-permissions" aria-label="Permission Center"></section>
+          <section class="ap-panel" id="aut-payment" aria-label="Payment review" aria-live="polite"></section>
           </div>
           <div class="aut-input-area">
             <div class="aut-listening-hint" id="aut-listening-hint" role="status" aria-live="polite"><span class="dot"></span>Listening…</div>
@@ -60982,7 +60987,9 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         throw Error(status?.error==='invalid_session'?'Session expired. Sign in again.':
           AIWallet.isEmergencyStopped()?'Emergency stop active. Review your wallet settings.':'Verify your Circle wallet and source network.');
       if(d.op==='payment' && !d.calendar){
-        return await AgentPayment.review({d,scope:AgentFinance.scope(),
+        const anchor=Array.from(document.querySelectorAll('#aut-messages button[onclick^="autReviewDraft("]'))
+          .find(button=>button.getAttribute('onclick')==="autReviewDraft('"+d.id+"',"+d.rev+")")?.closest('.aut-msg');
+        return await AgentPayment.review({d,anchor,scope:AgentFinance.scope(),
           current:()=>current() && !autTurn && Conversation.reviewable(d,id,rev),
           tracking:intent=>current()&&!autTurn&&d.id===id&&d.rev===rev&&d.submitted===intent,
           revalidate:()=>Conversation.revalidate(d),save:()=>{if(current()){autRefreshActions(chat);autSave();autRenderSidebar();}}});
@@ -61360,7 +61367,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if(!autCurId) window.autonomaNewChat();
     const chat=autChats.find(c=>c.id===autCurId); if(!chat) return;
     const turn=startTurn(chat,msg);if(!turn)return;
-    window.AgentPayment?.clear();
+    window.AgentPayment?.clear({keepDocument:true});
     const w=document.getElementById('aut-welcome'); if(w) w.style.display='none';
     chat.messages.push({role:'user',content:msg,ts:Date.now()});
     if(chat.messages.length===1){
@@ -61858,7 +61865,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         if(render){
           if(autCurId&&!autChats.some(c=>c.id===autCurId)){autInterrupt(true);autCurId=null}
           autRenderSidebar();
-          if(!autTurn&&!reviewing&&(!autCurId||!autChats.find(c=>c.id===autCurId)?.draft))autRenderChat();
+          if(!autTurn&&!reviewing&&(!autCurId||(!autChats.find(c=>c.id===autCurId)?.draft&&
+            !window.AgentPayment?.inlineActive()&&!document.querySelector('#aut-messages .aut-doc [data-pay="permissions"],#aut-messages .aut-doc [data-pay="confirm"]'))))autRenderChat();
         }
         autSave(true);
       }});
@@ -62041,6 +62049,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           const rows=await readChats(oldKey);
           if(!autCurrent(epoch))return;
           autInterrupt(true);autCurId=null;
+          window.AgentPayment?.clear();
           const el=document.getElementById('aut-messages');el.replaceChildren();
           for(const c of rows)for(const m of c.messages||[]){
             autUI(m.role==='user'?'user':'ai',esc(m.role==='user'?m.content:_autStripHtml(m.content)),undefined,m.ts??null);
@@ -65233,6 +65242,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         readOnly:result.readOnly,previewOnly:result.previewOnly,format:result.format,errors:result.summary.errors||[],
         rows:result.rows.map(({address,_token,_amount,_chain,note,name})=>({address,_token,_amount,_chain,note,name}))}};
     if(!restored){
+      window.AgentPayment?.dismissDocument();
       chat.activeDocument=result.requestId;
       if(!chat.messages.length)chat.title='Financial document · '+String(result.type||'File').toUpperCase();
       chat.messages.push(message);autSave();autRenderSidebar();
@@ -65246,7 +65256,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       autDocData=result;chat.activeDocument=result.requestId;
     };
     AgentDocumentView.mount(entry.querySelector('.aut-msg-body'),result,{
-      R,chatId:chat.id,message,select,save:()=>autSave(),
+      R,chatId:chat.id,message,select,selected:()=>chat.activeDocument===result.requestId,save:()=>autSave(),
       analysis:selected=>{
         const rows=selected.map(r=>({address:r.addr,_amount:r.amount,_token:r.token,_chain:'Arc_Mainnet',name:r.name}));
         const classification=AutonomaDocIntel.classifyOperation(rows,'');

@@ -103,6 +103,7 @@
       if(typeof AgentAuthorization!=='undefined'){
         var authCheck=AgentAuthorization.validateExecution({
           operation:opts.operation,authId:opts.authId,checkingPolicy:true,
+          documentScope:opts.documentScope,scheduled:!!opts.documentScope,
           amount:opts.amount,
           asset:opts.asset||'USDC',
           network:opts.network||'Arc Mainnet',
@@ -292,11 +293,11 @@
   }
 
   /* ── Quick check before execution ── */
-  function quickCheck(operation, amount, asset, network){
+  function quickCheck(operation, amount, asset, network, documentScope, authId){
     return validateExecution({
       operation:operation, amount:amount||0, asset:asset||'USDC',
       network:network||'Arc Mainnet', contract:'', destination:'',
-      simulationHash:null, authId:null, slippage:null
+      simulationHash:null, authId:documentScope?authId:null, documentScope, slippage:null
     });
   }
 
