@@ -131,7 +131,7 @@ export async function onRequestPost(context) {
 
   let descriptor;
   try {
-    descriptor = body.request?.type==='reviewedQuote'
+    descriptor = ['reviewedQuote','reviewedCctp'].includes(body.request?.type)
       ? await reviewedDescriptor(env,{...body,amount:p.amount,destination:p.destination},serverWallet)
       : mapStructuredRequest(body.request);
   } catch (e) {

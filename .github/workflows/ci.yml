@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, work/elligentt-phase-1.0-stabilization, work/elligentt-phase-1.1-treasury-integrity, work/elligentt-phase-1.1.1-operational-integrity, work/elligentt-phase-1.1.2-vault-mainnet-recovery, work/elligentt-phase-1.1.3a-cloudflare-preview, work/elligentt-phase-1.1.3a.1-backend-activation, work/elligentt-phase-1.1.3a.2-preview-kv, work/elligentt-phase-1.1.3a.3-services-activation, work/elligentt-phase-1.1.3a.4-runtime-resilience, work/elligentt-phase-1.1.4a-ai-wallet-autonoma-integrity, work/elligentt-phase-1.1.4b-circle-wallet-integration, work/elligentt-phase-1.1.4b.1-circle-operational-validation, work/elligentt-phase-1.1.4c-autonoma-ai-intelligence, work/elligentt-phase-1.1.4c.1-autonoma-execution, work/elligentt-phase-1.1.4c.2-autonoma-real-intelligence, work/elligentt-phase-1.1.4d-persistent-memory-permissions, work/elligentt-phase-1.1.4e-autonoma-intelligence, work/elligentt-phase-1.1.4f-financial-execution, work/elligentt-phase-1.1.4f.1-execution-reliability, work/elligentt-phase-1.1.4f.2-schedule-queue, work/elligentt-phase-1.1.4f.2.1-restore-schedule-flow, work/elligentt-phase-1.1.4f.2.2-inline-permissions]
+    branches: [main, work/elligentt-phase-1.0-stabilization, work/elligentt-phase-1.1-treasury-integrity, work/elligentt-phase-1.1.1-operational-integrity, work/elligentt-phase-1.1.2-vault-mainnet-recovery, work/elligentt-phase-1.1.3a-cloudflare-preview, work/elligentt-phase-1.1.3a.1-backend-activation, work/elligentt-phase-1.1.3a.2-preview-kv, work/elligentt-phase-1.1.3a.3-services-activation, work/elligentt-phase-1.1.3a.4-runtime-resilience, work/elligentt-phase-1.1.4a-ai-wallet-autonoma-integrity, work/elligentt-phase-1.1.4b-circle-wallet-integration, work/elligentt-phase-1.1.4b.1-circle-operational-validation, work/elligentt-phase-1.1.4c-autonoma-ai-intelligence, work/elligentt-phase-1.1.4c.1-autonoma-execution, work/elligentt-phase-1.1.4c.2-autonoma-real-intelligence, work/elligentt-phase-1.1.4d-persistent-memory-permissions, work/elligentt-phase-1.1.4e-autonoma-intelligence, work/elligentt-phase-1.1.4f-financial-execution, work/elligentt-phase-1.1.4f.1-execution-reliability, work/elligentt-phase-1.1.4f.2-schedule-queue, work/elligentt-phase-1.1.4f.2.1-restore-schedule-flow, work/elligentt-phase-1.1.4f.2.2-inline-permissions, work/elligentt-phase-1.1.4f.2.3-single-send-restoration]
   workflow_dispatch:
     inputs:
       preview:
@@ -40,6 +40,8 @@ jobs:
         run: node scripts/ui-verify/agent-routes.mjs
       - name: Check document scheduling and Circle receipts with isolated providers
         run: node scripts/ui-verify/agent-documents.mjs
+      - name: Check native CCTP and cross-chain chat with isolated providers
+        run: node scripts/ui-verify/agent-cross.mjs
       - name: Compile Pages Functions and Workers and verify Preview isolation
         run: npm run check:preview
       - name: Rebuild cleanly and compare every file

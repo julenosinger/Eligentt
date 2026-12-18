@@ -135,6 +135,7 @@
     if(!panel)return;
     const ctx=place==='chat'&&origin?.kind==='single'&&isCurrent(origin.draft)?origin.draft:null;
     const doc=origin?.kind==='document'?origin:null;
+    const route=origin?.kind==='route'?origin.route:null;
     const scope=F.scope(),az=w.AgentAuthorization,session=w.AuthManager?.getSessionToken?.();
     const context={kind:origin?.kind||place,scope,session};
     const mounted=()=>panel.isConnected&&contexts.get(panel)===context;
@@ -151,6 +152,7 @@
       park(panel);
       if(!resume)return;
       if(ctx)return review(ctx,null,saved?'Permission saved.':'');
+      if(route&&saved)return origin.resume();
       if(doc)await doc.resume(saved);
       reveal(origin?.anchor||byId('aut-messages')?.lastElementChild);
     };
@@ -175,7 +177,9 @@
           const state=account&&!a.remote&&a.status==='active'&&a.allowPayments?'Local · review for account use':current.has(a.id)?'Authorized':a.status!=='active'?a.status:a.expiresAt<=Date.now()?'Expired':'Scope inactive';
           return '<div class="ap-record">'+field(state+' · '+(a.mode||'Legacy'),(a.allowedOperations?.length?a.allowedOperations.join(', '):az.fmtAllowedOps(a))+
             ' · '+a.allowedTokens.join(', ')+' · '+a.allowedNetworks.join(', '))+
-            field('Recipients',a.allowedRecipients.join(', '))+field('Remaining allowance',allowance(a))+
+            field('Recipients',a.allowedRecipients.join(', '))+
+            (a.bridgeDestinations?.length&&!a.bridgeDestinations.includes('*')?field('Destination network',a.bridgeDestinations.map(w.AutonomaConversation.chainName).join(', ')):'')+
+            field('Remaining allowance',allowance(a))+
             field('Used / Total spending limit',String(a.usedSpending??'Unavailable')+' / '+allowed(a.maxSpending))+
             field('Reserved',F.format(Object.values(a.holds||{}).reduce((n,v)=>n+F.atomic(v.amount,18),0n),18))+
             field('Storage',a.remote?'Account coordinator':a.mode==='session'?'This tab':'Local permission')+
@@ -204,7 +208,7 @@
           const changed=await fn();
           if(!checkedOrigin())return;
           w.AIWallet.renderPermissions?.();
-          if(ctx||doc)await close(changed!==false);
+          if(ctx||doc||route)await close(changed!==false);
           else await open(place,'Permission updated. No payment submitted.',origin);
         }catch(e){
           if(!mounted())return;
@@ -225,7 +229,7 @@
         if(!cmd||saving)return;
         if(cmd==='close')return close();
         if(!checkedOrigin())return;
-        if(cmd==='back')return doc||ctx?close():open(place,'',origin);
+        if(cmd==='back')return doc||ctx||route?close():open(place,'',origin);
         if(cmd.startsWith('revoke')){
           const a=records[Number(cmd.slice(6))];
           if(a.remote)return submit(async()=>{await w.AgentSync.manage('revoke',a,undefined,active);return false;});
@@ -239,7 +243,11 @@
           if(previous)editing=previous;
         }
         const related=doc&&(!editing||editing.automationId===preset.automationId);
-        body.innerHTML=(related?documentDetails(doc):'')+form(editing,ctx?.d,defaults);
+        const request=route&&!editing?{mode:'once',allowedOperations:[route.op],allowedTokens:[route.token],
+          allowedNetworks:['Arc Mainnet'],allowedRecipients:[route.to],maxPerTx:route.amount,maxSpending:route.amount}:null;
+        const networks=request?[route.destination]:editing?.bridgeDestinations;
+        const destinations=networks&&!networks.includes('*')?field('Destination network',networks.map(w.AutonomaConversation.chainName).join(', ')):'';
+        body.innerHTML=(related?documentDetails(doc):'')+destinations+form(editing||request,ctx?.d,defaults);
         if(defaults){
           for(const el of body.querySelectorAll('[type=checkbox]'))el.disabled=true;
           for(const el of body.querySelectorAll('[name=recipients],[name=networks]'))el.readOnly=true;
@@ -256,6 +264,12 @@
           expiresAt:Date.parse(data.get('expires'))};
         const bound=editing?(editing.automationId?.startsWith('doc1.')?editing:null):preset;
         submit(async()=>{
+          if(route&&!editing){
+            if(!rules.maxPerTx||!rules.maxSpending||rules.allowedOperations.join()!==route.op||
+               rules.allowedTokens.join()!==route.token||rules.allowedRecipients.join().toLowerCase()!==route.to.toLowerCase()||
+               rules.allowedNetworks.join()!=='Arc Mainnet')throw Error('Keep the reviewed asset, recipient, limits and operation.');
+            rules.bridgeDestinations=[route.destination];
+          }
           if(bound){
             const checked=name=>Array.from(body.querySelectorAll('[name="'+name+'"]:checked'),v=>v.value);
             rules=scopedRules({...rules,allowedTokens:checked('Tokens'),allowedOperations:checked('Operations')},bound);

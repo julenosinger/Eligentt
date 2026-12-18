@@ -102,7 +102,7 @@
     if(defaults.requireAuthorization){
       if(typeof AgentAuthorization!=='undefined'){
         var authCheck=AgentAuthorization.validateExecution({
-          operation:opts.operation,authId:opts.authId,checkingPolicy:true,
+          operation:opts.operation,authId:opts.authId,checkingPolicy:true,destinationChainId:opts.destinationChainId,
           documentScope:opts.documentScope,scheduled:!!opts.documentScope,
           amount:opts.amount,
           asset:opts.asset||'USDC',
@@ -141,7 +141,7 @@
 
     // 3. Contract reputation
     if(opts.contract&&typeof ContractRegistry!=='undefined'){
-      var contractInfo=ContractRegistry.lookup(opts.contract);
+      var contractInfo=ContractRegistry.lookup(opts.contract,opts.operation);
       var minTrust=defaults.minContractTrust||'medium';
       var trustLevels={high:3,medium:2,low:1,unknown:0};
       if(contractInfo){
@@ -293,11 +293,11 @@
   }
 
   /* ── Quick check before execution ── */
-  function quickCheck(operation, amount, asset, network, documentScope, authId){
+  function quickCheck(operation, amount, asset, network, documentScope, authId, destinationChainId){
     return validateExecution({
       operation:operation, amount:amount||0, asset:asset||'USDC',
       network:network||'Arc Mainnet', contract:'', destination:'',
-      simulationHash:null, authId:documentScope?authId:null, documentScope, slippage:null
+      simulationHash:null, authId:documentScope||destinationChainId?authId:null, documentScope, destinationChainId, slippage:null
     });
   }
 

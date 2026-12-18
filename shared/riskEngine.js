@@ -25,7 +25,7 @@
 
     // 1. Contract reputation
     if(contract && CR){
-      var contractInfo = CR.lookup(contract);
+      var contractInfo = CR.lookup(contract,operation);
       if(contractInfo){
         var trustLevel = contractInfo.trust || 'unknown';
         if(trustLevel === 'high'){

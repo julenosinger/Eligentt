@@ -2,7 +2,8 @@
  * memory-only. Only a scoped journal, reviewed public terms and evidence survive reload. */
 (function (w) {
   'use strict';
-  const verified=new WeakSet();
+  const verified=new WeakSet(),claims=new WeakMap();
+  const across=o=>o.op==='bridge'||o.op==='crosschain';
   const F=w.AgentFinance, tickets=new WeakMap(), busy=new Set();
   const lower=v=>String(v??'').toLowerCase(), same=(x,y)=>!!x&&!!y&&lower(x)===lower(y);
   const addr=x=>/^0x[0-9a-f]{40}$/i.test(x)&&!/^0x0+$/i.test(x)&&w.ethers.isAddress(x);
@@ -41,7 +42,7 @@
     if(data===null)return null;
     const r=JSON.parse(data);
     must(r?.phase===phase&&r.key===opKey(o,phase)&&r.operation===o.id,'storage');
-    return r;
+    return phase==='claim'&&r.state==='Rejected'?null:r;
   }
   const opKey=(o,phase)=>'route-'+id([o.id,o.scope,phase]).slice(2);
   function revoke(o){tickets.delete(o);}
@@ -54,7 +55,7 @@
   function metadata(o){
     const src=net(o.source),dst=net(o.destination||o.source);
     must(src?.chainId===o.source&&dst?.chainId===(o.destination||o.source)&&src.testnet===dst.testnet,'network');
-    must(o.op!=='bridge'||o.source!==o.destination,'network');
+    must(!across(o)||o.source!==o.destination,'network');
     const a=src.tokens[o.token],b=dst.tokens[o.output||o.token];
     must(addr(a?.address)&&addr(b?.address)&&a.decimals===F.units[o.token]&&b.decimals===F.units[o.output||o.token],'asset');
     if(o.op==='swap')must(o.token!==o.output,'asset');
@@ -62,10 +63,57 @@
     else must(o.wallet==='personal','wallet');
     return {a,b,src,dst};
   }
-  async function provider(n){
-    const p=await w.getChainProvider(n);
-    must(p&&await chain(p)===n,'rpc');
+  async function provider(n,cctp=false){
+    const probe=async get=>{
+      const p=await get();
+      return {p,observed:p&&await chain(p)};
+    };
+    let p,observed,timer;
+    try{
+      const request=probe(()=>w.getChainProvider(n));
+      ({p,observed}=await (cctp?Promise.race([request,new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(Error('timeout')),1800);
+      })]):request));
+    }catch(err){
+      // Some public proxies return transport errors even on eth_chainId.
+      // Never retry a chain mismatch or fall back to an unrelated network.
+      const backup=cctp&&w.ElligenteCCTP?.CCTP_CONFIG?.[n]?.rpc;
+      if(!backup||net(n)?.testnet!==false||!w.getCachedProvider)throw err;
+      clearTimeout(timer);
+      ({p,observed}=await Promise.race([probe(()=>w.getCachedProvider(backup)),new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(Error('timeout')),2200);
+      })]));
+    }finally{clearTimeout(timer);}
+    must(p&&observed===n,'rpc');
     return p;
+  }
+  async function ownDestination(to,destination){
+    if(!addr(to)||!net(destination)?.isEvm)return false;
+    if(same(to,w.CircleAgent?.peekAddress())){
+      if(destination!==5042)return false;
+      const s=await w.CircleAgent.getStatus(true);
+      return !!(s?.ready&&s.isPerUser&&s.chainId===destination&&same(s.walletAddress,to));
+    }
+    const wallet=w.__App;
+    if(!same(wallet?.walletAddress,to)||!same(await wallet.signer?.getAddress(),to))return false;
+    const [src,dst]=await Promise.all([provider(F.chain(),true),provider(destination,true)]);
+    const codes=await Promise.all([src.getCode(to),dst.getCode(to)]);
+    return codes.every(code=>code==='0x')&&same(wallet.walletAddress,to);
+  }
+  async function recipient(o){
+    if(!across(o))return;
+    const to=o.to||o.owner;
+    must(addr(to),'target');
+    if(o.contact){
+      w.RecipientRegistry?.refresh?.();
+      const saved=w.AutonomaConversation.recipient(o.contact,w.RecipientRegistry.list());
+      must(same(saved.address,to)&&(!saved.chain||Number(saved.chain)===o.destination),'contact');
+    }
+    if(o.op==='crosschain'){
+      must(!same(to,w.CircleAgent?.peekAddress())&&!same(to,w.__App?.walletAddress),'ownership');
+    }else if(net(o.destination)?.isEvm){
+      must(await ownDestination(to,o.destination),'ownership');
+    }else must(o.wallet==='personal'&&same(o.owner,to),'ownership');
   }
   async function identity(o){
     must(online(o),'identity');
@@ -98,7 +146,7 @@
         const {a}=metadata(candidate);
         await identity(candidate);
         if(simulate&&!o.submitted&&!o.missing?.match(/^(asset|token|amount|target|destination|participants)$/)&&
-           !(wallet==='circle'&&o.op==='bridge'&&!o.to)){
+           !(wallet==='circle'&&across(o)&&!o.to)){
           const simulation={...JSON.parse(JSON.stringify(candidate)),simulation:true,events:[]};
           await prepare(simulation,current);
           const review=simulation.review;
@@ -251,7 +299,7 @@
       spender:e.approvalAddress,value:tx.value,expiresAt:Math.min(q.expiresAt,answer.expires??Infinity)};
     return {route:lifi(o,quote,raw,a,b)};
   }
-  async function routes(o,raw,a,b,signal,exactQuote){
+  async function aggregator(o,raw,a,b,signal,exactQuote){
     if(o.op==='batch')return {route:await batch(o,a,raw),list:[]};
     const opts={tokenIn:o.token,tokenOut:o.output||o.token,chainId:o.source,fromChainId:o.source,
       toChainId:o.destination||o.source,amountInRaw:raw,fromAddress:o.owner,userAddress:o.owner,
@@ -306,12 +354,58 @@
     return {list,...answer};
   }
 
+  // Bound each independent quote source. No signing ticket is issued until the
+  // selected route has passed the same balance, identity and simulation gates.
+  async function boundedQuote(fn,signal){
+    const ctrl=new AbortController(),stop=()=>ctrl.abort();
+    let timer;
+    signal?.addEventListener('abort',stop,{once:true});
+    try{
+      return await Promise.race([fn(ctrl.signal),new Promise((_,reject)=>{
+        timer=setTimeout(()=>{stop();reject(Error('timeout'));},5500);
+      })]);
+    }finally{clearTimeout(timer);signal?.removeEventListener('abort',stop);}
+  }
+  async function routes(o,raw,a,b,signal,exactQuote,p){
+    if(!across(o))return aggregator(o,raw,a,b,signal,exactQuote);
+    const requested=o.protocol,choice=o.choice;
+    const useNative=o.token==='USDC'&&(!o.output||o.output==='USDC')&&w.AgentCctp;
+    const li={...o,choice:choice?.key?.startsWith('cctp:')?null:choice};
+    const [circle,other]=await Promise.allSettled([
+      useNative?boundedQuote(async s=>w.AgentCctp.quote(o,raw,p,await provider(o.destination,true),s),signal):[],
+      boundedQuote(s=>aggregator(li,raw,a,b,s),signal)
+    ]);
+    const available=circle.value||[],alternative=other.value||{list:[],reason:other.reason?.message||'provider'};
+    if(li.quoteLimited&&!available.length)o.quoteLimited=true;
+    const native=available.map(r=>({key:r.key,provider:r.label,estimate:r.expected,minimum:r.minimum,
+      expires:r.expires,fees:r.fees,finality:r.native.finality,delivery:r.native.delivery}));
+    const list=[...native,...alternative.list.map(x=>({...x,provider:'LI.FI · '+x.provider}))];
+    const why=circle.reason?.message||'cctp';
+    o.providers={circle:!useNative?'not eligible':available.length?'quoted':
+      ['rate','iris','timeout','contract','cctp'].includes(why)?why:'rpc',lifi:alternative.route?'quoted':alternative.reason||'unavailable'};
+    let route;
+    if(choice?.key)route=available.find(r=>r.key===choice.key)||alternative.route;
+    else if(choice?.mode){
+      const best=ranked(list.filter(x=>x.key),choice.mode,b.decimals)[0];
+      if(best)route=available.find(r=>r.key===best.key)||alternative.route;
+    }else if(requested==='lifi')route=alternative.route;
+    else {
+      route=available.find(r=>(!o.speed||o.speed===r.native.threshold)&&
+        r.native.delivery===(o.delivery||'manual'));
+      if(!route&&!requested)route=alternative.route;
+    }
+    // Never silently select another tool after a requested key disappears.
+    if(choice?.key?.startsWith('cctp:')&&route?.key!==choice.key)route=null;
+    const reason=choice?'selection':requested==='cctp'?(['iris','rate','timeout'].includes(why)?why:'cctp'):alternative.reason;
+    return {list,route,reason:reason||'quote'};
+  }
   function permission(o,route){
     const op=o.op==='batch'?'multisend':o.op;
     const recipients=o.rows?.map(r=>({addr:r.addr,amount:r.amount,token:r.token}))||[];
     const amount=F.format(route.required,F.units[o.token]);
     if(route.fee)recipients.push({addr:route.request.abiParameters[1].at(-1),amount:F.format(route.fee,F.units[o.token]),token:o.token});
     return {operation:op,amount,asset:o.token,network:'Arc Mainnet',contract:route.target,
+      ...(across(o)?{destinationChainId:o.destination}:{}),
       destination:o.op==='batch'?'':o.to||o.owner,recipients};
   }
   async function policy(o,route,authId){
@@ -321,12 +415,16 @@
     const check=await w.AIWallet.validateIntent({op:terms.operation,amount:terms.amount,token:o.token,
       network:'Arc_Mainnet',to:terms.destination,recipients:terms.recipients,authId:a.auth.id,
       source:'autonoma',freq:'once',manualConfirmation:true,nonce:o.id,deadline:route.expires,
-      reviewedTarget:route.target},true,true);
+      destinationChainId:terms.destinationChainId,reviewedTarget:route.target},true,true);
     must(check?.valid&&check.permission?.auth?.id===a.auth.id,'policy');
     return {authId:a.auth.id,expiresAt:a.auth.expiresAt,remaining:a.allowance?.remaining,
       used:String(a.auth.usedSpending??'0'),maximum:a.auth.maxSpending||null};
   }
   async function gas(p,o,step){
+    if(across(o)&&o.wallet==='personal'&&![5042,137].includes(o.source)){
+      p=w.__App.provider;
+      must(await chain(p)===o.source,'network');
+    }
     const [units,fees]=await Promise.all([p.estimateGas({from:o.owner,to:step.to,data:step.data,value:0n}),p.getFeeData()]);
     const price=fees.maxFeePerGas??fees.gasPrice;
     must(typeof units==='bigint'&&units>0n&&typeof price==='bigint'&&price>0n,'gas');
@@ -355,8 +453,8 @@
     const session=w.AuthManager?.getSessionToken?.(),rev=o.rev;
     const live=()=>!signal?.aborted&&current()&&rev===o.rev&&session===w.AuthManager?.getSessionToken?.()&&online(o);
     const {a,b,src}=metadata(o);
-    await identity(o);
-    const p=await provider(o.source), f=await funding(o,p,a);
+    await Promise.all([identity(o),recipient(o)]);
+    const p=await provider(o.source,across(o)), f=await funding(o,p,a);
     must(live(),'identity');
     if(o.split?.percent){
       must(o.op==='batch'&&F.atomic(o.split.total,6)<=100000000n,'amount');
@@ -390,11 +488,12 @@
     const {fee,required}=debit(o,raw);
     o.balance=F.format(f.available,a.decimals);
     if(o.op==='batch'){o.fee=F.format(fee,a.decimals);o.debit=F.format(required,a.decimals);}
-    const {route,list,reason}=await routes(o,raw,a,b,signal,exactQuote);
+    const {route,list,reason}=await routes(o,raw,a,b,signal,exactQuote,p);
     must(live(),'identity');
+    if(o.providers)for(const [key,state] of Object.entries(o.providers))mark(key,state);
     o.routes=list;mark(o.op,route?'provider response':'unavailable');
     must(route,reason);
-    o.review={provider:route.label,quoteId:route.qid,minimum:route.minimum,estimate:route.expected,tool:route.tool,
+    o.review={...(route.native?{cctp:route.native}:{}),provider:route.label,quoteId:route.qid,minimum:route.minimum,estimate:route.expected,tool:route.tool,
       expires:route.expires,fees:route.fees,seconds:route.seconds,impact:route.impact,contract:route.target,
       spender:route.spender,calldataHash:w.ethers.keccak256(route.data),required:F.format(required,a.decimals),
       native:src.nativeCurrency.symbol};
@@ -447,8 +546,12 @@
         revoke(o);
         change(o,'Awaiting authorization');
         await save();
-        const {a}=metadata(o),p=await provider(o.source);
-        await identity(o);
+        const {a}=metadata(o),p=await provider(o.source,across(o));
+        await Promise.all([identity(o),recipient(o)]);
+        if(route.native){
+          const offers=await boundedQuote(async signal=>w.AgentCctp.quote(o,route.required,p,await provider(o.destination,true),signal));
+          must(offers.some(x=>x.key===route.key&&x.data===route.data)&&live(),'changed');
+        }
         const f=await funding(o,p,a);
         must(f.available>=route.required,'funds');
         if(o.percent||o.split?.percent)must(f.available===F.atomic(o.balance,a.decimals),'changed');
@@ -560,6 +663,56 @@
     if(total<F.atomic(o.review.minimum,b.decimals)||String(total)!==String(received.amount))return null;
     return {hash:received.txHash,amount:F.format(total,b.decimals)};
   }
+  async function reviewClaim(o,current){
+    const row=read(o,'transfer');
+    const session=w.AuthManager?.getSessionToken?.();
+    must(row&&active(o,row)&&current()&&o.sourceConfirmed&&verified.has(o)&&o.claimable&&!read(o,'claim'),'pending');
+    const quote=await w.AgentCctp.claimTerms(o,row);
+    must(active(o,row)&&current()&&session===w.AuthManager?.getSessionToken?.(),'identity');
+    claims.set(o,{quote,session});
+    return {from:quote.tx.from,cost:quote.cost};
+  }
+  async function claim(o,current,save){
+    const ticket=claims.get(o);
+    if(!ticket||busy.has(o.id))return false;
+    claims.delete(o);busy.add(o.id);
+    try{
+      return await restricted('agent-route:'+id(o.scope),async()=>{
+        const row=read(o,'transfer'),{quote,session}=ticket;
+        const key=opKey(o,'claim'),tx=quote.tx;
+        const profile=()=>JSON.parse(F.identity()).slice(0,3).join('|');
+        const account=profile(),agent=w.CircleAgent?.peekAddress();
+        const unchanged=()=>account===profile()&&agent===w.CircleAgent?.peekAddress()&&
+          session===w.AuthManager?.getSessionToken?.()&&terms(o)===row.digest&&now()<quote.expires;
+        must(row&&active(o,row)&&current()&&unchanged()&&o.claimable&&!read(o,'claim'),'changed');
+        const fresh=await w.AgentCctp.claimTerms(o,row);
+        must(unchanged()&&current()&&active(o,row)&&same(fresh.tx.from,tx.from)&&fresh.tx.data===tx.data&&
+          fresh.tx.gasLimit<=tx.gasLimit&&fresh.tx.gasPrice<=tx.gasPrice,'changed');
+        // Switching networks can detach the source chat. Recheck the same
+        // account, session, signer and reviewed bytes after the wallet prompt.
+        await w.ensureNetwork(o.destination);
+        const wallet=w.__App,signer=wallet.signer;
+        const check=async()=>same(await signer.getAddress(),tx.from)&&
+          await chain(wallet.provider)===o.destination&&unchanged();
+        must(await check()&&!read(o,'claim'),'identity');
+        const result=await wallet.provider.call(tx);
+        must(BigInt(result)===1n&&await check()&&!read(o,'claim'),'changed');
+        const mark={operation:o.id,key,phase:'claim',digest:row.digest,state:'Pending verification',time:now()};
+        write(o,'claim',mark);
+        try{
+          const submitted=await signer.sendTransaction(tx);
+          if(hash(submitted?.hash))mark.hash=submitted.hash;
+        }catch(e){
+          if(e?.code===4001||e?.code==='ACTION_REJECTED')mark.state='Rejected';
+          else throw Error('pending');
+        }finally{write(o,'claim',mark);}
+        return !!mark.hash;
+      });
+    }finally{
+      busy.delete(o.id);
+      if(current()&&online(o))await track(o,current,save);
+    }
+  }
   async function track(o,current,save){
     if(!online(o)||terminal(o.state)||busy.has(o.id))return;
     busy.add(o.id);
@@ -570,7 +723,7 @@
       must(live(),'identity');
       o.submitted=row;
       if(row.state==='Cancelled'){change(o,'Cancelled','rejected');return;}
-      const p=await provider(o.source);
+      const p=await provider(o.source,across(o));
       if(o.wallet==='circle'&&(!hash(row.hash)||o.review.permission?.authId?.startsWith('srv-'))){
         const s=await w.SecureSignerProvider.getOperationStatus(row.key);
         if(s?.ok&&hash(s.txHash)){
@@ -602,6 +755,11 @@
       if(o.op==='batch')must(batchEvidence(o,rc,a.address),'evidence');
       else{
         must(sum(transfers(rc,a.address,o.owner))===F.atomic(o.amount,a.decimals),'evidence');
+        if(o.review.cctp){
+          w.AgentCctp.source(o,rc);
+          const block=await p.getBlock(rc.blockNumber);
+          must(hash(rc.blockHash)&&same(block?.hash,rc.blockHash)&&live(),'evidence');
+        }
         if(o.op==='swap'){
           const got=sum(transfers(rc,b.address,null,o.owner));
           must(got>=F.atomic(o.review.minimum,b.decimals),'evidence');
@@ -615,9 +773,10 @@
         try{w.AIWallet.recordReviewedOperation(o);settle(true);}
         catch(e){o.sourceConfirmed=false;throw e;}
       }
-      if(o.op==='bridge'){
+      if(across(o)){
         change(o,'Cross-chain processing');
-        const received=await destination(o,row,b);
+        const claimRow=o.review.cctp?read(o,'claim'):null;
+        const received=o.review.cctp?await w.AgentCctp.receive(o,row,claimRow?.state==='Rejected'?null:claimRow,live):await destination(o,row,b);
         if(!live()||!received)return;
         o.destinationHash=received.hash;o.received=received.amount;
       }
@@ -641,5 +800,5 @@
     }
   }
   w.AgentRouteReview=Object.freeze({verified:o=>verified.has(o),prepare,valid,commit,track,revoke,change,terminal,metadata,online,
-    compatible,compare,ranked,compareWallets,batchEvidence,destination,debit,net});
+    compatible,compare,ranked,compareWallets,batchEvidence,destination,debit,net,ownDestination,provider,reviewClaim,claim});
 })(window);

@@ -130,6 +130,9 @@
        !allowedNetworks.length || !allowedNetworks.every(n=>typeof n==='string' && n && n!=='*') ||
        !allowedRecipients.length || !allowedRecipients.every(a=>a==='*' ? allowedRecipients.length===1 :
           /^0x[a-f0-9]{40}$/i.test(a) && BigInt(a)>0n))throw Error('Check scope, recipients and assets');
+    const destinations=unique(opts.bridgeDestinations);
+    if(opts.bridgeDestinations&&(!destinations.length||!destinations.every(id=>Number.isSafeInteger(id)&&id>0)||
+       !allowedOperations.every(x=>['bridge','crosschain'].includes(x))))throw Error('Check destination network');
     const documentOnly=opts.mode==='automation'&&/^doc1\.[a-f0-9]{64}$/.test(opts.automationId);
     if(!documentOnly&&!['once','session','custom'].includes(opts.mode))throw Error('Select an authorization type');
     const expiresAt=Number(opts.expiresAt);
@@ -144,7 +147,7 @@
     if(opts.mode==='session' && !session)throw Error('Session storage unavailable');
     const flags=Object.fromEntries(Object.values(operations).map(k=>[k,false]));
     for(const op of allowedOperations)flags[operations[op]]=true;
-    return {...flags,...(documentOnly?{automationId:opts.automationId,allowedContracts:opts.allowedContracts}:{}),
+    return {...flags,...(destinations.length?{bridgeDestinations:destinations}:{}),...(documentOnly?{automationId:opts.automationId,allowedContracts:opts.allowedContracts}:{}),
       mode:opts.mode,version:2,sessionMarker:session,scope:F.scope(),maxUses,
       durationMs:expiresAt-Date.now(),expiresAt,agentWallet,allowedOperations,allowedNetworks,allowedTokens,allowedRecipients,
       maxSpending:limit(opts.maxSpending)||0,maxPerTx:limit(opts.maxPerTx),dailyLimit:limit(opts.dailyLimit)};
@@ -391,6 +394,11 @@
       if(a.allowedNetworks.indexOf('*')===-1&&!_networkAllowed(a.allowedNetworks, network)){
         results.push({auth:a,valid:false,reason:'Network '+network+' not allowed'});
         continue;
+      }
+
+      if(['bridge','crosschain'].includes(operation)&&a.bridgeDestinations?.length&&
+         !a.bridgeDestinations.includes('*')&&!a.bridgeDestinations.some(id=>String(id)===String(opts.destinationChainId))){
+        results.push({auth:a,valid:false,reason:'Destination network outside permission'});continue;
       }
 
       // Operation check
