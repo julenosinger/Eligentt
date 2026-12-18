@@ -13,13 +13,72 @@
   const reason=r=>r?.checks?.filter(c=>!c.passed).map(c=>c.name+' · '+c.reason).join(' / ')||r?.reason;
   let draft=null, ticket=0, monitor=null;
   const isCurrent=context=>context===draft && context?.current() && context.scope===F.scope();
-  function clear(){
+  // Nodes live in the conversation only while in use. The controller owns
+  // the callback for this particular render. Nothing executable is serialized.
+  const contexts=new WeakMap();
+  const inlineActive=()=>!!document.querySelector('#aut-messages>.ap-panel:not(:empty)');
+  function park(panel){
+    if(!panel)return;
+    contexts.delete(panel);
+    panel.replaceChildren();
+    panel.onclick=panel.onchange=panel.onsubmit=null;
+    if(panel.id!=='wallet-permissions')byId('aut-panel-home')?.append(panel);
+  }
+  function dismissDocument(){
+    const panel=byId('aut-permissions');
+    if(contexts.get(panel)?.kind==='document')park(panel);
+  }
+  function placeAfter(panel,anchor){
+    const list=byId('aut-messages');
+    if(!list||panel.id==='wallet-permissions')return;
+    const message=anchor?.closest?.('.aut-msg,.ap-panel');
+    if(message?.parentElement===list&&message!==panel)message.after(panel);
+    else list.append(panel);
+  }
+  function reveal(node){
+    if(!node?.isConnected)return;
+    const list=node.closest('#aut-messages');
+    if(!list){node.scrollTop=0;return;}
+    const delta=node.getBoundingClientRect().top-list.getBoundingClientRect().top-12;
+    list.scrollTo({top:list.scrollTop+delta,behavior:w.matchMedia?.('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+  }
+  function documentDetails(ctx){
+    const {terms:t,money:m}=ctx.review;
+    const frequency=t.cal.freq==='custom'?'Every '+t.cal.interval+' days':t.cal.freq;
+    const timing=t.cal.shortcut==='now'?'60 seconds after final confirmation':
+      new Date(t.cal.startAt).toLocaleString('en-US',{timeZone:t.cal.zone})+' · '+t.cal.zone;
+    const n=w.AgentDocumentBatch.count(t.cal);
+    return field('Schedule',timing+' · '+frequency+(t.mode==='payroll'?' · Payroll '+t.period+' '+t.reference:''))+
+      field('Total principal per occurrence',Object.entries(m.amounts).map(([k,v])=>v+' '+k).join(' · '))+
+      field('Required transactions',t.rows.length+(t.cal.freq==='once'?'':' per occurrence · '+(n?n+' occurrences':'until cancelled')))+
+      field('Network fee budget per occurrence',F.format(BigInt(m.gas),18)+' USDC · No separate direct transfer fee')+
+      '<div class="ap-record">'+t.rows.map((r,i)=>field('Payment '+(i+1)+' · '+r.amount+' '+r.token,r.addr)).join('')+'</div>'+
+      '<p>Only these payments are covered. Each line has its own amount and recipient. A new time can be reviewed before expiration. Saving does not schedule or send funds.</p>';
+  }
+  function scopedRules(rules,preset){
+    const same=(a,b)=>a.length===b.length&&a.every(x=>b.includes(x));
+    if(!same(rules.allowedTokens,preset.allowedTokens)||!same(rules.allowedOperations,preset.allowedOperations)||
+       !same(rules.allowedNetworks,preset.allowedNetworks)||!same(rules.allowedRecipients,preset.allowedRecipients))
+      throw Error('Return to the document to change recipients, assets or operations.');
+    if(!rules.maxUses||!rules.maxPerTx||!rules.maxSpending)
+      throw Error('Enter transaction, total and per-payment limits for this document.');
+    const uses=Number(rules.maxUses);
+    if(!Number.isSafeInteger(uses)||uses<1)throw Error('Check the transaction allowance.');
+    const digits=Math.max(...preset.allowedTokens.map(x=>F.units[x]));
+    for(const name of ['maxSpending','maxPerTx','dailyLimit'])
+      if(rules[name])rules[name]=F.decimal(rules[name],digits);
+    return {...rules,mode:'automation',automationId:preset.automationId,allowedContracts:preset.allowedContracts};
+  }
+
+  function clear({keepDocument=false}={}){
     ticket++;
     draft=null;
     clearTimeout(monitor);
     for(const id of ['aut-permissions','aut-payment','wallet-permissions']){
       const node=byId(id);
-      if(node){node.replaceChildren();delete node.dataset.intent;node.onclick=node.onsubmit=null;}
+      const entry=contexts.get(node);
+      if(keepDocument&&entry?.kind==='document'&&entry.current())continue;
+      if(node){park(node);delete node.dataset.intent;}
     }
   }
   async function wallet(scope){
@@ -48,48 +107,66 @@
     return left(a.maxSpending,a.usedSpending)+' total · '+left(a.dailyLimit,Date.now()-a.dailyReset>=86400000?0:a.dailyUsed)+
       ' daily · '+(a.maxUses?Math.max(0,a.maxUses-a.useCount-held.length):'Unlimited')+' transactions · '+held.length+' pending';
   }
-  function form(a,d){
+  function form(a,d,preset){
+    const scoped=!!preset;
+    const values=a||preset;
     const selected=(name,items,list)=>'<fieldset><legend>'+name+'</legend>'+items.map(x=>
       '<label><input name="'+name+'" type="checkbox" value="'+x+'" '+(list.includes(x)?'checked':'')+'> '+x+'</label>').join(' ')+'</fieldset>';
     const input=(name,title,value='',type='text')=>'<label>'+title+'<input class="cinput" name="'+name+'" type="'+type+'" value="'+safe(value)+'"></label>';
-    const until=new Date(a?.expiresAt>Date.now()?a.expiresAt:Date.now()+86400000);
+    const until=new Date(a?.expiresAt>Date.now()?a.expiresAt:preset?.expiresAt>Date.now()?preset.expiresAt:Date.now()+86400000);
     const time=new Date(+until-until.getTimezoneOffset()*60000).toISOString().slice(0,16);
-    const tokens=a?.allowedTokens||[d?.token||'USDC'];
+    const tokens=values?.allowedTokens||[d?.token||'USDC'];
     return '<form><b>'+(a?'Review permission':'New permission')+'</b><div class="ap-grid">'+
-      '<label>Authorization<select class="cinput" name="mode">'+(w.AgentSync?.remote()?['once','session','custom','device']:['once','session','custom']).map((m,i)=>
-      '<option value="'+m+'" '+((a?.mode||'once')===m?'selected':'')+'>'+['One-time','Session in this tab','Custom','This device'][i]+'</option>').join('')+'</select></label>'+
+      '<label>Authorization<select class="cinput" name="mode">'+(scoped?'<option value="automation">Reviewed document</option>':(w.AgentSync?.remote()?['once','session','custom','device']:['once','session','custom']).map((m,i)=>
+      '<option value="'+m+'" '+((a?.mode||'once')===m?'selected':'')+'>'+['One-time','Session in this tab','Custom','This device'][i]+'</option>').join(''))+'</select></label>'+
       input('expires','Expiration · local time',time,'datetime-local')+
-      input('maxPerTx','Maximum per transaction',a?a.maxPerTx:d?.amount)+input('maxUses','Maximum transactions',a?.mode==='once'?'':a?.maxUses,'number')+
-      input('maxSpending','Total spending limit',a?a.maxSpending||'':d?.amount)+input('dailyLimit','Daily spending limit',a?.dailyLimit)+'</div>'+
+      input('maxPerTx','Maximum per transaction',values?values.maxPerTx:d?.amount)+input('maxUses','Maximum transactions',values?.mode==='once'?'':values?.maxUses,'number')+
+      input('maxSpending','Total spending limit',values?values.maxSpending||'':d?.amount)+input('dailyLimit','Daily spending limit',a?.dailyLimit)+'</div>'+
       '<p>Limits use token units shared across selected assets. Blank means no cap. One-time permits allow one transaction. Wallet policies still apply.</p>'+
-      selected('Tokens',['USDC','EURC','cirBTC'],tokens)+selected('Operations',ops,a?.allowedOperations||['payment'])+
-      input('networks','Allowed source networks · comma-separated',a?.allowedNetworks.join(', ')||'Arc Mainnet')+
-      input('recipients','Recipients · comma-separated addresses or * for any',a?.allowedRecipients.join(', ')||d?.recipient?.address)+
+      selected('Tokens',['USDC','EURC','cirBTC'],tokens)+selected('Operations',ops,values?.allowedOperations||['payment'])+
+      input('networks','Allowed source networks · comma-separated',values?.allowedNetworks.join(', ')||'Arc Mainnet')+
+      input('recipients',scoped?'Recipients · reviewed document':'Recipients · comma-separated addresses or * for any',values?.allowedRecipients.join(', ')||d?.recipient?.address)+
       (w.AgentSync?.remote()?'<p>Circle payments use account limits. Other operations retain their local permissions.</p>':'')+
       '<p>Changes apply to this wallet only. Saving does not send a payment.</p>'+
       '<button type="submit" class="btn primary">Save permission</button> '+action('back','Cancel')+'</form>';
   }
-  async function open(place='chat',notice=''){
+  async function open(place='chat',notice='',origin=null){
     const panel=byId(place==='wallet'?'wallet-permissions':'aut-permissions');
-    const ctx=place==='chat' && isCurrent(draft)?draft:null;
     if(!panel)return;
-    const scope=F.scope(),az=w.AgentAuthorization, version=++ticket;
-    const active=()=>scope===F.scope()&&version===ticket;
-    if(ctx)byId('aut-payment').replaceChildren();
-    const close=()=>{
-      panel.replaceChildren();
-      ticket++;
-      if(ctx && isCurrent(ctx))return review(ctx);
+    const ctx=place==='chat'&&origin?.kind==='single'&&isCurrent(origin.draft)?origin.draft:null;
+    const doc=origin?.kind==='document'?origin:null;
+    const scope=F.scope(),az=w.AgentAuthorization,session=w.AuthManager?.getSessionToken?.();
+    const context={kind:origin?.kind||place,scope,session};
+    const mounted=()=>panel.isConnected&&contexts.get(panel)===context;
+    const active=()=>mounted()&&scope===F.scope()&&session===w.AuthManager?.getSessionToken?.()&&
+      (!origin?.current||origin.current())&&(!ctx||isCurrent(ctx));
+    if(doc&&!doc.current()||origin?.kind==='single'&&!ctx)return;
+    park(panel);
+    context.current=active;
+    contexts.set(panel,context);
+    placeAfter(panel,origin?.anchor);
+    const close=async(saved=false)=>{
+      if(!mounted())return;
+      const resume=active();
+      park(panel);
+      if(!resume)return;
+      if(ctx)return review(ctx,null,saved?'Permission saved.':'');
+      if(doc)await doc.resume(saved);
+      reveal(origin?.anchor||byId('aut-messages')?.lastElementChild);
     };
     panel.innerHTML='<b>Permission Center</b> · Checking wallet… '+action('close','Close');
     panel.onclick=e=>{if(e.target.dataset.action==='close')close();};
+    reveal(panel);
     try{
       const address=await wallet(scope);
-      if(!active())return;
+      if(!active()){if(mounted())park(panel);return;}
+      let synced=true;
       try{await w.AgentSync?.refresh()}
-      catch{notice='Could not refresh account permissions. Local records are unchanged.'}
-      if(!active())return;
+      catch{synced=false;}
+      if(!active()){if(mounted())park(panel);return;}
       const account=w.AgentSync?.remote();
+      if(!synced||w.AgentSync?.required?.()&&!account)notice='Permission synchronization failed. Retry before saving a Circle permission.';
+      const preset=doc&&w.AgentDocumentBatch.permission(doc.review);
       const records=az.getAll();
       const current=new Set(az.getActive().map(a=>a.id));
       panel.innerHTML='<b>Permission Center</b> '+action('close',ctx?'Resume draft':'Close')+
@@ -108,18 +185,34 @@
         }).join('')+'</div>';
       const result=panel.querySelector('[data-result]'),body=panel.querySelector('[data-body]');
       let editing=null,saving=false;
+      const checkedOrigin=()=>{
+        if(active())return true;
+        if(mounted()){
+          result.textContent='Session, wallet or document changed. Return to the original review.';
+          reveal(panel);
+        }
+        return false;
+      };
       const submit=async fn=>{
-        if(saving||!active())return;
+        if(saving||!checkedOrigin())return;
         saving=true;result.textContent='Checking wallet…';
         try{
-          await wallet(scope);
-          if(!active())return;
-          await fn();
-          if(!active())return;
+          const currentAddress=await wallet(scope);
+          if(!active()||currentAddress.toLowerCase()!==address.toLowerCase())throw Error('Identity changed. Review again.');
+          if(doc)await doc.verify();
+          if(!checkedOrigin())return;
+          const changed=await fn();
+          if(!checkedOrigin())return;
           w.AIWallet.renderPermissions?.();
-          if(ctx)close();
-          else open(place,'Permission updated. No payment submitted.');
-        }catch(e){result.textContent=e.message;panel.scrollTop=0;}
+          if(ctx||doc)await close(changed!==false);
+          else await open(place,'Permission updated. No payment submitted.',origin);
+        }catch(e){
+          if(!mounted())return;
+          result.textContent=({invalid_expiration:'Choose a future expiration.',invalid_max_uses:'Check the transaction allowance.',
+            version_conflict:'Permission changed. Close and review the current allowance.',
+            invalid_scope:'Check recipients, assets and permitted operations.'})[e.message]||e.message;
+          reveal(panel);
+        }
         finally{saving=false;}
       };
       panel.onchange=e=>{
@@ -131,28 +224,55 @@
         const cmd=e.target.dataset.action;
         if(!cmd||saving)return;
         if(cmd==='close')return close();
-        if(!active())return;
-        if(cmd==='back')return open(place);
+        if(!checkedOrigin())return;
+        if(cmd==='back')return doc||ctx?close():open(place,'',origin);
         if(cmd.startsWith('revoke')){
           const a=records[Number(cmd.slice(6))];
-          if(a.remote)return submit(()=>w.AgentSync.manage('revoke',a));
-          return submit(()=>{if(!az.revokeAuthorization(a.id,'Permission Center'))throw Error('Check current authorization');});
+          if(a.remote)return submit(async()=>{await w.AgentSync.manage('revoke',a,undefined,active);return false;});
+          return submit(()=>{if(!az.revokeAuthorization(a.id,'Permission Center'))throw Error('Check current authorization');return false;});
         }
         editing=cmd==='new'?null:records[Number(cmd.slice(4))];
-        body.innerHTML=form(editing,ctx?.d);
+        const scopeEdit=editing?.automationId?.startsWith('doc1.');
+        const defaults=editing?(scopeEdit?editing:null):preset;
+        if(doc&&!editing){
+          const previous=records.find(a=>a.automationId===preset.automationId&&['active','expired'].includes(a.status));
+          if(previous)editing=previous;
+        }
+        const related=doc&&(!editing||editing.automationId===preset.automationId);
+        body.innerHTML=(related?documentDetails(doc):'')+form(editing,ctx?.d,defaults);
+        if(defaults){
+          for(const el of body.querySelectorAll('[type=checkbox]'))el.disabled=true;
+          for(const el of body.querySelectorAll('[name=recipients],[name=networks]'))el.readOnly=true;
+        }
         body.querySelector('[name=mode]').dispatchEvent(new Event('change',{bubbles:true}));
-        panel.scrollTop=0;
+        reveal(panel);
       };
       panel.onsubmit=e=>{
         e.preventDefault();
         const data=new FormData(e.target);
         const list=name=>data.get(name).split(',').map(v=>v.trim()).filter(Boolean);
-        const rules={...Object.fromEntries(data),allowedRecipients:list('recipients'),allowedNetworks:list('networks'),
+        let rules={...Object.fromEntries(data),allowedRecipients:list('recipients'),allowedNetworks:list('networks'),
           allowedOperations:data.getAll('Operations'),allowedTokens:data.getAll('Tokens'),
           expiresAt:Date.parse(data.get('expires'))};
+        const bound=editing?(editing.automationId?.startsWith('doc1.')?editing:null):preset;
         submit(async()=>{
+          if(bound){
+            const checked=name=>Array.from(body.querySelectorAll('[name="'+name+'"]:checked'),v=>v.value);
+            rules=scopedRules({...rules,allowedTokens:checked('Tokens'),allowedOperations:checked('Operations')},bound);
+            if(doc&&!editing&&w.AgentAuthorization.getActive().some(g=>g.automationId===bound.automationId))
+              throw Error('Document permission exists. Close and review its allowance.');
+          }
           const delegated=rules.allowedOperations.some(o=>['payment','multisend','scheduled','recurring'].includes(o));
-          if(!account||(!delegated&&!editing?.remote))return az.configure(rules,editing?.id);
+          if(delegated&&(!synced||!account&&w.AgentSync?.required?.()))throw Error('Permission synchronization failed. Close and retry.');
+          if(!account||(!delegated&&!editing?.remote)){
+            if(editing?.remote||delegated&&w.AgentSync?.remote())throw Error('Refresh account permissions.');
+            const write=()=>{
+              if(!active()||!w.AuthManager.isAuthenticated()||delegated&&w.AgentSync?.remote())
+                throw Error('Session changed. Review again.');
+              return az.configure(rules,editing?.id);
+            };
+            return bound&&w.navigator?.locks?w.navigator.locks.request('elligentt:permission:'+bound.automationId,write):write();
+          }
           if(!w.AgentSync.remote())throw Error('Refresh account permissions');
           if(editing&&!editing.remote){
             if(editing.status!=='active'||Object.keys(editing.holds||{}).length)throw Error('Check the local permission and pending transactions.');
@@ -175,12 +295,16 @@
               ' · Daily: '+(rules.dailyLimit||'no cap')+' · Uses: '+(rules.maxUses||'no cap')+'. The original local record is preserved.'))throw Error('Permission unchanged');
           }
           if(!active())throw Error('Identity changed');
-          return w.AgentSync.manage('configure',editing,rules);
+          try{return await w.AgentSync.manage('configure',editing,rules,active);}
+          catch(e){
+            if(/sync|network|fetch|time.?out|unavailable/i.test(e.message))throw Error('Permission synchronization failed. Close and refresh permissions.');
+            throw e;
+          }
         });
       };
-      panel.scrollTop=0;
+      reveal(panel);
     }catch(e){
-      if(active())panel.innerHTML=field('Permission Center',e.message)+action('close','Close');
+      if(active()){panel.innerHTML=field('Permission Center',e.message)+action('close','Close');reveal(panel);}
     }
   }
 
@@ -200,6 +324,7 @@
     clearTimeout(monitor);
     draft=null;
     const scope=F.scope(),panel=byId('aut-payment');
+    if(!panel.closest('#aut-messages'))placeAfter(panel);
     let checking=false;
     const refresh=()=>{
       if(scope!==F.scope() || !panel.isConnected || panel.dataset.intent!==id)return;
@@ -231,7 +356,7 @@
       if(!confirmed && it && !['Failed','Expired','Cancelled'].includes(state))monitor=setTimeout(refresh,2200);
     };
     panel.dataset.intent=id;
-    refresh();
+    refresh();reveal(panel);
   }
 
   function summary(d,r,address){
@@ -258,7 +383,7 @@
       safe(w.AIWallet._getGasCfg().customReserve?F.format(b?.reserve??F.atomic(w.AIWallet._getGasCfg().minReserve,18),18):'')+'"></label>'+
       action('save','Save reserve')+'</div><div data-error role="alert"></div>';
   }
-  async function review(ctx,confirm=null){
+  async function review(ctx,confirm=null,notice=''){
     if(!ctx.current() || ctx.scope!==F.scope())return;
     const d=ctx.d,version=++ticket;
     draft=ctx;
@@ -266,7 +391,8 @@
     let accepted;
     const panel=byId('aut-payment'),current=()=>ticket===version&&
       (accepted&&ctx.tracking?ctx===draft&&ctx.scope===F.scope()&&ctx.tracking(accepted):isCurrent(ctx));
-    byId('aut-permissions').replaceChildren();
+    park(byId('aut-permissions'));
+    placeAfter(panel,ctx.anchor);
     delete panel.dataset.intent;
     panel.onclick=null;
     panel.textContent=confirm?'Processing · Verifying permission and network costs…':'Review · Checking your Circle wallet and fees…';
@@ -305,8 +431,8 @@
         track(id);
         return;
       }
-      panel.innerHTML=summary(d,check,address);
-      panel.scrollTop=0;
+      panel.innerHTML=(notice?'<p role="status">'+safe(notice)+'</p>':'')+summary(d,check,address);
+      reveal(panel);
       panel.onclick=e=>{
         if(!current())return;
         const cmd=e.target.dataset.action;
@@ -314,7 +440,7 @@
         if(cmd==='confirm' && check.valid && check.estimate && check.permission?.valid)
           review(ctx,{authId:check.permission.auth.id,gasCeiling:String(check.estimate.cost)});
         if(cmd==='refresh')review(ctx);
-        if(cmd==='permissions')open();
+        if(cmd==='permissions')open('chat','',{kind:'single',anchor:panel,draft:ctx});
         if(cmd==='reserve'){
           panel.querySelector('[data-reserve]').hidden=false;
           panel.querySelector('input').focus();
@@ -333,8 +459,13 @@
       };
     }
   }
-  w.AgentPayment={review,open,clear,track,status,allowance};
-  w.addEventListener('autonoma:identity',clear);
-  w.addEventListener('agent:identity',clear);
-  w.addEventListener('storage',e=>{if(e.key?.includes('agent_auth')&&draft)clear();});
+  w.AgentPayment={review,open,clear,track,status,allowance,inlineActive,dismissDocument,reveal};
+  function identity(){
+    const entry=contexts.get(byId('aut-permissions'));
+    if(entry&&entry.scope===F.scope()&&w.AuthManager?.isAuthenticated?.()&&entry.session===w.AuthManager.getSessionToken?.())return;
+    clear();
+  }
+  w.addEventListener('autonoma:identity',identity);
+  w.addEventListener('agent:identity',identity);
+  w.addEventListener('storage',e=>{if(e.key?.includes('agent_auth')&&draft&&!inlineActive())clear();});
 })(window);

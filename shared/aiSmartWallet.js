@@ -468,7 +468,7 @@
           var av = (preview && AgentAuthorization.preview ? AgentAuthorization.preview : AgentAuthorization.validateExecution)({
             operation: authOp, amount: it.amount, asset: it.token,
             network: (net && net.label) || 'Arc Mainnet', contract: (preview && it.manualConfirmation && it.reviewedTarget) || arcTokens()[it.token]?.address || '', destination: it.to || '',
-            recipients:it.recipients,authId:it.authId,scheduled:!!it.startAt || (it.freq && it.freq!=='once')
+            recipients:it.recipients,authId:it.authId,documentScope:preview&&it.documentScope,scheduled:!!it.startAt || (it.freq && it.freq!=='once')
           });
           add('Permission Engine', !!(av && av.valid), (av && av.reason) || (av && av.valid ? 'Authorized' : 'Denied by authorization scope'));
           doneStage('Permission Engine', !!(av && av.valid), av && av.reason ? av.reason : '');
@@ -503,7 +503,7 @@
     nextStage('Policy Engine', 'Running policy checks');
     if (typeof PolicyEngine !== 'undefined') {
       try {
-        var pv = PolicyEngine.quickCheck(OP_TO_AUTH[it.op] || it.op, it.amount, it.token, (net && net.label) || 'Arc Mainnet');
+        var pv = PolicyEngine.quickCheck(OP_TO_AUTH[it.op] || it.op, it.amount, it.token, (net && net.label) || 'Arc Mainnet', preview && it.documentScope, it.authId);
         var failed = (pv && pv.failedRules) ? pv.failedRules.map(function (r) { return r.rule+' · '+r.reason; }).join(', ') : '';
         add('Policy Engine', !!(pv && pv.valid), pv && pv.valid ? 'All policy rules passed' : 'Failed: ' + failed);
         doneStage('Policy Engine', !!(pv && pv.valid), '');

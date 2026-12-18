@@ -77,6 +77,10 @@
     if(display.scheduleResult||display.batchId)doc.locked=true;
     function save(){
       display.edits=display.batchId?undefined:structuredClone(d);
+      // Only retain the user's time choice. Live permissions, callbacks and
+      // the review seal are always obtained again after a chat is restored.
+      if(mode==='confirm'&&review&&!doc.locked)display.reviewTime=structuredClone(review.terms.cal);
+      else delete display.reviewTime;
       ctx.save();
     }
     let beforeEdit;
@@ -213,7 +217,8 @@
         if(busy)for(const el of host.querySelectorAll('input,select,button'))el.disabled=mode==='confirm'||el.dataset.pay!=='back';
       }
       const lines=host.querySelector('.doc-lines');if(lines)lines.scrollTop=reset;
-      if(scroller&&mode!=='summary'&&!display.batchId&&mode!=='edit')scroller.scrollTop=scroller.scrollHeight;
+      if(scroller&&mode!=='summary'&&!display.batchId&&mode!=='edit'&&(!ctx.selected||ctx.selected()))
+        scroller.scrollTop=scroller.scrollHeight;
     }
     function setMode(key){
       d.mode=key;
@@ -221,13 +226,66 @@
       if(key==='schedule'||key==='execute'||key==='payroll')d.freq='once';
       mode='form';
     }
+    const selected=()=>valid()&&(!ctx.selected||ctx.selected());
+    function chooseTime(){
+      const prev=trail.pop();
+      mode=prev?.mode==='form'?'form':'pick';
+      review=null;
+      delete display.reviewTime;
+      warning=warning?warning+' The scheduled time has passed. Choose a new time.':'Time or permission expired. Choose a future time.';
+      save();
+    }
+    async function recheck(cal,saved=false,failure=''){
+      if(!selected()||busy||doc.locked)return;
+      const stamp=++version;
+      const current=()=>stamp===version&&selected()&&!doc.locked;
+      warning=saved?'Permission saved.':failure;
+      if(cal.shortcut==='now')cal=B.shortcut('now',cal.zone);
+      if(Date.parse(cal.startAt)<=Date.now()){
+        chooseTime();show();return;
+      }
+      busy=true;show();
+      try{
+        const refreshed=await B.review(structuredClone(d),cal);
+        if(!current())return;
+        if(refreshed.existing)throw Error('This document already has a schedule. Check Schedule.');
+        review=refreshed;mode='confirm';
+        if(cal.shortcut!=='now'&&Date.parse(cal.startAt)<=Date.now())chooseTime();
+      }catch(e){
+        if(!current())return;
+        warning+=' '+e.message;
+        if(review)review.issue='Review again before scheduling.';
+        else mode=cal.shortcut?'pick':'form';
+      }finally{
+        if(stamp===version){
+          busy=false;
+          if(valid())show();
+        }
+      }
+    }
+    function permissions(){
+      if(!review||mode!=='confirm'||!review.coverage)
+        return w.AgentPayment.open('chat','',{kind:'history',anchor:host,current:selected});
+      const seen=review,stamp=version,source=JSON.stringify(d);
+      const current=()=>selected()&&stamp===version&&mode==='confirm'&&seen===review&&
+        !doc.locked&&!busy&&JSON.stringify(d)===source;
+      return w.AgentPayment.open('chat','',{kind:'document',anchor:host,review:seen,current,
+        verify:async()=>{
+          const owner=await B.wallet(d.scope);
+          if(!current()||JSON.stringify(owner)!==JSON.stringify(seen.terms.owner))
+            throw Error('Wallet or document changed. Return to the original review.');
+        },
+        resume:saved=>current()&&recheck(seen.terms.cal,saved)});
+    }
+
     async function run(key,node){
       if(!valid()){show();return;}
       if(busy&&(mode==='confirm'||key!=='back'))return;
+      w.AgentPayment?.dismissDocument();
       ctx.select();warning='';
       if(key==='queue'){showPage('queue');renderQueue();return;}
       if(key==='schedules'){showPage('schedule');schSetFilter('all');return;}
-      if(key==='permissions'){await w.AgentPayment.open('chat');return;}
+      if(key==='permissions')return permissions();
       if(key==='template'){scheduleSaveAsTemplate(display.batchId);return;}
       if(display.batchId){
         if(key==='repeat'||key==='remaining'){
@@ -319,7 +377,7 @@
         busy=false;
         if(result.existing)throw Error('A matching schedule already exists. Check Schedule.');
         if(key!=='now'||node?.dataset.pay==='now')remember();
-        review=result;mode='confirm';
+        review=result;mode='confirm';save();
       }
       show();
     }
@@ -328,6 +386,11 @@
       return task.catch(e=>{
         if(stamp!==version)return;
         if(!valid()){show();return;}
+        if(mode==='confirm'&&review&&!doc.locked){
+          const cal=review.terms.cal;
+          busy=false;
+          return recheck(cal,false,e.message);
+        }
         if(mode==='confirm'&&review){
           const prev=trail.pop();
           mode=prev?.mode||'pick';
@@ -422,11 +485,25 @@
         return t('Confira o cartão do lote. Nenhum pagamento foi enviado.','Check the batch card. No payment was sent.');
       }
     }
-    host.controller={select:ctx.select,trigger:key=>trigger(key),talk,update:()=>{if(display.batchId)show();},id:()=>display.batchId};
+    if(display.reviewTime&&!doc.locked&&selected()){
+      const cal=display.reviewTime;
+      trail.push({mode:'summary',method:'review',freq:'once'});
+      if(cal.shortcut!=='now')trail.push({mode:cal.shortcut?'pick':'form',method:d.mode,freq:d.freq});
+      mode=cal.shortcut?'pick':'form';
+      queueMicrotask(()=>{if(selected()&&!busy&&!review)recheck(cal);});
+    }
+    host.controller={select:ctx.select,trigger:key=>trigger(key),talk,
+      refreshPermission:()=>{
+        if(!busy&&selected()&&mode==='confirm'&&review&&!w.AgentPayment?.inlineActive())
+          return recheck(review.terms.cal);
+      },update:()=>{if(display.batchId)show();},id:()=>display.batchId};
     show();
   }
   const cells=values=>values.map(x=>'<td>'+safe(x)+'</td>').join('');
   const link=(id,text)=>'<button type="button" class="btn" data-doc-open="'+safe(id)+'">'+text+'</button>';
+  w.addEventListener('agent:permissions',()=>{
+    document.querySelectorAll('#aut-messages .aut-doc').forEach(node=>node.controller?.refreshPermission?.());
+  });
   function scheduleRow(s){
     const t=s.batch.terms;
     return '<tr data-sequential>'+cells([s.name,'Circle · Sequential',fmt(F.totals(t.rows)),'Arc Mainnet',s.freq,

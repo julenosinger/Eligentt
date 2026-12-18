@@ -130,7 +130,8 @@
        !allowedNetworks.length || !allowedNetworks.every(n=>typeof n==='string' && n && n!=='*') ||
        !allowedRecipients.length || !allowedRecipients.every(a=>a==='*' ? allowedRecipients.length===1 :
           /^0x[a-f0-9]{40}$/i.test(a) && BigInt(a)>0n))throw Error('Check scope, recipients and assets');
-    if(!['once','session','custom'].includes(opts.mode))throw Error('Select an authorization type');
+    const documentOnly=opts.mode==='automation'&&/^doc1\.[a-f0-9]{64}$/.test(opts.automationId);
+    if(!documentOnly&&!['once','session','custom'].includes(opts.mode))throw Error('Select an authorization type');
     const expiresAt=Number(opts.expiresAt);
     if(!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now())throw Error('Choose a future expiration');
     const maxUses=opts.mode==='once'?1:opts.maxUses==null||opts.maxUses===''?null:Number(opts.maxUses);
@@ -143,16 +144,24 @@
     if(opts.mode==='session' && !session)throw Error('Session storage unavailable');
     const flags=Object.fromEntries(Object.values(operations).map(k=>[k,false]));
     for(const op of allowedOperations)flags[operations[op]]=true;
-    return {...flags,mode:opts.mode,version:2,sessionMarker:session,scope:F.scope(),maxUses,
+    return {...flags,...(documentOnly?{automationId:opts.automationId,allowedContracts:opts.allowedContracts}:{}),
+      mode:opts.mode,version:2,sessionMarker:session,scope:F.scope(),maxUses,
       durationMs:expiresAt-Date.now(),expiresAt,agentWallet,allowedOperations,allowedNetworks,allowedTokens,allowedRecipients,
       maxSpending:limit(opts.maxSpending)||0,maxPerTx:limit(opts.maxPerTx),dailyLimit:limit(opts.dailyLimit)};
   }
 
   function configure(opts,id){
     const scope=normalizedGrant(opts);
+    if(scope.automationId){
+      const stored=JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
+      if(!id&&stored.some(a=>a.automationId===scope.automationId&&['active','expired'].includes(a.status)))
+        throw Error('Document permission already saved. Refresh the review.');
+      authorizations=stored;
+    }
     if(!id)return createAuthorization(scope);
     const prev=authorizations.find(x=>x.id===id);
     if(!prev || !ownerMatches(prev) || !['active','expired'].includes(prev.status))throw Error('Review current permissions');
+    if((prev.automationId||null)!==(scope.automationId||null))throw Error('Review the original document permission.');
     if(Object.keys(prev.holds||{}).length)throw Error('Transaction pending. Check transaction status before editing.');
     if(scope.maxUses && scope.maxUses<=prev.useCount)throw Error('Transaction count already consumed');
     if(scope.maxSpending && window.AgentFinance.atomic(scope.maxSpending,18)<=window.AgentFinance.atomic(prev.usedSpending,18))
@@ -238,6 +247,7 @@
     var now=Date.now();
     var auth={
       id:id, status:'active', version:opts.version||1,
+      ...(opts.automationId?{automationId:opts.automationId}:{}),
       maxPerTx:opts.maxPerTx||null,mode:opts.mode||'custom',scope:window.AgentFinance?.scope?.(),
       sessionMarker:opts.sessionMarker||null, allowX402:opts.allowX402===true,
       // Scope
@@ -330,6 +340,10 @@
     var results=[];
     for(var i=0;i<activeAuths.length;i++){
       var a=activeAuths[i];
+      if(a.automationId?.startsWith('doc1.')&&
+          (operation!=='payment'||!opts.scheduled||a.automationId!==opts.documentScope)){
+        results.push({auth:a,valid:false,reason:'Permission limited to the reviewed document.'});continue;
+      }
       var checks=[];
       const pending=Object.values(a.holds||{});
       const held=pending.reduce((sum,row)=>sum+quantity(row.amount),quantity(0));
@@ -392,7 +406,8 @@
       }
 
       // Contract check
-      if(contract&&a.allowedContracts.indexOf('*')===-1&&a.allowedContracts.indexOf(contract)===-1){
+      if(contract&&a.allowedContracts.indexOf('*')===-1&&!a.allowedContracts.some(v=>v===contract||
+        /^0x[a-f0-9]{40}$/i.test(v)&&v.toLowerCase()===contract.toLowerCase())){
         results.push({auth:a,valid:false,reason:'Contract not trusted'});
         continue;
       }
@@ -592,7 +607,10 @@
 
   load();
   window.addEventListener?.('storage',e=>{
-    if(e.key===scopedKey(AUTH_KEY)){authorizations=[];load();}
+    if(e.key===scopedKey(AUTH_KEY)){
+      authorizations=[];load();
+      if(!delegated())window.dispatchEvent?.(new Event('agent:permissions'));
+    }
   });
 
   window.AgentAuthorization = {

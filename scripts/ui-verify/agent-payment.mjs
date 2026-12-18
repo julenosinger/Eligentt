@@ -77,11 +77,15 @@ try{
     await draft.getByRole('button',{name:'Authorize via AI Smart Wallet'}).click();
     await review.locator('[data-action="permissions"]').click();
     await grants.locator('[data-action="new"]').click();
+    assert.equal(await page.locator('#aut-messages > #aut-payment + #aut-permissions').count(),1);
+    assert.equal(await grants.evaluate(p=>p.scrollWidth-p.clientWidth),0);
     assert.equal(await grants.locator('[name="maxPerTx"]').inputValue(),'0.02');
     await capture('dark-permit');
     await grants.locator('button[type="submit"]').click();
     try{await review.locator('[data-action="confirm"]').waitFor({state:'visible'});}
     catch(e){throw Error((await review.innerText())+(await grants.innerText())+e.message);}
+    assert.equal(await page.locator('#aut-messages > #aut-permissions').count(),0);
+    assert.match(await review.innerText(),/Permission saved/);
     assert.match(await review.innerText(),/0.04987 USDC/);
     assert.equal(await page.evaluate(()=>AIWallet.getIntents().length),0);
     await capture('dark-review');

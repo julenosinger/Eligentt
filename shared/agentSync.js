@@ -186,6 +186,7 @@
     ctx.preferences={values,remoteAt:result.at,remoteKey:result.key};
     ctx.known.add(result.key);
   }
+  const required=()=>location.hostname.endsWith('.elligentttest.pages.dev')&&F.chain()===5042;
   const remote=()=>!!(connection?.distributed&&valid(connection));
   const project=()=>remote()?connection.grants:[];
   async function refresh(){
@@ -200,22 +201,40 @@
       }
       if(data.pending.some(x=>x.state==='submitted'))data=await post(ctx,{action:'permissions'});
       if(!valid(ctx))throw Error('Identity changed');
+      const before=JSON.stringify(ctx.grants);
       ctx.grants=data.grants.filter(g=>!g.boundIntent).map(g=>w.AgentAuthorization.project(g));
       ctx.audit=data.audit;
+      if(before!==JSON.stringify(ctx.grants))w.dispatchEvent?.(new Event('agent:permissions'));
       return true;
     })();
     refreshing={ctx,promise};
     try{return await promise}finally{if(refreshing?.promise===promise)refreshing=null}
   }
-  async function manage(action,g,rules){
+  async function manage(action,g,rules,origin){
     const ctx=await ready();
     if(!ctx?.distributed)throw Error('Permission service unavailable');
     if(action==='revoke'&&!g?.remote)throw Error('Refresh permission records');
-    const id=g?.remote?g.id:'srv-'+uuid();
+    let id=g?.remote?g.id:'srv-'+uuid();
+    if(!g&&rules?.automationId?.startsWith('doc1.')){
+      // One create key per reviewed scope, including across stale tabs.
+      // A revoked/depleted grant is never reactivated by an old retry.
+      const history=ctx.grants.filter(a=>a.automationId===rules.automationId);
+      if(history.some(a=>['active','expired'].includes(a.status)))throw Error('Document permission exists. Review it before saving.');
+      const data=JSON.stringify([rules.automationId,history.map(a=>a.id).sort()]);
+      const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data));
+      id='srv-'+Array.from(new Uint8Array(hash).slice(0,18),b=>b.toString(16).padStart(2,'0')).join('');
+    }
     const current=g?.remote?{allowedContracts:g.allowedContracts,validFrom:g.validFrom,timeWindow:g.timeWindow,
       automationId:g.automationId}:null;
-    await post(ctx,{action,confirm:true,id,revision:g?.remote?g.revision:0,rules:{...current,...rules}});
-    return refresh();
+    if(origin&&!origin())throw Error('Return to the original review.');
+    const response=await post(ctx,{action,confirm:true,id,revision:g?.remote?g.revision:0,rules:{...current,...rules}});
+    // A pre-write read may still be in flight. Do not accept it as read-back.
+    if(refreshing?.ctx===ctx)await refreshing.promise;
+    if(!valid(ctx)||!await refresh())throw Error('Permission synchronization failed. Refresh permissions.');
+    if(action==='configure'&&rules?.automationId?.startsWith('doc1.')&&
+      !ctx.grants.some(a=>a.id===id&&a.automationId===rules.automationId&&a.revision===response.grant?.revision&&a.status==='active'))
+      throw Error('Permission synchronization failed. Refresh permissions.');
+    return true;
   }
   function note(origin,operation,status,id){
     if(!connection||!valid(connection))return;
@@ -237,6 +256,6 @@
     w.addEventListener(event,()=>{if(connection&&!valid(connection))connection=null;
       if(event==='agent:identity'&&active())refresh().catch(()=>{if(view?.current())view.status('Permission sync pending')});});
   }
-  w.AgentSync=Object.freeze({attach,queue,remove,preferences,savePreferences,draft,headers,remote,project,refresh,manage,revokeAll,trace,note,diagnostics:()=>active()?.events?.slice()||[],
+  w.AgentSync=Object.freeze({attach,queue,remove,preferences,savePreferences,draft,headers,required,remote,project,refresh,manage,revokeAll,trace,note,diagnostics:()=>active()?.events?.slice()||[],
     audit:()=>remote()?connection.audit:[]});
 })(window);

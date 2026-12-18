@@ -556,6 +556,7 @@
       var report = PolicyEngine.validateExecution({
         operation: underlyingOp || sched.type, amount: total, asset: token, network: 'Arc Mainnet',
         contract: '', destination: '', simulationHash: simulationHash,
+        documentScope:sched.documentPayment?.terms?.documentScope,
         authId: auth.id, maxRiskLevel: auth.maxRiskLevel || 'MEDIUM',
         estimatedGas: gas==null?null:window.AgentFinance.format(gas,18), slippage: null
       });
@@ -1883,14 +1884,14 @@
         if(!['waiting','prepared'].includes(item.status))return {status:item.status};
         check();
         await window.AgentSync?.refresh();
-        const grant=B.authorize(t.rows.slice(i),t.cal,t.grant,scheduled,s.id);
+        const grant=B.authorize(t.rows.slice(i),t.cal,t.grant,scheduled,s.id,t.documentScope);
         if((grant.revision||0)!==t.revision||grant.expiresAt!==t.expiresAt)throw Error('Permission changed. Review again.');
         const signer=await SecureSignerProvider.getSigner(provider);
         check();
         if(signer?.address?.toLowerCase()!==t.owner.address)throw Error('Circle signer identity mismatch.');
         const token=_tokenInfo(row.token),from=t.owner.address;
         const review=await window.AIWallet.reviewPayment({token:row.token,amount:row.amount,to:row.addr,
-          authId:t.grant,startAt:t.cal.startAt,gasCeiling:t.gas[i]});
+          authId:t.grant,startAt:t.cal.startAt,gasCeiling:t.gas[i],documentScope:t.documentScope});
         if(!review.valid||!review.estimate||review.permission?.auth?.id!==t.grant||
             review.estimate.cost>BigInt(t.gas[i])||token.address!==t.contracts[i])
           throw Error(review.checks.find(x=>!x.passed)?.reason||'Review gas, balance and permissions.');
@@ -1906,6 +1907,7 @@
         save(i,{status:'prepared'},'Preparing transfer');
         const remote=grant.remote===true;
         const opts={operation:'payment',asset:row.token,amount:row.amount,network:'Arc Mainnet',scheduled,
+          ...(t.documentScope?{documentScope:t.documentScope,documentProof:t.documentProof}:{}),
           contract:token.address,destination:row.addr};
         az.reserve(t.grant,key,opts);
         try{

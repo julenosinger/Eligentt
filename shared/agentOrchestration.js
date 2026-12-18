@@ -747,7 +747,7 @@
     }
     if(o.submitted&&!final)button('Check status',()=>ui.track(o));
     if(o.rows)button('Export',()=>exportRows(o));
-    if(o.reason==='permission'||o.reason==='policy')button('Permissions',()=>w.AgentPayment.open('chat'));
+    if(o.reason==='permission'||o.reason==='policy')button('Permissions',()=>w.AgentPayment.open('chat','',{kind:o.op,anchor:el,current:()=>ui.current(o)}));
     button('Open '+(o.wallet==='gateway'?'Capital Hub':o.op==='batch'?'Batch Payments':title),()=>w.showPage(o.wallet==='gateway'?'capital-hub':modules[o.op]));
   }
   w.AgentOrchestration=Object.freeze({classify,draft,respond,modelQuote,followup,group,distribute,allocateRows,duplicates,summarize,render,source,finish});

@@ -4543,13 +4543,13 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
 <!-- Fixes z-index, overflow clipping on cards, dark dropdowns, portals    -->
 <!-- Does NOT affect any other page or component (Send/Swap/Bridge/etc)    -->
 
-<link rel="stylesheet" href="/app.css?h=b9751307">
+<link rel="stylesheet" href="/app.css?h=90f0d180">
 <!-- Bridge Kit vendor bundle (Circle CCTP) -->
 <script defer src="/vendor/bridge-kit.js"></script>
 <!-- Core Bundle: 25 modules (synchronous) -->
-<script src="/bundles/core.84b6f20a.js"></script>
+<script src="/bundles/core.18c009d7.js"></script>
 <!-- App Bundle: 132 modules (deferred) -->
-<script defer src="/bundles/app.a92bb288.js"></script>
+<script defer src="/bundles/app.79cfbd63.js"></script>
 <!-- Dormant modules skipped: 10 (oracle + unused) -->
 <!-- Inline scripts extracted: 8 files -->
 </head>
@@ -10178,8 +10178,6 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
               </select>
             </span>
           </div>
-          <section class="ap-panel" id="aut-permissions" aria-label="Permission Center"></section>
-          <section class="ap-panel" id="aut-payment" aria-label="Payment review" aria-live="polite"></section>
           <div class="aut-messages" id="aut-messages">
             <div class="aut-welcome" id="aut-welcome">
               <svg class="aut-welcome-avatar" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" fill="none">
@@ -10246,6 +10244,10 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
               <!-- Circle AI Smart Wallet status card -->
               <div id="aut-circle-agent-card" style="margin-top:12px;width:100%;max-width:420px;text-align:left"></div>
             </div>
+          </div>
+          <div hidden id="aut-panel-home">
+          <section class="ap-panel" id="aut-permissions" aria-label="Permission Center"></section>
+          <section class="ap-panel" id="aut-payment" aria-label="Payment review" aria-live="polite"></section>
           </div>
           <div class="aut-input-area">
             <div class="aut-listening-hint" id="aut-listening-hint" role="status" aria-live="polite"><span class="dot"></span>Listening…</div>
@@ -11443,7 +11445,7 @@ window.__ARC_PAY_CONFIG__ = window.__ARC_PAY_CONFIG__ || {
 };
 </script>
 
-<script defer src="/bundles/inline-1.979cc162.js"></script>
+<script defer src="/bundles/inline-1.2db6ff8c.js"></script>
 
   <!-- ═══ SMART PAYMENT LANDING MODAL ═══ -->
   <div class="pay-modal-overlay" id="pay-landing-overlay" style="display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important;">

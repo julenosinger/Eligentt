@@ -11,7 +11,7 @@ const browser=await chromium.launch({executablePath:process.env.CHROME_BIN});
 const errors=[],writes=[],missing=[];
 const addresses=[1,2,3,6,7].map(n=>'0x'+String(n).repeat(40));
 const csv=(amount='0.02')=>'address,amount,token,network,name\n'+addresses.map((a,i)=>a+','+amount+',USDC,Arc Mainnet,Recipient '+(i+1)).join('\n');
-async function setup(width,context){
+async function setup(width,context,withGrant=true){
   const page=context?await context.newPage():await browser.newPage({viewport:{width,height:940},timezoneId:'America/Sao_Paulo',serviceWorkers:'block'});
   page.setDefaultTimeout(6000);
   page.on('pageerror',e=>errors.push(e.message));
@@ -25,11 +25,11 @@ async function setup(width,context){
   await page.addInitScript(()=>localStorage.setItem('elligente_owner_mode','1'));
   await at(page,base);
   await page.goto('http://localhost/');
-  await init(page);
+  await init(page,withGrant);
   return page;
 }
-async function init(page){
-  await page.evaluate(addresses=>{
+async function init(page,withGrant=true){
+  await page.evaluate(({addresses,withGrant})=>{
     if(window.SettingsStore)SettingsStore.getTimezone=()=>'America/Sao_Paulo';
     walletAddress='0x'+'5'.repeat(40);
     AuthManager.isAuthenticated=()=>true;
@@ -64,11 +64,11 @@ async function init(page){
     };
     dispatchEvent(new Event('autonoma:identity'));
     showPage('autonoma');autonomaInit();
-    if(!AgentAuthorization.getActive().length)AgentAuthorization.configure({
+    if(withGrant&&!AgentAuthorization.getActive().length)AgentAuthorization.configure({
       mode:'custom',allowedTokens:['USDC'],allowedOperations:['payment','scheduled','recurring'],
       allowedNetworks:['Arc Mainnet'],allowedRecipients:addresses,maxSpending:'8',expiresAt:Date.now()+86400000*20
     });
-  },addresses);
+  },{addresses,withGrant});
   await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
 }
 async function upload(p,body=csv(),name='five.csv'){
@@ -407,13 +407,264 @@ async function compatibility(){
   await p.close();
 }
 
+async function permissionFlow(p,width,theme){
+  const label=width+'-'+theme+'-permission-';
+  await p.evaluate(t=>{
+    if((document.documentElement.dataset.theme||'dark')!==t)toggleTheme();
+    autonomaNewChat();
+  },theme);
+  const x=await upload(p);
+  await click(x,'schedule');await click(x,'m30');
+  await click(x,'permissions');
+  const panel=p.locator('#aut-messages > #aut-permissions');
+  const scroll=async()=>{
+    await p.waitForFunction(()=>{
+      const panel=document.getElementById('aut-permissions'),chat=document.getElementById('aut-messages');
+      return panel.offsetHeight&&panel.getBoundingClientRect().top>=chat.getBoundingClientRect().top-1&&
+        panel.getBoundingClientRect().top<chat.getBoundingClientRect().bottom-30;
+    });
+    await p.waitForTimeout(380);
+    const box=await panel.evaluate(el=>{
+      const s=el.parentElement,b=el.getBoundingClientRect(),above=el.previousElementSibling;
+      return [document.querySelectorAll('#aut-permissions').length,!!above?.querySelector('.aut-doc'),
+        getComputedStyle(el).position,document.documentElement.scrollWidth-innerWidth,el.scrollWidth-el.clientWidth,
+        Math.round(above.getBoundingClientRect().bottom)<=Math.round(b.top),
+        Math.round(s.getBoundingClientRect().bottom)<=Math.round(document.querySelector('#aut-input').getBoundingClientRect().top),
+        b.top>=s.getBoundingClientRect().top-1&&b.top<s.getBoundingClientRect().bottom];
+    });
+    assert.deepEqual(box,[1,true,'static',0,0,true,true,true]);
+  };
+  const create=panel.locator('[data-action=new]');
+  await create.waitFor();await scroll();await capture(p,label+'list');
+  await create.click();
+  await scroll();await capture(p,label+'form');
+  const values=await panel.evaluate(e=>{
+    const value=k=>e.querySelector('[name="'+k+'"]').value;
+    const checked=k=>Array.from(e.querySelectorAll('[name="'+k+'"]:checked'),v=>v.value);
+    return [value('mode'),value('maxUses'),value('maxPerTx'),value('maxSpending'),value('networks'),
+      value('recipients'),checked('Tokens'),checked('Operations'),e.querySelector('[value=scheduled]').offsetWidth>0];
+  });
+  assert.deepEqual(values,['automation','5','0.02','0.1','Arc Mainnet',addresses.join(', '),['USDC'],['payment','scheduled'],true]);
+  const submit=panel.locator('button[type=submit]');
+  await submit.scrollIntoViewIfNeeded();
+  assert.ok(await submit.evaluate(e=>{
+    const b=e.getBoundingClientRect(),s=document.getElementById('aut-messages').getBoundingClientRect();
+    return b.top>=s.top-1&&b.bottom<=s.bottom+1&&document.elementFromPoint(b.x+6,b.y+6)===e;
+  }));
+  await capture(p,label+'save');
+  assert.equal(await panel.locator('button[type=submit]').count(),1);
+  await submit.click();
+  await ready(x);
+  await p.waitForTimeout(370);
+  assert.match(await x.innerText(),/Permission saved\./);
+  assert.match(await x.innerText(),/12\/18\/2026 10:23/);
+  assert.equal(await panel.count(),0);
+  assert.deepEqual(await p.evaluate(()=>[AgentAuthorization.getActive().length,ScheduleEngine.getAll().length,
+    sends.length,AgentAuthorization.getActive()[0].useCount]),[1,0,0,0]);
+  await capture(p,label+'resumed');
+  await confirm(x);await capture(p,label+'created');
+  await click(x,'schedules');
+  const rows=await records(p);
+  assert.equal(rows.length,5);assert.equal(new Set(rows.map(s=>s.id)).size,5);
+  assert.equal(new Set(rows.map(s=>s.authId)).size,1);
+  assert.deepEqual(rows.map(s=>s.address).sort(),addresses);
+  assert.ok(rows.every(s=>s.documentPayment?.terms.documentProof&&s.amount==='0.02'&&s.token==='USDC'&&
+    s.type==='payment'&&s.freq==='once'&&s.network==='Arc_Mainnet'&&Date.parse(s.nextRun)===base+1800000));
+  assert.deepEqual(await p.evaluate(()=>[sends.length,AgentAuthorization.getActive()[0].useCount]),[0,0]);
+  await capture(p,label+'schedule');
+  console.log(JSON.stringify({width,theme,inline:true,afterPermission:{created:0,sends:0},created:rows.length,
+    grantCount:new Set(rows.map(s=>s.authId)).size,lines:rows.map(s=>s.id.slice(-8)),principal:'0.1',due:rows[0].nextRun}));
+}
+
+
+async function permissionBoundaries(){
+  const panel=p=>p.locator('#aut-messages > #aut-permissions');
+  const open=async(p,x)=>{
+    await click(x,'permissions');
+    await panel(p).locator('[data-action=new]').click();
+    return panel(p);
+  };
+  const save=async q=>q.locator('button[type=submit]').click();
+  const blank=()=>setup(390,undefined,false);
+  {
+    const context=await browser.newContext({viewport:{width:1280,height:940},timezoneId:'America/Sao_Paulo',serviceWorkers:'block'});
+    try{
+      const a=await setup(1280,context,false),x=await upload(a);
+      await click(x,'schedule');await click(x,'m30');
+      const panelA=await open(a,x);
+      const b=await setup(1280,context,false);
+      const history=b.locator('.aut-hist-item').filter({hasText:'Financial document'}).first();
+      await history.click();
+      const y=b.locator('#aut-messages .aut-doc').first().locator('..');
+      const panelB=await open(b,y);
+      await Promise.all([save(panelA),save(panelB)]);
+      const pages=[a,b];
+      const winner=await Promise.race(pages.map(async p=>{
+        await p.locator('.aut-doc [data-pay=confirm]').waitFor();
+        return p;
+      }));
+      const loser=winner===a?b:a;
+      await panel(loser).getByText(/already saved|exists/).waitFor();
+      await panel(loser).locator('[data-action=close]').click();
+      await ready(x);await ready(y);
+      for(const page of pages){
+        assert.equal(await page.evaluate(()=>AgentAuthorization.getAll().length),1);
+        assert.equal((await records(page)).length,0);
+      }
+      await b.reload();await init(b,false);
+      await history.click();await ready(y);
+      assert.match(await y.innerText(),/12\/18\/2026 10:23/);
+      await capture(b,'after-scoped-refresh');
+      await Promise.all([click(x,'confirm'),click(y,'confirm')]);
+      for(const card of [x,y])await card.locator('[data-pay=schedules]').waitFor();
+      for(const page of pages){
+        const rows=await page.evaluate(()=>{ScheduleEngine.reload();return ScheduleEngine.getAll();});
+        assert.equal(rows.length,5);assert.equal(new Set(rows.map(r=>r.authId)).size,1);
+        assert.equal(await page.evaluate(()=>sends.length),0);
+      }
+      console.log('Two tabs, competing scope saves, reload with live revalidation, concurrent confirmations · one permission, five records');
+    }finally{await context.close();}
+  }
+  for(const scenario of ['session','wallet','chat','delayed']){
+    const p=await blank(),x=await upload(p);
+    await click(x,'execute');
+    const q=await open(p,x);
+    if(scenario==='chat'){
+      await q.locator('[name=dailyLimit]').fill('0.100001');
+      await talk(p,'Não execute, apenas me mostre o total.',/0\.10 USDC/);
+      assert.equal(await q.locator('[name=dailyLimit]').inputValue(),'0.100001');
+      await save(q);await ready(x);
+      assert.equal(await p.evaluate(()=>AgentAuthorization.getActive().length),1);
+    }else{
+      await p.evaluate(()=>{
+        const status=CircleAgent.getStatus;
+        CircleAgent.getStatus=()=>new Promise(resolve=>{window.releaseReview=()=>resolve(status());});
+      });
+      await save(q);await p.waitForFunction(()=>!!window.releaseReview);
+      if(scenario==='session'){
+        await p.evaluate(()=>{AuthManager.isAuthenticated=()=>false;releaseReview();});
+        await q.getByText(/Session expired/).waitFor();
+      }else if(scenario==='wallet'){
+        await p.evaluate(()=>{CircleAgent.peekAddress=()=>'0x'+'9'.repeat(40);dispatchEvent(new Event('agent:identity'));releaseReview();});
+      }else{
+        await p.evaluate(()=>autonomaNewChat());
+        await p.evaluate(()=>releaseReview());
+      }
+      if(scenario!=='session')await q.waitFor({state:'detached'});
+      assert.equal(await p.evaluate(()=>AgentAuthorization.getAll().length),0);
+    }
+    assert.equal((await records(p)).length,0);
+    assert.equal(await p.evaluate(()=>sends.length),0);
+    console.log('Context verified',scenario);
+    await p.close();
+  }
+
+  {
+    const p=await blank(),x=await upload(p);
+    await click(x,'execute');
+    const q=await open(p,x);
+    await at(p,base+91000);await save(q);await ready(x);
+    await at(p,base+201000);
+    const due=base+261000;
+    assert.equal((await records(p)).length,0);
+    await confirm(x);
+    assert.ok((await records(p)).every(r=>Date.parse(r.nextRun)===due));
+    await at(p,due-1);
+    assert.equal(await p.evaluate(async()=>(await AgentScheduleExecutor.tickNow()).processed),0);
+    await at(p,due);
+    const tick=await p.evaluate(()=>AgentScheduleExecutor.tickNow());
+    assert.equal(tick.executed,5,JSON.stringify(tick));
+    await p.evaluate(()=>AgentScheduleExecutor.tickNow());
+    const counters=await p.evaluate(()=>{
+      const a=AgentAuthorization.getAll()[0];
+      return [sends.length,new Set(sends.map(s=>s.to)).size,a.usedSpending,a.useCount,Object.keys(a.holds||{}).length];
+    });
+    assert.deepEqual(counters,[5,5,'0.1',5,0]);
+    console.log('Scoped Execute Now · 91s in form + 110s on summary + 60s from confirmation',counters);
+    await capture(p,'scoped-execute');
+    await p.close();
+  }
+  {
+    const p=await blank(),x=await upload(p);
+    await click(x,'schedule');await click(x,'m30');
+    const q=await open(p,x);
+    await q.locator('[data-action=back]').click();
+    await q.waitFor({state:'detached'});
+    await click(x,'permissions');await q.locator('[data-action=close]').click();
+    await q.waitFor({state:'detached'});
+    assert.deepEqual(await p.evaluate(()=>[AgentAuthorization.getAll().length,sends.length,ScheduleEngine.getAll().length]),[0,0,0]);
+    await open(p,x);
+    await q.locator('[name=maxUses]').fill('4');
+    await p.evaluate(()=>{dispatchEvent(new Event('agent:permissions'));dispatchEvent(new Event('autonoma:identity'));});
+    assert.equal(await q.locator('[name=maxUses]').inputValue(),'4');
+    await save(q);
+    await x.getByText(/Insufficient transaction allowance/).last().waitFor();
+    assert.equal(await x.locator('[data-pay=confirm]').count(),0);
+    assert.equal(await p.evaluate(()=>AgentAuthorization.getActive()[0].maxUses),4);
+    await capture(p,'four-of-five');
+    await click(x,'permissions');await q.locator('[data-action=edit0]').click();
+    await q.locator('[name=maxUses]').fill('5');
+    await at(p,base+1800001);await save(q);
+    await x.getByText(/scheduled time has passed/).waitFor();
+    await click(x,'h1');await ready(x);
+    assert.deepEqual(await p.evaluate(()=>[AgentAuthorization.getAll().length,sends.length,ScheduleEngine.getAll().length]),[1,0,0]);
+    await capture(p,'time-reselected');
+    console.log('Close, Cancel, identity refresh, four of five, explicit limit edit, expired time reselected without regrant');
+    await p.close();
+  }
+  {
+    const p=await blank(),x=await upload(p);
+    await click(x,'execute');
+    const q=await open(p,x);
+    const y=await upload(p,csv('0.03'),'other.csv');
+    await q.waitFor({state:'detached'});
+    await click(y,'execute');await open(p,y);
+    assert.equal(await q.locator('[name=maxSpending]').inputValue(),'0.15');
+    await save(q);await ready(y);
+    assert.equal(await x.locator('[data-pay=confirm]').count(),0);
+    await click(x,'permissions');await q.locator('[data-action=new]').click();
+    assert.equal(await q.locator('[name=maxSpending]').inputValue(),'0.1');
+    await p.evaluate(()=>autonomaNewChat());
+    assert.equal(await q.count(),0);
+    assert.deepEqual(await p.evaluate(()=>[AgentAuthorization.getAll().length,sends.length,ScheduleEngine.getAll().length]),[1,0,0]);
+    console.log('Bound to source · no crossover between files or chats');
+    await p.close();
+  }
+  for(const mode of ['recurring','payroll']){
+    const p=await blank(),x=await upload(p),repeat=mode==='recurring';
+    await click(x,mode);
+    await fields(x,'date').fill('2026-12-20');await fields(x,'time').fill('14:15');
+    if(repeat)await fields(x,'max').fill('3');
+    else{await fields(x,'period').fill('2026-12');await fields(x,'reference').fill('Review');}
+    await click(x,'calculate');
+    const q=await open(p,x);
+    assert.equal(await q.locator('[value=recurring]').isChecked(),repeat);
+    assert.equal(await q.locator('[name=maxUses]').inputValue(),repeat?'15':'5');
+    assert.equal(await q.locator('[name=maxSpending]').inputValue(),repeat?'0.3':'0.1');
+    await save(q);await ready(x);await capture(p,'scoped-'+mode);
+    await confirm(x);
+    const rows=await records(p);
+    assert.equal(rows.length,5);
+    assert.ok(rows.every(r=>r.documentPayment.terms.mode===mode&&r.maxEx===(repeat?3:1)));
+    assert.equal(await p.evaluate(()=>sends.length),0);
+    console.log(mode,'scoped',rows.length,rows[0].maxEx);
+    await p.close();
+  }
+}
+
 let page;
 try{
+  await permissionBoundaries();
   for(const width of (process.env.DOC_QUICK?[1280]:[320,360,390,430,768,1024,1440,1920])){
     page=await setup(width);
     for(const t of ['dark','light'])await check(page,width,t);
 
     await page.close();
+    for(const t of ['dark','light']){
+      page=await setup(width,undefined,false);
+      await permissionFlow(page,width,t);
+      await page.close();
+    }
   }
 
   await timing('execute');await timing('now');

@@ -478,3 +478,166 @@ describe('Individual handoff from an imported document',()=>{
     expect(db.records).toHaveLength(0);
   });
 });
+
+describe('Document-scoped authorization and explicit handoff',()=>{
+  const begin=async(overrides={},change=()=>{})=>{
+    const x=instance(5,{mode:'once',...overrides});
+    x.d.mode='schedule';change(x);
+    const cal=x.b.shortcut('now',x.d.zone,x.db.clock);
+    const first=await x.b.review(x.d,cal);
+    const rules=x.b.permission(first);
+    const review=()=>x.b.review(x.d,cal);
+    return {...x,cal,first,review,rules};
+  };
+  it('keeps a single-use permit intact, previews only the five payments and reuses a covering authorization',async()=>{
+    const x=await begin();
+    expect(x.first.issue).toMatch(/only one payment/);
+    expect(x.rules).toMatchObject({mode:'automation',maxUses:5,maxSpending:'0.1',maxPerTx:'0.02',
+      allowedRecipients:x.d.rows.map(r=>r.addr),allowedTokens:['USDC'],allowedNetworks:['Arc Mainnet'],
+      allowedOperations:['payment','scheduled']});
+    expect(x.rules.automationId).toMatch(/^doc1\.[a-f0-9]{64}$/);
+    expect(x.az.getActive()).toHaveLength(1);
+    const scoped=x.az.configure(x.rules);
+    expect(()=>x.az.configure(x.rules)).toThrow(/already saved/);
+    expect(x.az.getActive().find(g=>g.id===x.auth.id)).toMatchObject({maxUses:1,useCount:0,mode:'once'});
+    expect((await x.review()).terms.grant).toBe(scoped.id);
+    expect(x.db.records).toHaveLength(0);
+    expect(x.db.calls).toHaveLength(0);
+    const y=await begin({mode:'custom'});
+    expect(y.first.terms.grant).toBe(y.auth.id);
+    expect(y.first.terms.documentScope).toBeUndefined();
+  });
+  it.each([
+    [{maxUses:4},/transaction allowance/],[{maxSpending:'0.099999'},/total allowance/],
+    [{dailyLimit:'0.09'},/daily allowance/],[{maxPerTx:'0.019'},/Per-transaction/],
+    [{allowedOperations:['payment']},/Scheduled payments/],
+    [{allowedRecipients:grant.allowedRecipients.slice(0,4)},/Recipient not covered/],
+    [{expiresAt:Date.parse('2026-12-16T15:00:01Z')},/before the scheduled/]
+  ])('names the missing coverage %j',async(overrides,reason)=>{
+    const x=await begin({mode:'custom',...overrides});
+    expect(x.first.issue).toMatch(reason);
+    expect(x.db.calls).toHaveLength(0);expect(x.auth.useCount).toBe(0);
+  });
+  it.each(['address','line','token','amount','conversation','document','frequency','payroll'])('binds the reviewed %s',async key=>{
+    const x=await begin({},({d})=>{d.rows[2].addr=d.rows[0].addr;d.rows[2].amount='0.010001';});
+    expect(x.rules.allowedRecipients).toHaveLength(4);
+    expect(x.rules.maxSpending).toBe('0.090001');
+    const g=x.az.configure(x.rules);
+    expect((await x.review()).issue).toBeFalsy();
+    if(key==='address')x.d.rows[4].addr=x.d.rows[1].addr;
+    if(key==='line')x.d.rows.reverse();
+    if(key==='token')x.d.rows[0].token='EURC';
+    if(key==='amount')x.d.rows[0].amount='0.01';
+    if(key==='conversation')x.d.chatId+='-B';
+    if(key==='document')x.d.documentId+='-B';
+    if(key==='frequency'){x.d.mode='recurring';x.cal.freq='weekly';x.cal.max=2;}
+    if(key==='payroll'){x.d.mode='payroll';x.d.reference='Other';}
+    const changed=await x.review();
+    expect(changed.issue).toBeTruthy();
+    expect(changed.coverage.automationId).not.toBe(g.automationId);
+    const opts={authId:g.id,operation:'payment',amount:'0.01',destination:x.d.rows[0].addr,asset:'USDC',
+      network:'Arc Mainnet',contract:x.rules.allowedContracts[0]};
+    for(const variant of [{},{checkingPolicy:true},{scheduled:true},{scheduled:true,documentScope:changed.coverage.automationId}])
+      expect(x.az.preview({...opts,...variant}).valid).toBe(false);
+  });
+  it('serializes 100 concurrent confirmations and consumes each proof only at verified settlement',async()=>{
+    const x=await begin();
+    const g=x.az.configure(x.rules),r=await x.review();
+    const results=await Promise.all(Array.from({length:100},()=>x.b.schedule(x.d,r,()=>true)));
+    expect(results.filter(s=>s.created===5)).toHaveLength(1);
+    expect(results.filter(s=>s.skipped===5)).toHaveLength(99);
+    expect(x.db.records).toHaveLength(5);
+    expect(new Set(x.db.records.map(s=>s.id)).size).toBe(5);
+    const counters=()=>x.az.getAll().find(a=>a.id===g.id);
+    expect(counters().useCount).toBe(0);expect(x.db.calls).toHaveLength(0);
+    x.db.clock+=60000;await x.ex.tickNow();await x.ex.tickNow();
+    expect(x.db.calls).toHaveLength(5);
+    expect(new Set(x.db.calls.map(s=>s.executionId)).size).toBe(5);
+    expect(counters()).toMatchObject({useCount:5,usedSpending:'0.1',status:'depleted',holds:{}});
+  });
+  it('refuses remote outages or an unverified account even with a local covering grant',async()=>{
+    const x=await begin({mode:'custom'});
+    x.s.AgentSync={required:()=>true,remote:()=>false,refresh:async()=>false};
+    expect((await x.review()).issue).toMatch(/sync/i);
+    x.s.AgentSync.refresh=async()=>{throw Error('Synthetic disconnect');};
+    expect((await x.review()).issue).toMatch(/sync/i);
+    expect(x.auth.useCount).toBe(0);
+  });
+  it('does not use a stale grant after a change between review and confirmation',async()=>{
+    const x=await begin(),g=x.az.configure(x.rules),r=await x.review();
+    x.az.revokeAuthorization(g.id,'test');
+    await expect(x.b.schedule(x.d,r,()=>true)).rejects.toThrow();
+    expect(x.db.records).toEqual([]);
+  });
+  it('restores line membership and rejects tampering at execution',async()=>{
+    const x=await begin();
+    x.az.configure(x.rules);await x.b.schedule(x.d,await x.review(),()=>true);
+    const y=instance(5,{},x.db);
+    y.db.records[0].documentPayment.terms.documentProof.path[0]='0'.repeat(64);
+    y.db.clock+=60000;await y.ex.tickNow();
+    expect(y.db.calls).toHaveLength(4);
+    expect(y.db.calls.some(s=>s.destination===y.db.records[0].address)).toBe(false);
+  });
+
+  it('checks signer wire data against the original SQLite coordinator and actual ERC-20 parameters',async()=>{
+    const {Miniflare}=await import('miniflare');
+    const {reserveTransfer}=await import('../functions/lib/agent-ledger.mjs');
+    const {coordinate,digest}=await import('../functions/lib/agent-state.mjs');
+    const mf=new Miniflare({modules:true,scriptPath:'workers/agent-state-preview/index.mjs',
+      compatibilityDate:'2025-04-01',durableObjects:{STATE:{className:'AgentStatePreview',useSQLite:true}}});
+    try{
+      const env={GATEWAY_ENV:'preview',AGENT_STATE_PREVIEW:await mf.getDurableObjectNamespace('STATE')};
+      const x=await begin(),grantId='srv-'+crypto.randomUUID(),request=new Request('https://fixture.invalid/');
+      const session={userId:x.s.user,token:x.s.session,user:{circleWalletAddress:address(5),circleWalletId:'wallet-a'}};
+      const command=c=>coordinate(env,session,request,c);
+      const rules={...x.rules,expiresAt:Date.now()+86400000,validFrom:x.db.clock};
+      const create={action:'configure',id:grantId,rules,revision:0};
+      const {grant}=await command(create);
+      await expect(command(create)).rejects.toThrow();
+      expect((await command({action:'permissions'})).grants).toHaveLength(1);
+      const remote=x.az.project(grant);
+      x.s.AgentSync={remote:()=>true,project:()=>[remote],refresh:async()=>true};
+      await x.b.schedule(x.d,await x.review(),()=>true);
+      x.db.clock+=60000;await x.ex.tickNow();
+      expect(x.db.calls).toHaveLength(5);
+      const requests=[];
+      x.s.SecureSignerProvider=undefined;
+      x.s.fetch=async(path,req)=>{
+        if(path.endsWith('/authorize'))requests.push(JSON.parse(req.body));
+        return {ok:true,json:async()=>({ok:true,authorizationProof:'fixture'})};
+      };
+      vm.runInContext(readFileSync('shared/secureSignerProvider.js','utf8'),x.s);
+      for(const send of x.db.calls)
+        await x.s.SecureSignerProvider.broadcast(null,x.provider,{chainId:5042},{...send,checkPermission:()=>true});
+      expect(requests).toHaveLength(5);
+      const contractAddress=x.rules.allowedContracts[0];
+      const descriptor=p=>({contractAddress,abiFunctionSignature:'transfer(address,uint256)',
+        abiParameters:[p.destination,p.request.amount],value:'0'});
+      const reserve=(p,who=session)=>reserveTransfer(env,request,who,p,descriptor(p),{[contractAddress]:'USDC'});
+      const [p,b]=requests;
+      expect(p.documentProof).toEqual(x.db.calls[0].documentProof);
+      for(const altered of [
+        {documentProof:null},{documentProof:b.documentProof},
+        {destination:b.destination},{executionId:p.executionId.replace('|o1','|o2')},
+        {executionId:x.rules.automationId+'|o1.p1'},{executionId:b.executionId},
+        {executionId:p.executionId.replace('o1','o01')},{scheduled:false},{recurring:true},
+        {amount:'0.01',request:{...p.request,amount:'10000'}},{amount:'0.1',request:{...p.request,amount:'100000'}}
+      ])await expect(reserve({...p,...altered})).rejects.toThrow();
+      await expect(reserve(p,{...session,userId:'other'})).rejects.toThrow();
+      const read=async()=>(await command({action:'permissions'})).grants[0];
+      expect((await read()).holds).toEqual({});
+      await Promise.all(Array.from({length:100},(_,i)=>reserve(requests[i%5])));
+      const pending=await read();
+      expect(Object.keys(pending.holds)).toHaveLength(5);
+      expect(pending.useCount).toBe(0);
+      for(const [i,r] of requests.entries()){
+        const op={grantId,id:r.executionId,requestHash:await digest(descriptor(r))};
+        await command({...op,action:'claim'});
+        await expect(command({...op,action:'claim'})).rejects.toThrow();
+        await command({...op,action:'resolve',txHash:ethers.toBeHex(100+i,32),result:'confirmed'});
+        await expect(reserve(r)).rejects.toThrow();
+      }
+      expect(await read()).toMatchObject({useCount:5,usedSpending:'0.1',holds:{},status:'depleted'});
+    }finally{await mf.dispose();}
+  });
+});

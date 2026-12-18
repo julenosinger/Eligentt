@@ -86,29 +86,95 @@
       s.chainId===5042&&addr&&s.walletAddress.toLowerCase()===addr.toLowerCase(),'Verify your individual Circle wallet.');
     return {address:addr.toLowerCase(),walletId:s.walletId,user:s.userId};
   }
-  function authorize(rows,cal,id,scheduled,automationId){
+  // One existing automation grant, one reviewed leaf per Schedule ID. The
+  // coordinator sees only the root. Pages verifies inclusion against the ABI.
+  async function coverage(d,rows,cal,owner) {
+    const source=await digest([d.scope,owner.user,owner.walletId,d.chatId,d.documentId]);
+    const selected=d.rows.flatMap((r,i)=>r.selected===false?[]:[i+1]);
+    const cycles=count(cal)||0;
+    const plan=[d.mode,cal.freq,cycles,cal.interval||1,cal.zone,cal.end||'',clean(d.period),clean(d.reference)];
+    const leaves=await Promise.all(rows.map(async(r,i)=>{
+      const id='SCH_DOC_'+await digest([source,selected[i]]);
+      const contract=w.AgentScheduleExecutor.circleToken(r.token).address.toLowerCase();
+      return digest(['document-payment-v1',plan,id,r.addr,r.token,contract,String(F.atomic(r.amount,F.units[r.token]))]);
+    }));
+    let level=leaves;
+    const paths=rows.map(()=>[]);
+    for(let stride=1;level.length>1;stride*=2){
+      for(let i=0;i<paths.length;i++){
+        const j=Math.floor(i/stride);
+        const peer=level[j%2?j-1:j+1];
+        if(peer)paths[i].push(peer);
+      }
+      const next=[];
+      for(let j=0;j<level.length;j+=2)
+        next.push(level[j+1]?digest([level[j],level[j+1]].sort()):level[j]);
+      level=await Promise.all(next);
+    }
+    return {automationId:'doc1.'+level[0],plan,paths};
+  }
+  async function verifyLine(s,t){
+    const {plan,path}=t.documentProof,r=t.rows[0];
+    requireThat(JSON.stringify(plan)===JSON.stringify([t.mode,t.cal.freq,count(t.cal)||0,t.cal.interval||1,
+      t.cal.zone,t.cal.end||'',t.period,t.reference]),'Reviewed schedule changed.');
+    let node=await digest(['document-payment-v1',plan,s.id,r.addr,r.token,t.contracts[0].toLowerCase(),String(F.atomic(r.amount,F.units[r.token]))]);
+    for(const peer of path)node=await digest([node,peer].sort());
+    requireThat(t.documentScope==='doc1.'+node,'Payment not covered by this document permission.');
+  }
+  // Caps are metered in token units by the existing coordinator. Never display
+  // this shared allowance as an estimated price or an aggregated USD value.
+  function permission(review){
+    const {terms:t,coverage:scope}=review,cal=t.cal,n=count(cal)||1;
+    const units=t.rows.map(r=>F.atomic(r.amount,18));
+    const total=units.reduce((a,b)=>a+b,0n),max=units.reduce((a,b)=>a>b?a:b);
+    const start=Date.parse(cal.startAt);
+    const days=({daily:1,weekly:7,biweekly:14,monthly:31,custom:cal.interval})[cal.freq]||1;
+    const through=cal.end?Date.parse(cal.end+'T23:59:59Z'):start+days*(n-1)*day;
+    const expiresAt=Math.ceil((Math.max(start,through)+day)/60000)*60000;
+    requireThat(Number.isSafeInteger(n*t.rows.length)&&Number.isFinite(new Date(expiresAt).getTime()),'Check the schedule duration.');
+    return {mode:'automation',automationId:scope.automationId,allowedNetworks:['Arc Mainnet'],
+      allowedOperations:['payment','scheduled',...(cal.freq==='once'?[]:['recurring'])],
+      allowedTokens:[...new Set(t.rows.map(r=>r.token))],allowedRecipients:[...new Set(t.rows.map(r=>r.addr))],
+      allowedContracts:[...new Set(t.contracts.map(x=>x.toLowerCase()))],expiresAt,
+      maxPerTx:F.format(max,18),maxUses:t.rows.length*n,maxSpending:F.format(total*BigInt(n),18)};
+  }
+  function authorize(rows,cal,id,scheduled,automationId,documentScope){
     const az=w.AgentAuthorization;
-    const auths=az.getActive().filter(a=>(!a.validFrom||a.validFrom<=Date.now())&&(!id||a.id===id)&&(!a.automationId||a.automationId===automationId)&&
-      (!scheduled||a.allowScheduled)&& (cal.freq==='once'||a.allowRecurring));
+    const auths=az.getActive().filter(a=>(!a.validFrom||a.validFrom<=Date.now())&&(!id||a.id===id)&&
+      (!w.AgentSync?.remote?.()||a.remote)&&(!a.automationId||a.automationId===automationId||
+        (documentScope&&a.automationId===documentScope)));
+    if(documentScope)auths.sort((a,b)=>Number(b.automationId===documentScope)-Number(a.automationId===documentScope));
+    let specific;
     let reason='Review payment'+(scheduled?' and scheduled':'')+(cal.freq!=='once'?' and recurring':'')+' permissions.';
-    for(const g of auths){
+    const eligible=auths.filter(g=>g.allowPayments);
+    if(eligible.length&&scheduled&&!eligible.some(g=>g.allowScheduled))reason='Scheduled payments not permitted.';
+    else if(eligible.length&&cal.freq!=='once'&&!eligible.some(g=>g.allowRecurring))reason='Permission required for recurring payments.';
+    for(const g of eligible){
+      if(documentScope&&auths[0]!==g&&auths[0]?.automationId===documentScope&&!specific)specific=reason;
+      if(scheduled&&!g.allowScheduled||cal.freq!=='once'&&!g.allowRecurring)continue;
+      if(scheduled&&g.expiresAt<=Date.parse(cal.startAt)){reason='Permission expires before the scheduled time.';continue;}
+      if(g.mode==='once'&&(rows.length>1||cal.freq!=='once')){
+        reason='One-time permission covers only one payment. Review a document permission.';continue;
+      }
       let used=0n,valid=true;
       for(const [i,r] of rows.entries()){
         const result=az.preview({operation:'payment',authId:g.id,amount:r.amount,asset:r.token,destination:r.addr,
-          scheduled,network:'Arc Mainnet',contract:w.AgentScheduleExecutor.circleToken(r.token).address});
-        if(!result.valid){reason=result.reason;valid=false;break;}
-        // The permission engine meters the grant across its allowed assets.
-        // Do not present this accounting counter as an aggregated currency.
+          scheduled,documentScope,network:'Arc Mainnet',contract:w.AgentScheduleExecutor.circleToken(r.token).address});
+        if(!result.valid){
+          reason=/Destination not/.test(result.reason)?'Recipient not covered · payment '+(i+1)+'.':result.reason;
+          valid=false;break;
+        }
         used+=F.atomic(r.amount,18);
         const a=result.allowance;
-        if([a.remaining,a.dailyRemaining].some(v=>v!=null&&used>F.atomic(v,18))||
-          a.usesRemaining!=null&&a.usesRemaining<=i||g.mode==='once'&&(rows.length>1||cal.freq!=='once')){
-          reason='Insufficient permission for the remaining payments.';valid=false;break;
-        }
+        if(a.usesRemaining!=null&&a.usesRemaining<=i)reason='Insufficient transaction allowance. Review '+rows.length+' payments.';
+        else if(a.remaining!=null&&used>F.atomic(a.remaining,18))reason='Insufficient total allowance.';
+        else if(a.dailyRemaining!=null&&used>F.atomic(a.dailyRemaining,18))reason='Insufficient daily allowance.';
+        else continue;
+        valid=false;break;
       }
       if(valid)return g;
     }
-    throw Error(reason);
+    throw Error(specific||reason);
   }
   function fundsFor(rows,reviews){
     const amounts=F.totals(rows);
@@ -141,19 +207,27 @@
     const rows=rowsOf(d.rows),cal=selectedTime||calendar(d),scheduled=!!cal.startAt;
     const session=w.AuthManager?.getSessionToken?.();
     const owner=await wallet(d.scope);
-    await w.AgentSync?.refresh();
+    let syncFailed=false;
+    try{
+      await w.AgentSync?.refresh();
+      syncFailed=!!w.AgentSync?.required?.()&&!w.AgentSync.remote();
+    }catch{syncFailed=true;}
     const pay=rows.map(r=>[r.addr,r.token,r.amount]);
     const fingerprint=await digest([owner.user,owner.walletId,5042,pay,d.mode,cal.startAt,cal.freq,cal.interval,d.repeat||'']);
     const id='SQ_'+fingerprint;
     const previous=ScheduleEngine.getAll().find(s=>s.batch?.fingerprint===fingerprint&&s.id!==d.replace);
     if(previous)return {existing:previous.id};
     let grant,issue;
-    try{grant=authorize(rows,cal,null,scheduled,id);}
+    const scope=scheduled&&d.chatId&&d.documentId?await coverage(d,rows,cal,owner):null;
+    try{
+      requireThat(!syncFailed,'Permission synchronization failed. Retry before continuing.');
+      grant=authorize(rows,cal,null,scheduled,id,scope?.automationId);
+    }
     catch(e){issue=e.message;}
     const results=[];
     for(let i=0;i<rows.length;i+=4){
       results.push(...await Promise.all(rows.slice(i,i+4).map(r=>w.AIWallet.reviewPayment({token:r.token,
-        amount:r.amount,to:r.addr,authId:grant?.id,startAt:cal.startAt}))));
+        amount:r.amount,to:r.addr,authId:grant?.id,startAt:cal.startAt,documentScope:scope?.automationId}))));
       requireThat(d.scope===F.scope(),'Identity changed.');
     }
     requireThat(session===w.AuthManager?.getSessionToken?.()&&w.AuthManager.isAuthenticated(),'Session changed. Review again.');
@@ -167,9 +241,10 @@
     }
     const terms={owner,rows,cal,mode:d.mode,chain:5042,scope:d.scope,documentId:d.documentId,chatId:d.chatId,
       name:clean(d.name)||'Circle payments',reference:clean(d.reference),period:clean(d.period),fingerprint,
+      ...(scope&&grant?.automationId===scope.automationId?{documentScope:scope.automationId}:{}),
       grant:grant?.id,revision:grant?.revision||0,expiresAt:grant?.expiresAt,
       gas:results.map(r=>String(r.estimate.cost)),contracts:rows.map(r=>w.AgentScheduleExecutor.circleToken(r.token).address)};
-    return {id,terms,money,issue,seal:await digest(terms),uses:grant?.maxUses,limit:grant?.maxSpending};
+    return {id,terms,money,issue,coverage:scope,seal:await digest(terms),uses:grant?.maxUses,limit:grant?.maxSpending};
   }
   // Never derive a row identity from the payee alone. The same payee may
   // legitimately appear twice. The server reads the prefix as automationId.
@@ -221,6 +296,11 @@
     const records=await Promise.all(t.rows.map(async (r,i)=>{
       const line=lines[i],fingerprint=await digest([source,line]),id='SCH_DOC_'+fingerprint;
       const row={...r,rowId:1},terms={...t,source,line,fingerprint,rows:[row],contracts:[t.contracts[i]],gas:[t.gas[i]]};
+      if(t.documentScope){
+        const {automationId,plan,paths}=checked.coverage;
+        requireThat(automationId===t.documentScope,'Permission changed. Review the document.');
+        terms.documentProof={plan,path:paths[i]};
+      }
       const title=t.name==='Circle payments'?(t.mode==='payroll'?'Payroll':'Doc Payment'):t.name;
       return {id,intentId:id,scope:t.scope,type:'payment',createdBy:'autonoma_doc',executor:'agent',agentExecution:true,
         authId:t.grant,agentAddress:t.owner.address,name:title+' to '+r.addr.slice(0,6)+'…',
@@ -362,6 +442,7 @@
       s.network==='Arc_Mainnet'&&s.executor==='agent'&&s.type==='payment'&&s.agentExecution&&
       (!t.cal.startAt||s.nextRun===(s.execCount?next(t.cal,s.executionHistory[0].due,s.execCount):t.cal.startAt))&&
       b.seal===await digest(t),'Reviewed terms changed. Check Schedule.');
+    if(t.documentScope)await verifyLine(s,t);
     const owner=await wallet(t.scope);
     requireThat(JSON.stringify(owner)===JSON.stringify(t.owner),'Circle identity changed.');
   }
@@ -381,6 +462,6 @@
     }
     return persist(s);
   }
-  w.AgentDocumentBatch=Object.freeze({schedule,shortcut,stateOf,rowsOf,when,calendar,count,next,authorize,review,fundsFor,task,
+  w.AgentDocumentBatch=Object.freeze({schedule,shortcut,wallet,permission,stateOf,rowsOf,when,calendar,count,next,authorize,review,fundsFor,task,
     current,persist,serial,commit,control,uncertain,verify,complete});
 })(window);
