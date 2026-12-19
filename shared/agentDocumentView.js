@@ -75,16 +75,26 @@
     let d=display.edits?structuredClone(display.edits):original(),version=0,review=null,busy=false,mode='summary',detail='',warning='';
     const valid=()=>host.isConnected&&ctx.current()&&doc.scope===F.scope()&&d.chatId===ctx.chatId&&d.documentId===id;
     if(display.scheduleResult||display.batchId)doc.locked=true;
-    function save(){
+    const states=['summary','pick','form','edit','review','cancelled','other'];
+    const ui=display.documentView;
+    if(ui?.version===1&&!doc.locked&&states.includes(ui.mode))mode=ui.mode;
+    let beforeEdit=mode==='edit'?ui?.beforeEdit:null;
+    const R=ctx.R,trail=structuredClone(ui?.trail||[]);
+    function save(pending){
+      // The view stores navigation and normalized input only. A confirmation
+      // cannot be restored without a fresh review for this account.
+      display.documentView={version:1,mode:states.includes(mode)?mode:'summary',
+        trail:structuredClone(trail),beforeEdit:mode==='edit'?structuredClone(beforeEdit):undefined};
+      display.editedAt=Date.now();
       display.edits=display.batchId?undefined:structuredClone(d);
       // Only retain the user's time choice. Live permissions, callbacks and
       // the review seal are always obtained again after a chat is restored.
-      if(mode==='confirm'&&review&&!doc.locked)display.reviewTime=structuredClone(review.terms.cal);
+      if(pending)display.reviewTime=structuredClone(pending);
+      else if(mode==='confirm'&&review&&!doc.locked)display.reviewTime=structuredClone(review.terms.cal);
       else delete display.reviewTime;
       ctx.save();
     }
-    let beforeEdit;
-    const R=ctx.R,trail=[];
+
     const local=(at,zone)=>new Intl.DateTimeFormat('en-US',{timeZone:zone,month:'2-digit',day:'2-digit',
       year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(at)).replace(',','');
     const back=()=>button('back','Back',false,'arrow-left');
@@ -116,6 +126,14 @@
         R.row('· Arc Mainnet',totals.length===1?totals[0][1]:total,'purple')+
         (repeated?'<p>Repeated address. Each selected row is a separate payment. Check every line.</p>':'');
       const badge={text:label,cls:'live'};
+      if(mode==='resume'&&display.reviewTime){
+        const cal=display.reviewTime;
+        const timing=cal.shortcut==='now'?'60 seconds after confirmation':local(cal.startAt,cal.zone);
+        return R.card(R.head('calendar-event','Schedule Summary',badge),breakdown+
+          '<details><summary>'+R.row('Scheduled for',timing,'blue')+'</summary>'+rowsHTML(rows)+'</details>'+
+          '<p>Check the wallet, time and authorization again before scheduling.</p>'+note,
+          actions(button('recheck','Review payments',true),back()));
+      }
       if(mode==='pick'){
         return R.intro('When should I schedule '+(n===1?'this payment':'these <strong>'+n+'</strong> payments')+'?')+
           R.card(R.head('calendar-event','Schedule Batch',badge),breakdown+note,
@@ -155,14 +173,11 @@
     }
     function show(){
       if(!host.isConnected)return;
-      if(!valid()){
-        host.innerHTML='<p>Account or network changed. Reopen this conversation.</p>';
-        if(summary)summary.hidden=true;
-        return;
-      }
+      if(!valid())return;
+      const restore=w.AgentChatView.hold(host.closest('#aut-messages'));
+      const next=document.createElement('template');
       if(summary)summary.hidden=mode!=='summary'||!!display.batchId||!!display.scheduleResult;
       if(originalTitle)originalTitle.hidden=summary.hidden;
-      const scroller=host.closest('#aut-messages');
       const reset=host.querySelector('.doc-lines')?.scrollTop||0;
       const message=warning?'<p role="status" aria-live="polite">'+safe(warning)+'</p>':'';
       if(display.batchId){
@@ -170,7 +185,7 @@
           const s=B.current(display.batchId),b=s.batch,t=b.terms;
           const paid=b.items.filter(i=>i.status==='confirmed').length;
           const pending=b.items.some(B.uncertain);
-          host.innerHTML='<div class="aut-rc"><div class="aut-rc-body"><b>SEQUENTIAL PAYMENT BATCH</b>'+
+          next.innerHTML='<div class="aut-rc"><div class="aut-rc-body"><b>SEQUENTIAL PAYMENT BATCH</b>'+
             field('Circle AI Smart Wallet',t.owner.address)+field('Network','Arc Mainnet · 5042')+field('Payment total',fmt(F.totals(t.rows)))+
             field('Progress',paid+' of '+t.rows.length+' confirmed')+field('State',(paid&&paid<t.rows.length?'Partial · ':'')+s.status+' · '+b.phase)+
             field('Completed occurrences',s.execCount)+(s.nextRun&&ongoing(s)?field('Next',when(s.nextRun,t.cal.zone)):'')+
@@ -191,34 +206,38 @@
               !pending&&['Cancelled','Failed'].includes(s.status)&&b.items.some(i=>['waiting','prepared','cancelled'].includes(i.status))?
                 button('remaining','Review unsent only'):'',
               !pending&&['Cancelled','Completed','Failed'].includes(s.status)?button('repeat','New separate batch'):'')+'</div>';
-        }catch{host.innerHTML='<p>Batch unavailable for this account. Check Schedule before importing again.</p>'+button('schedules','View Schedule');}
+        }catch{next.innerHTML='<p>Batch unavailable for this account. Check Schedule before importing again.</p>'+button('schedules','View Schedule');}
       }else if(mode==='summary'&&!display.scheduleResult){
-        host.innerHTML=message;
+        next.innerHTML=message;
         if(JSON.stringify(original().rows)!==JSON.stringify(d.rows)){
           try{
             const card=document.createElement('template');
             card.innerHTML=ctx.analysis(B.rowsOf(d.rows));
-            summary.replaceChildren(...card.content.firstElementChild.childNodes);
+            w.AgentChatView.patch(summary,card.content.firstElementChild);
           }catch{
             summary.hidden=true;
-            host.innerHTML+=button('edit','Check edits')+button('discard','Discard edits');
+            next.innerHTML+=button('edit','Check edits')+button('discard','Discard edits');
           }
         }else if(summary.innerHTML!==originalCard)summary.innerHTML=originalCard;
       }else if(mode==='cancelled'){
-        host.innerHTML='<p>Draft cancelled. No payment submitted.</p>'+button('back','Back');
+        next.innerHTML='<p>Draft cancelled. No payment submitted.</p>'+button('back','Back');
       }else if(mode==='other'){
-        host.innerHTML='<div class="aut-rc"><div class="aut-rc-body"><b>'+names[d.mode]+'</b>'+
+        next.innerHTML='<div class="aut-rc"><div class="aut-rc-body"><b>'+names[d.mode]+'</b>'+
           field('Payments',d.rows.length)+field('Destination networks',[...new Set(d.rows.map(r=>r.network))].join(', '))+
           rowsHTML(d.rows)+'<p>Review the destination and route before continuing. No conversion or transfer has been made.</p>'+message+
           '</div>'+actions(button('legacy',d.mode==='crosschain'?'Review cross-chain execution':d.mode==='swap_pay'?'Open Swap':'Continue to review'),button('back','Back'),button('discard','Cancel'))+'</div>';
       }else{
-        try{host.innerHTML=step(message);}
-        catch(e){host.innerHTML=field('Check document',e.message)+button('edit','Edit')+back();}
-        if(busy)for(const el of host.querySelectorAll('input,select,button'))el.disabled=mode==='confirm'||el.dataset.pay!=='back';
+        try{next.innerHTML=step(message);}
+        catch(e){next.innerHTML=field('Check document',e.message)+button('edit','Edit')+back();}
+        if(busy)for(const el of next.content.querySelectorAll('input,select,button'))el.disabled=mode==='confirm'||el.dataset.pay!=='back';
       }
-      const lines=host.querySelector('.doc-lines');if(lines)lines.scrollTop=reset;
-      if(scroller&&mode!=='summary'&&!display.batchId&&mode!=='edit'&&(!ctx.selected||ctx.selected()))
-        scroller.scrollTop=scroller.scrollHeight;
+      const opened=host.querySelector('details')?.open;
+      if(opened&&next.content.querySelector('details'))next.content.querySelector('details').open=true;
+      if(host.dataset.step===mode)w.AgentChatView.patch(host,next.content);
+      else{host.dataset.step=mode;host.replaceChildren(next.content);}
+      const lines=host.querySelector('.doc-lines');
+      if(lines&&lines.scrollTop!==reset)lines.scrollTop=reset;
+      restore();
     }
     function setMode(key){
       d.mode=key;
@@ -283,6 +302,7 @@
       if(busy&&(mode==='confirm'||key!=='back'))return;
       w.AgentPayment?.dismissDocument();
       ctx.select();warning='';
+      if(key==='recheck'&&mode==='resume'&&display.reviewTime)return recheck(display.reviewTime);
       if(key==='queue'){showPage('queue');renderQueue();return;}
       if(key==='schedules'){showPage('schedule');schSetFilter('all');return;}
       if(key==='permissions')return permissions();
@@ -336,7 +356,12 @@
         const clickTime=Date.now();
         busy=true;show();
         const result=await B.schedule(structuredClone(d),review,live,clickTime);
-        if(!live())return;
+        // A user may have switched chats after Schedule accepted the records.
+        // Persist only that result in its owner. Never replay the request.
+        if(!live()){
+          if(ctx.owns?.()){display.scheduleResult=result;delete display.reviewTime;ctx.save();}
+          return;
+        }
         if(result.created||result.skipped)doc.locked=true;
         display.scheduleResult=result;busy=false;review=null;mode='result';save();show();return;
       }
@@ -371,7 +396,7 @@
       if((mode==='pick'&&['now','m30','h1','d1'].includes(key))||(mode==='form'&&key==='calculate')){
         if(d.mode==='payroll'&&(!d.period||!d.reference.trim()))throw Error('Enter a payroll reference and pay period.');
         const cal=mode==='pick'?B.shortcut(key,d.zone):B.calendar(d);
-        busy=true;show();
+        busy=true;save(cal);show();
         const result=await B.review(structuredClone(d),cal);
         if(!live())return;
         busy=false;
@@ -397,7 +422,7 @@
           if(prev){d.mode=prev.method;d.freq=prev.freq;}
           if(mode==='summary'){mode='pick';d.mode='schedule';}
         }
-        busy=false;review=null;
+        busy=false;review=null;save();
         warning=e.message==='time'?'Check date and timezone. Avoid ambiguous or skipped local times.':e.message||'Check the document.';
         show();
       });
@@ -411,9 +436,10 @@
         const read=x=>host.querySelector('[data-field="'+x+'"]').value;
         d.wall=read('date')+'T'+read('time');
       }else if(Object.hasOwn(d,key))d[key]=e.target.value;
+      save();
       if(key==='freq')show();
     };
-    host.onchange=()=>{if(valid()&&!busy)save();};
+
     root.addEventListener('click',event=>{
       const node=event.target.closest('button[data-pay]');
       if(!node||!root.contains(node)||!event.isTrusted)return;
@@ -489,14 +515,23 @@
         return t('Confira o cartão do lote. Nenhum pagamento foi enviado.','Check the batch card. No payment was sent.');
       }
     }
-    if(display.reviewTime&&!doc.locked&&selected()){
+    if(display.reviewTime&&!doc.locked){
       const cal=display.reviewTime;
-      trail.push({mode:'summary',method:'review',freq:'once'});
-      if(cal.shortcut!=='now')trail.push({mode:cal.shortcut?'pick':'form',method:d.mode,freq:d.freq});
+      if(!trail.length)trail.push({mode:'summary',method:'review',freq:'once'});
       mode=cal.shortcut?'pick':'form';
-      queueMicrotask(()=>{if(selected()&&!busy&&!review)recheck(cal);});
+      if(cal.shortcut!=='now'&&trail.at(-1).mode!==mode)trail.push({mode,method:d.mode,freq:d.freq});
+      if(!selected())mode='resume';
+      else queueMicrotask(()=>{if(selected()&&!busy&&!review)recheck(cal);});
     }
     host.controller={select:ctx.select,trigger:key=>trigger(key),talk,
+      resume:()=>{
+        if(!selected()||doc.locked)return;
+        if(display.reviewTime&&!w.AgentPayment?.inlineActive()){
+          ++version;busy=false;
+          return recheck(display.reviewTime);
+        }
+        if(busy){++version;busy=false;warning='Check Schedule before continuing.';show();}
+      },
       refreshPermission:()=>{
         if(!busy&&selected()&&mode==='confirm'&&review&&!w.AgentPayment?.inlineActive())
           return recheck(review.terms.cal);

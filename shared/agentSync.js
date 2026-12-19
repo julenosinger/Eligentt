@@ -59,7 +59,7 @@
     return chat?.referenceDraft?.expiresAt>Date.now()?chat.referenceDraft:null;
   }
   function message(m,c,v){
-    const text=m.role==='user'?m.content:m.providerText||v.strip(m.content);
+    const text=m.localFile||m.document?'Financial document · Local review':m.role==='user'?m.content:m.providerText||v.strip(m.content);
     return {id:m.mid,ts:m.ts||c.ts,lang:m.lang||c.lang,role:m.role,provider:m.provider,trace:m.trace,
       reference:m.txHash,text:w.AgentMemory.safe(text)?String(text).slice(0,24000):'[Sensitive content omitted]'};
   }
@@ -77,12 +77,14 @@
     let c=rows.find(r=>r.id===id);
     if(item.deleted){
       ctx.deleted.add(id);
-      if(c?.syncV===1)rows.splice(rows.indexOf(c),1);
+      if(c?.syncV===1){rows.splice(rows.indexOf(c),1);v.deleted?.(id);return true;}
       return;
     }
     if(ctx.deleted.has(id)||c&&c.syncV!==1)return;
-    if(!c){c={id,messages:[],ts:item.createdAt,syncV:1};rows.push(c)}
+    let changed=false;
+    if(!c){changed=true;c={id,messages:[],ts:item.createdAt,syncV:1};rows.push(c)}
     if(fresh(c,item)){
+      changed=true;
       Object.assign(c,{title:item.title,lang:item.lang,archived:item.archived,referenceDraft:item.draft,
         remoteAt:at,remoteKey:key});
       if(c.meta)c.meta.title=item.title;
@@ -91,14 +93,17 @@
     for(const m of item.messages){
       if(seen.has(m.id))continue;
       seen.add(m.id);
+      changed=true;
       c.messages.push({role:m.role,ts:m.ts,mid:m.id,synced:true,lang:m.lang,provider:m.provider,
         // Keep approved prose as context across devices. The DOM always
         // receives escaped text, never markup or controls from a remote event.
         providerText:m.role==='ai'&&m.provider&&w.AutonomaAi?.safeAnswer(m.text)&&w.AutonomaAi.historyText(m.text)?m.text:undefined,
         trace:m.trace,txHash:m.reference,content:m.role==='ai'?escape(m.text):m.text});
     }
-    c.messages.sort((a,b)=>a.ts-b.ts);
+    if(!changed)return false;
+    if(item.messages.length)c.messages.sort((a,b)=>a.ts-b.ts);
     c.syncMeta=meta(c);
+    return true;
   }
   const meta=c=>JSON.stringify([c.title,!!c.archived,c.lang,draft(c)]);
   async function upload(v,ctx,c){
@@ -115,9 +120,12 @@
     if(!dirty.length&&c.syncMeta===meta(c))return;
     do{
       if(!v.current()||!v.chats().includes(c))return;
-      const batch=dirty.splice(0,12);
+      // A lost acknowledgement must not mark a later message as sent.
+      const batch=dirty.splice(0,c.sending?.length??12);
+      if(c.sending&&batch.some((m,i)=>m.mid!==c.sending[i]))throw Error('Retry needs the original messages');
       const snapshot=meta(c);
       const changeId=c.changeId||=(c.importV1&&batch.length?batch[0].mid:uuid());
+      c.sending=batch.map(m=>m.mid);
       const result=await post(ctx,{action:'save',id:c.id,changeId,ts:c.ts,title:c.title,lang:c.lang,
         archived:!!c.archived,summary:w.AgentMemory.facts(c.messages),draft:draft(c),messages:batch.map(m=>message(m,c,v))});
       if(!v.current())return;
@@ -126,7 +134,7 @@
         c.remoteAt=result.at;c.remoteKey=result.key;
       }
       for(const m of batch)m.synced=true;
-      c.syncMeta=snapshot;delete c.changeId;
+      c.syncMeta=snapshot;delete c.changeId;delete c.sending;
       if(!dirty.length)delete c.importV1;
       v.commit(false);
     }while(dirty.length);
@@ -140,14 +148,20 @@
       do{
         const r=await post(ctx,{action:'changes',cursor,known:[...ctx.known]});
         if(!v.current())return;
+        let changed=false;
         for(const item of r.items){
-          apply(v,ctx,item);
+          if(ctx.known.has(item.key))continue;
+          if(apply(v,ctx,item))changed=true;
           ctx.known.add(item.key);
+        }
+        // Commit each changed page before advancing. A subsequent network
+        // error must not hide rows whose keys we have already acknowledged.
+        if(changed){
+          v.chats().sort((a,b)=>(b.messages.at(-1)?.ts||b.ts)-(a.messages.at(-1)?.ts||a.ts));
+          v.commit(true);
         }
         cursor=r.cursor;more=r.more;
       }while(more);
-      v.chats().sort((a,b)=>(b.messages.at(-1)?.ts||b.ts)-(a.messages.at(-1)?.ts||a.ts));
-      v.commit(true);
     }
     v.status('Synced');
   }

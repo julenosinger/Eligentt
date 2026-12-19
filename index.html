@@ -152,6 +152,7 @@
 <script src="/shared/agentTreasury.js"></script>
 <script src="/shared/executionWatchdog.js"></script>
 <script src="/shared/aiSmartWallet.js"></script>
+<script src="/shared/agentChatView.js"></script>
 <script src="/shared/agentSync.js"></script>
 <script src="/shared/agentPayment.js"></script>
 <script src="/shared/agentDocumentBatch.js"></script>
@@ -7618,7 +7619,11 @@ select.cinput option { background: #161a24; color: #dde2f0; }
 .aut-rc-body{padding:12px 14px}
 .aut-doc,.aut-doc .aut-rc,.aut-doc .aut-rv,.aut-doc .aut-act{min-width:0;max-width:100%;overflow-wrap:anywhere;white-space:normal}
 .aut-doc .aut-rc-row{flex-wrap:wrap;gap:4px}
-.aut-doc .aut-act-bar{flex-wrap:wrap}
+.aut-doc .aut-act-bar,#aut-messages .aut-document-actions{flex-wrap:wrap}
+#aut-messages .aut-document-actions .aut-act{flex:0 0 auto}
+#aut-messages .aut-document-preview td:nth-child(3){min-width:calc(5ch + 8px)}
+#aut-messages .aut-document-preview td:nth-child(4){white-space:nowrap}
+html:not([data-theme="light"]) #aut-messages #aut-permissions .btn.primary{color:var(--bg)}
 .aut-doc .doc-form,.aut-doc .doc-edit{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:8px;padding:8px 0}
 .aut-doc label{display:grid;gap:4px;min-width:0;color:var(--muted2);font-size:10px}
 .aut-doc input:not([type=checkbox]),.aut-doc select{min-width:0;width:100%;box-sizing:border-box;padding:6px;border-radius:6px;background:var(--card);color:var(--text);font:inherit;border:1px solid var(--border)}
@@ -60773,7 +60778,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       if(!changed)throw Error('schedule changed');
       delete chat.management;
       const content=R.intro(action.skip?t('Ocorrência cancelada.','Occurrence cancelled.'):t('Agendamento pausado.','Schedule paused.'));
-      autUI('ai',content);chat.messages.push({role:'ai',content,ts:Date.now()});autSave();
+      const reply={role:'ai',content,ts:Date.now()};
+      chat.messages.push(reply);autUI('ai',content,null,reply.ts,null,reply);autSave();
     }catch{
       if(current())autUI('ai',R.intro(t('Alteração não confirmada. Confira o agendamento atual.','Change unconfirmed. Check the current schedule.')));
     }finally{reviewing=false;}
@@ -60851,6 +60857,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       a.href='https://explorer.arc.io/tx/'+hash;a.target='_blank';a.rel='noopener noreferrer';
       a.textContent='View on Explorer · '+hash;card.append(document.createElement('br'),a);
     }
+    const previous=body.querySelector('[data-payment-receipt]');
+    if(previous){AgentChatView.patch(previous,card);return;}
     body.replaceChildren(body.querySelector('.aut-msg-meta'),card);
     const detail=node.sourceDetail;
     if(detail)body.append(detail);
@@ -61056,7 +61064,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         result?.status==='approved'?'Authorized. Open AI Smart Wallet → Executions to confirm. Nothing sent yet.':
         t('Solicitação registrada. Consulte a AI Smart Wallet para verificar o estado.','Request recorded. Check AI Smart Wallet for status.');
       const content=R.intro(esc(message))+'<button class="das-btn review" onclick="showPage(\'aiwallet\');AIWallet.showTab(\'executions\')">AI Smart Wallet</button>';
-      autUI('ai',content);chat.messages.push({role:'ai',content,ts:Date.now()});autSave();
+      const reply={role:'ai',content,ts:Date.now()};
+      chat.messages.push(reply);autUI('ai',content,null,reply.ts,null,reply);autSave();
     }catch(e){
       if(current())autUI('ai',R.intro(esc(e.message)+ ' Review the current draft and wallet status.'));
     }finally{reviewing=false;}
@@ -61071,6 +61080,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     const outcome=!html||/unavailable|indispon[ií]ve|verify your|não foi possível|sign in again/i.test(html)?'partial or unavailable':'result shown';
     autObservation(turn,name,outcome);
   }
+  let autInsertion=null;
   function autUI(role, html, provider, timestamp=Date.now(), trace, message) {
     const c = document.getElementById('aut-messages'); if(!c) return;
     const d = document.createElement('div'); d.className = 'aut-msg '+role;
@@ -61135,7 +61145,16 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         }
       },true);
     }
-    c.appendChild(d); c.scrollTop = c.scrollHeight;
+    if(message){
+      const key=AgentChatView.id(message);
+      if(!autInsertion)message.mid??=key;
+      d.dataset.mid=key;
+      if(message.localFile)d.dataset.fileId=message.localFile.requestId;
+    }
+    if(autInsertion){
+      autInsertion.node=d;
+      c.insertBefore(d,autInsertion.before);
+    }else AgentChatView.append(c,d);
     return d;
   }
 
@@ -61143,7 +61162,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     const c=document.getElementById('aut-messages'); if(!c) return;
     const d=document.createElement('div'); d.className='aut-msg ai'; d.id='aut-typing';
     d.innerHTML='<div class="aut-msg-avatar"><i class="ti ti-brain"></i></div><div class="aut-msg-body"><div class="aut-msg-meta"><span class="aut-msg-name">Autonoma</span><span class="aut-msg-time">'+fmtTime()+'</span></div><div class="aut-typing"><span></span><span></span><span></span></div></div>';
-    c.appendChild(d); c.scrollTop=c.scrollHeight;
+    AgentChatView.append(c,d);
     var stop=document.getElementById('aut-stop-btn'); if(stop) stop.style.display='';
     var send=document.getElementById('aut-send-btn'); if(send) send.style.display='none';
   }
@@ -61156,6 +61175,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   // ── Init / Chat Management ──
   // Keep unscoped browser history in its original guest slot. Never import it
   // into a wallet or account just because it is the first one to reconnect.
+  let autCache,autSuspended=false;
   let autScope=null, autEpoch=0, autWrites=Promise.resolve(), autRead=Promise.resolve();
   const Conversation=window.AutonomaConversation;
   let autTurn=null, reviewing=false;
@@ -61192,7 +61212,30 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   }
   function autSyncIdentity() {
     const key=autStorageKey();
-    if (key===autScope) return;
+    if(key===autScope){
+      if(autSuspended){
+        autSuspended=false;
+        document.getElementById('aut-wallet-pending')?.remove();
+        for(const finish of autCache.deferred.splice(0))finish();
+        autSave(true);window.AgentSync?.queue(true,0);
+        for(const el of document.querySelectorAll('#aut-messages .aut-doc'))el.controller?.resume?.();
+      }
+      return;
+    }
+    if(autScope&&AgentChatView.temporary(autScope.slice((AUT_KEY+':v3:').length))){
+      if(!autSuspended){
+        autSuspended=true;
+        const hint=document.createElement('div');
+        hint.id='aut-wallet-pending';hint.setAttribute('role','status');
+        hint.textContent='Checking Circle wallet. Reconnect to resume financial actions.';
+        document.getElementById('aut-messages')?.before(hint);
+      }
+      return;
+    }
+    autSuspended=false;
+    document.getElementById('aut-wallet-pending')?.remove();
+    document.getElementById('aut-storage-warning')?.remove();
+    autCache={raw:null,local:'[]',deleted:new Set(),deferred:[]};
     const switched=autReady;
     if(switched)autInterrupt(true);
     document.getElementById('aut-memory')?.remove();
@@ -61341,7 +61384,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if(chat) {
       chat.messages.push({role:'user', content:userLabel, ts:Date.now()});
       if(chat.messages.length === 1) chat.title = userLabel.length > 35 ? userLabel.substring(0,35)+'...' : userLabel;
-      autUI('user', esc(userLabel));
+      autUI('user',esc(userLabel),null,chat.messages.at(-1).ts,null,chat.messages.at(-1));
       autSave(); autRenderSidebar();
     }
 
@@ -61383,7 +61426,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           chat.messages.push({role:'ai', content:result, ts:Date.now()});
           autSave();
         }
-        autUI('ai', result);
+        autUI('ai',result,null,chat.messages.at(-1).ts,null,chat.messages.at(-1));
         autRenderSidebar();
       } catch(err) {
         if(!turn.current()) return;
@@ -61409,7 +61452,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       var metaTitle = (chat.meta && chat.meta.title) ? chat.meta.title : (msg.length>35?msg.substring(0,35)+'...':msg);
       chat.title = metaTitle;
     }
-    autUI('user',esc(msg)); autSave(); autRenderSidebar();
+    autUI('user',esc(msg),null,chat.messages.at(-1).ts,null,chat.messages.at(-1)); autSave(); autRenderSidebar();
     autShowTyping();
     // Store intent metadata on chat for sidebar display
     try {
@@ -61448,73 +61491,112 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       }
     },0);
   };
+  const autReading=new WeakSet();
+  function autRetryFile(node){
+    const b=document.createElement('button');
+    b.type='button';b.className='aut-act';b.textContent='Reimport document';
+    b.onclick=()=>document.getElementById('aut-csv-input').click();
+    node?.querySelector('.aut-msg-body')?.appendChild(b);
+    return node;
+  }
+  function autFileNotice(m,chat){
+    const file=m.localFile;
+    if(file.scope!==AgentFinance.scope()||file.chatId!==chat.id)return autMissingDocument(m);
+    const name=esc(file.name);
+    let html,retry=false;
+    if(file.state==='pdf'){
+      const r=file.report;
+      const amounts=Object.entries(r.totals).map(([key,value])=>value+' '+key).join(' · ');
+      html=R.intro('PDF · Read only · '+r.count+' candidate lines · '+r.warnings+' warnings. '+
+        (amounts?'Partial amounts before duplicate review · '+esc(amounts)+'. ':'')+
+        'Only simple text is recognized. Verify the original and use CSV or XLSX for batch review.');
+    }else if(file.state==='reading'&&autReading.has(m)){
+      html=R.intro('Reading document…');
+    }else{
+      retry=true;
+      const details=file.errors?.length?R.sep()+R.section('Details')+file.errors.map(x=>esc(String(x))).join('<br>'):'';
+      html=R.intro('Could not process "'+name+'".')+R.card(R.head('alert-triangle',esc(file.label||'Read Error')),
+        R.row('Error',esc(file.error||'Reading interrupted. Reimport this file.'),'red')+details);
+    }
+    const node=autUI('ai',html,null,m.ts,null,m);
+    return retry?autRetryFile(node):node;
+  }
+  function autNormalizedDocument(result,chat){
+    return {repeat:result.repeat,requestId:result.requestId,scope:result.scope,chatId:chat.id,type:result.type,
+      readOnly:result.readOnly,previewOnly:result.previewOnly,format:result.format,errors:result.summary.errors||[],
+      rows:result.rows.map(({address,_token,_amount,_chain,note,name})=>({address,_token,_amount,_chain,note,name}))};
+  }
   window.autonomaHandleFile = function(input) {
+    const file=input.files?.[0];
+    if(!file)return;
+    input.value='';
     autSyncIdentity();
+    if(autScope!==autStorageKey())return toast('Reconnect your Circle wallet before importing.','error');
     if(!autCurId)window.autonomaNewChat();
-    autInterrupt();
-    const uploadScope=autScope,chatId=autCurId,uploadEpoch=autEpoch;
-    const uploadSession=window.AuthManager?.getSessionToken?.();
-    try {
-      var file = input.files && input.files[0];
-      if (!file) return;
-      // Max 5MB file size limit
-      if (file.size > 5 * 1024 * 1024) {
-        toast('File too large (max 5MB)', 'error');
-        input.value = '';
+    const chat=autChats.find(c=>c.id===autCurId),epoch=autEpoch;
+    if(!chat)return;
+    const session=window.AuthManager?.getSessionToken?.(),scope=AgentFinance.scope();
+    const name=file.name||'',ext=name.split('.').pop().toLowerCase(),requestId=crypto.randomUUID();
+    const info={name,ext,requestId,scope,chatId:chat.id,state:'reading'};
+    const m={mid:crypto.randomUUID(),role:'ai',ts:Date.now(),content:'Financial document · Local review',localFile:info};
+    // Reserve the message before FileReader starts. Arrival order never
+    // chooses the current document, nor can a file abort a model turn.
+    autReading.add(m);
+    if(!chat.messages.length)chat.title='Financial document · '+ext.toUpperCase();
+    chat.messages.push(m);
+    window.AgentPayment?.dismissDocument();
+    chat.activeDocument=requestId;
+    autDocData=null;autDocFlow=null;
+    document.getElementById('aut-welcome')?.remove();
+    autFileNotice(m,chat);autSave();autRenderSidebar();
+    const owned=()=>epoch===autEpoch&&autChats.includes(chat)&&chat.messages.includes(m);
+    function finish(state,fields={},result){
+      if(!autReading.delete(m)||!owned())return;
+      if(autSuspended&&session===window.AuthManager?.getSessionToken?.()){
+        autCache.deferred.push(()=>{autReading.add(m);finish(state,fields,result);});
         return;
       }
-      var name = file.name || '';
-      var ext = name.split('.').pop().toLowerCase();
-      var reader = new FileReader();
-      reader.onload = async function(e) {
-        if(uploadEpoch!==autEpoch||uploadScope!==autStorageKey()||chatId!==autCurId)return;
-        try {
-          input.value = '';
-          var data = e.target.result;
-          var docIntel = (typeof AutonomaDocIntel !== 'undefined') ? AutonomaDocIntel : null;
-          if (!docIntel) {
-            autUI('ai',R.intro(Conversation.translate(Conversation.language())('Leitor de arquivo indisponível.','Document reader unavailable.')));
-            return;
-          }
-          var isBinary = ext === 'xlsx' || ext === 'xls';
+      if(session!==window.AuthManager?.getSessionToken?.()||!autCurrent(epoch)){
+        state='interrupted';fields={};result=null;
+      }
+      Object.assign(info,fields,{state});
+      if(result)m.document=autNormalizedDocument({...result,requestId,scope},chat);
+      if(chat.id===autCurId&&autCurrent(epoch)){
+        const c=document.getElementById('aut-messages');
+        const prior=Array.from(c.children).find(n=>n.dataset.mid===AgentChatView.id(m));
+        if(prior){
+          const restore=AgentChatView.hold(c,chat.activeDocument===requestId&&prior===c.lastElementChild);
+          const entry=autRenderMessage(chat,m,prior);
+          prior.remove();restore(entry);
+        }
+      }
+      autSave();autRenderSidebar();
+    }
+    const fail=(label,error,errors)=>finish('error',{label,error,errors});
+    if(file.size>5*1024*1024)return fail('Upload Error','File too large (max 5MB)');
+    try{
+      const reader=new FileReader();
+      reader.onerror=reader.onabort=()=>fail('Read Error','Failed to read the file. Please try again.');
+      reader.onload=async e=>{
+        if(!owned())return;
+        try{
+          const intel=window.AutonomaDocIntel,data=e.target.result;
+          if(!intel)return fail('Read Error','Document reader unavailable.');
           if(ext==='pdf'){
-            const review=await docIntel.pdfReview(data);
-            if(uploadEpoch!==autEpoch||uploadScope!==autStorageKey()||chatId!==autCurId)return;
-            const amounts=Object.entries(review.totals).map(([key,value])=>value+' '+key).join(' · ');
-            autUI('ai',R.intro('PDF · Read only · '+review.count+' candidate lines · '+review.warnings+' warnings. '+
-              (amounts?'Partial amounts before duplicate review · '+esc(amounts)+'. ':'')+
-              'Only simple text is recognized. Verify the original and use CSV or XLSX for batch review.'));
-            return;
+            const {count,warnings,totals}=await intel.pdfReview(data);
+            return finish('pdf',{report:{count,warnings,totals}});
           }
-          var result=ext==='xlsx'&&new Uint8Array(data)[0]===80?
-            await docIntel.workbook(data):docIntel.parseFile(name,data,isBinary,'');
-          if(uploadEpoch!==autEpoch||uploadScope!==autStorageKey()||chatId!==autCurId)return;
-          if(uploadSession!==window.AuthManager?.getSessionToken?.()||autScope!==autStorageKey())return autMissingDocument();
-          if (result && result.success) {
-            autRenderDocSummary(result);
-          } else {
-            var errMsg = (result && result.error) || 'Unknown parse error';
-            var errDetails = '';
-            if (result && result.errors && result.errors.length) {
-              errDetails = R.sep() + R.section('Details') + '<div style="font-size:8.5px;color:var(--yellow)">' + result.errors.map(x=>esc(String(x))).join('<br>') + '</div>';
-            }
-            autUI('ai', R.intro('Could not process "' + esc(name) + '".') + R.card(R.head('alert-triangle', 'Parse Error'), R.row('Error', esc(errMsg), 'red') + errDetails));
-          }
-        } catch(innerErr) {
-          if(uploadEpoch!==autEpoch||uploadScope!==autStorageKey()||chatId!==autCurId)return;
-          input.value = '';
-          autUI('ai', R.intro('Error reading file.') + R.card(R.head('alert-triangle', 'Error'), R.row('Details', 'Use an unencrypted document with one visible sheet, literal values and no formulas. Try CSV for complex files.', 'red')));
+          const result=ext==='xlsx'&&new Uint8Array(data)[0]===80?
+            await intel.workbook(data):intel.parseFile(name,data,ext==='xlsx'||ext==='xls','');
+          if(!result?.success)return fail('Parse Error',result?.error||'Unknown parse error',result?.errors);
+          finish('ready',{},result);
+        }catch{
+          fail('Error','Use an unencrypted document with one visible sheet, literal values and no formulas. Try CSV for complex files.');
         }
       };
-      reader.onerror = function() {
-        input.value = '';
-        autUI('ai', R.intro('Failed to read the file. Please try again.') + R.card(R.head('alert-triangle', 'Read Error'), R.row('File', esc(name), 'red')));
-      };
-      if (ext === 'xlsx' || ext === 'xls' || ext === 'pdf') reader.readAsArrayBuffer(file);
+      if(['xlsx','xls','pdf'].includes(ext))reader.readAsArrayBuffer(file);
       else reader.readAsText(file);
-    } catch(e) {
-      autUI('ai', R.intro('Upload failed.') + R.card(R.head('alert-triangle', 'Upload Error'), R.row('Reason', (e && e.message || String(e)).substring(0, 120), 'red')));
-    }
+    }catch{fail('Upload Error','Failed to read the file. Please try again.');}
   };
   window.autonomaHandleCSV = function(input) {
     return window.autonomaHandleFile(input);
@@ -61800,29 +61882,43 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     }
   };
 
-  function autRenderChat() {
-    window.AgentPayment?.clear();
-    queueMicrotask(autLocalize);
-    const c=document.getElementById('aut-messages'); if(!c) return; c.innerHTML='';
-    const chat=autChats.find(x=>x.id===autCurId);
-    if(!chat||!chat.messages.length){c.appendChild(mkWelcome());return;}
-    for(const m of chat.messages){
+  function autRenderMessage(chat,m,before=null){
+    autInsertion={before};
+    try{
       if(m.document){
         try{
           const doc=m.document;
           if(doc.scope!==AgentFinance.scope()||doc.chatId!==chat.id)throw Error('Identity changed');
           const parsed={rows:doc.rows,errors:doc.errors,totalPayments:doc.rows.length};
           const intel=AutonomaDocIntel,classification=intel.classifyOperation(parsed.rows,'');
-          autRenderDocSummary({...doc,summary:intel.buildSummary(parsed,classification),classification,
+          return autRenderDocSummary({...doc,summary:intel.buildSummary(parsed,classification),classification,
             plan:intel.buildOrchestrationPlan(classification,parsed.rows)},m);
-        }catch{autMissingDocument();}
-      }else if(m.role==='ai'&&m.content?.includes('Financial document · Local review'))autMissingDocument();
-      else autUI(m.role,m.role==='user'?esc(m.content):m.content,m.provider,m.ts??null,m.trace,m);
-    }
-    document.querySelectorAll('#aut-messages .aut-doc').forEach(el=>{
-      if(el.dataset.documentId===chat.activeDocument)el.controller?.select();
-    });
+        }catch{
+          autInsertion.node?.remove();
+          return autMissingDocument(m);
+        }
+      }
+      if(m.localFile)return autFileNotice(m,chat);
+      if(m.role==='ai'&&m.content?.includes('Financial document · Local review'))return autMissingDocument(m);
+      return autUI(m.role,m.role==='user'?esc(m.content):m.content,m.provider,m.ts??null,m.trace,m);
+    }finally{autInsertion=null;}
+  }
+  function autReconcile(){
+    const c=document.getElementById('aut-messages'),chat=autChats.find(x=>x.id===autCurId);
+    if(!c||!chat)return;
+    AgentChatView.reconcile(c,chat.messages,(m,next)=>autRenderMessage(chat,m,next));
     autRefreshActions(chat);
+  }
+  function autRenderChat() {
+    window.AgentPayment?.clear();
+    queueMicrotask(autLocalize);
+    const c=document.getElementById('aut-messages'); if(!c) return;
+    c.replaceChildren();
+    const chat=autChats.find(x=>x.id===autCurId);
+    if(!chat||!chat.messages.length){c.appendChild(mkWelcome());return;}
+    for(const m of chat.messages)autRenderMessage(chat,m);
+    autRefreshActions(chat);
+    AgentChatView.follow(c,c.lastElementChild);
     if(chat.operations)for(const o of chat.operations){
       if(o.scope===AgentFinance.scope()&&!AgentRouteReview.terminal(o.state)&&
         (o.submitted||['Awaiting authorization','Awaiting signature'].includes(o.state))&&!autChecks.has(o.id))
@@ -61844,7 +61940,9 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     return d;
   }
 
-  window.autSelectChat = function(id) { autInterrupt(true); autOpenMenuId=null; autCurId=id; autRenderSidebar(); autRenderChat(); };
+  window.autSelectChat = function(id) {
+    if(id===autCurId){autReconcile();return;}
+    autInterrupt(true); autOpenMenuId=null; autCurId=id; autRenderSidebar(); autRenderChat(); };
   window.autToggleMenu = function(id,ev) { if(ev){ev.stopPropagation();} autOpenMenuId=(autOpenMenuId===id)?null:id; autRenderSidebar(); };
   // Close conversation: remove only from the current view (no data deleted, reopenable from history).
   window.autCloseChat = function(id,ev) { if(ev){ev.stopPropagation();} autOpenMenuId=null; if(autCurId===id){ autCurId=null; autRenderChat(); } autRenderSidebar(); };
@@ -61889,19 +61987,19 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         summary.textContent='Memory · Preferences saved';
       }catch{summary.textContent='Memory · Preferences not synced'}
     });
-    window.AgentSync.attach({current,chats:()=>autChats,strip:_autStripHtml,
+    window.AgentSync.attach({current,chats:()=>autChats,strip:_autStripHtml,deleted:id=>autCache.deleted.add(id),
       status:text=>{
         if(!current())return;
-        summary.textContent='Memory · '+text;
+        if(summary.textContent!=='Memory · '+text)summary.textContent='Memory · '+text;
         if(!controls.isConnected){nav?.before(controls);autRenderSidebar()}
       },
       commit:render=>{
         if(!current())return;
         if(render){
-          if(autCurId&&!autChats.some(c=>c.id===autCurId)){autInterrupt(true);autCurId=null}
+          if(autCurId&&!autChats.some(c=>c.id===autCurId)){
+            autInterrupt(true);autCurId=null;autRenderChat();
+          }else autReconcile();
           autRenderSidebar();
-          if(!autTurn&&!reviewing&&(!autCurId||(!autChats.find(c=>c.id===autCurId)?.draft&&
-            !window.AgentPayment?.inlineActive()&&!document.querySelector('#aut-messages .aut-doc [data-pay="permissions"],#aut-messages .aut-doc [data-pay="confirm"]'))))autRenderChat();
         }
         autSave(true);
       }});
@@ -61929,7 +62027,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     try{await window.AgentSync?.remove(autChats.find(c=>c.id===id))}
     catch{alert('Deletion not confirmed. Retry when online.');return}
     if(!autCurrent(epoch))return;
-    if(autCurId===id)autInterrupt(true); autChats=autChats.filter(c=>c.id!==id); if(autCurId===id)autCurId=autChats.length?autChats[0].id:null; autSave();autRenderSidebar();autRenderChat(); };
+    autCache.deleted.add(id);
+    autChats=autChats.filter(c=>c.id!==id);
+    if(autCurId===id){autInterrupt(true);autCurId=autChats[0]?.id||null;autRenderChat();}
+    autSave();autRenderSidebar();
+  };
   function autRenderSidebar() {
     queueMicrotask(autLocalize);
     const list=document.getElementById('aut-history-list'); if(!list) return;
@@ -62030,47 +62132,93 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     }
     var keyBytes = new Uint8Array(32);
     crypto.getRandomValues(keyBytes);
-    localStorage.setItem('elligentt_autonoma_enc_key', Array.from(keyBytes).join(','));
+    const encoded=Array.from(keyBytes).join(',');
+    localStorage.setItem('elligentt_autonoma_enc_key',encoded);
+    if(localStorage.getItem('elligentt_autonoma_enc_key')!==encoded)throw Error('Key not saved');
     return _autEncKey = await crypto.subtle.importKey('raw', keyBytes, { name: 'AES-GCM' }, false, ['encrypt','decrypt']);
+  }
+  function autStorageWarning(scope,unreadable=false){
+    if(scope!==autScope)return;
+    let el=document.getElementById('aut-storage-warning');
+    if(!el){
+      el=document.createElement('div');el.id='aut-storage-warning';el.setAttribute('role','alert');
+      el.className='aut-intro';
+      document.getElementById('aut-messages')?.before(el);
+    }
+    el.textContent=unreadable?'Local history unavailable. Stored data preserved. ':'Local history not saved. Keep this tab open and check storage or concurrent edits. ';
+    const retry=document.createElement('button');
+    retry.className='aut-act';retry.textContent='Retry';
+    retry.onclick=()=>{
+      if(autScope!==scope||scope!==autStorageKey())return;
+      if(!unreadable)return autSave(true);
+      const epoch=autEpoch;
+      autRead=autWrites.then(()=>autLoad(scope,epoch,autChats,true));
+      autRead.then(ok=>{
+        if(!ok||!autCurrent(epoch))return;
+        autConnectMemory(epoch);autSave(true);
+      });
+    };
+    el.append(retry);
+  }
+  async function autDecode(raw){
+    if(!raw)return [];
+    const parsed=JSON.parse(raw);
+    let history=parsed;
+    if(parsed.v===1&&parsed.iv&&parsed.ct){
+      if(!localStorage.getItem('elligentt_autonoma_enc_key'))throw Error('Key unavailable');
+      const key=await _autGetEncKey();
+      const iv=new Uint8Array(parsed.iv.split(',').map(Number));
+      const ct=new Uint8Array(parsed.ct.split(',').map(Number));
+      const dec=await crypto.subtle.decrypt({name:'AES-GCM',iv},key,ct);
+      history=JSON.parse(new TextDecoder().decode(dec));
+    }
+    if(!Array.isArray(history)||history.some(c=>!Array.isArray(c.messages)))throw Error('Invalid history');
+    return history;
   }
   function autSave(cacheOnly=false){
     if(!cacheOnly)window.AgentSync?.queue();
-    const scope=autScope, chats=autChats;
-    if (scope!==autStorageKey()) return;
-    // Queue per-page snapshots in invocation order, never switching the
-    // destination key during encryption or while waiting for an older read.
-    const ready=autRead;
-    autWrites=autWrites.then(async()=>{
-      if (await ready === false) return;
+    const scope=autScope,chats=autChats,cache=autCache,ready=autRead;
+    if(scope!==autStorageKey())return;
+    const write=async()=>{
       const key=await _autGetEncKey();
+      const raw=localStorage.getItem(scope);
+      const current=JSON.stringify(chats);
+      if(current===cache.local&&raw===cache.raw)return true;
+      if(!raw&&cache.raw)throw Error('Storage unavailable');
+      let content=current;
+      if(raw!==cache.raw||cache.merged){
+        const updated=AgentChatView.merge(JSON.parse(cache.local),JSON.parse(current),await autDecode(raw),cache.deleted);
+        content=JSON.stringify(updated);
+      }
       const iv=crypto.getRandomValues(new Uint8Array(12));
-      const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(chats)));
-      localStorage.setItem(scope,JSON.stringify({v:1,iv:Array.from(iv).join(','),ct:Array.from(new Uint8Array(ct)).join(',')}));
+      const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(content));
+      const encoded=JSON.stringify({v:1,iv:Array.from(iv).join(','),ct:Array.from(new Uint8Array(ct)).join(',')});
+      if(localStorage.getItem(scope)!==raw)throw Error('History changed');
+      localStorage.setItem(scope,encoded);
+      // The legacy JSON storage wrapper may absorb quota exceptions.
+      if(localStorage.getItem(scope)!==encoded)throw Error('History not saved');
+      cache.raw=encoded;cache.local=current;cache.merged=current!==content;
       return true;
-    }).catch(()=>{console.warn('Autonoma history could not be saved');return false;});
+    };
+    autWrites=autWrites.then(async()=>{
+      if(await ready===false)return false;
+      // One origin-wide lock also protects the first creation of the
+      // existing local encryption key. No account data in the lock name.
+      const ok=await (navigator.locks?.request?navigator.locks.request('elligentt:chat-storage',write):write());
+      if(cache===autCache)document.getElementById('aut-storage-warning')?.remove();
+      return ok;
+    }).catch(()=>{autStorageWarning(scope);return false;});
     return autWrites;
   }
-  async function autLoad(scope,epoch,target){
-    const oldKey=legacyChatKey();
-    try {
-      async function readChats(keyName){
-      const r=localStorage.getItem(keyName);
-      if(!r)return [];
-      const parsed=JSON.parse(r);
-      let history=parsed;
-      if (parsed.v===1 && parsed.iv && parsed.ct) {
-        const key=await _autGetEncKey();
-        const iv=new Uint8Array(parsed.iv.split(',').map(Number));
-        const ct=new Uint8Array(parsed.ct.split(',').map(Number));
-        const dec=await crypto.subtle.decrypt({name:'AES-GCM',iv},key,ct);
-        history=JSON.parse(new TextDecoder().decode(dec));
-      }
-      if (!Array.isArray(history)) throw Error('Invalid history');
-      return history;
-      }
-      const history=await readChats(scope);
-      if (!autCurrent(epoch)) return true;
-      target.push(...history);
+  async function autLoad(scope,epoch,target,retry=false){
+    const oldKey=legacyChatKey(),cache=autCache;
+    try{
+      const raw=localStorage.getItem(scope);
+      const history=await autDecode(raw);
+      if(epoch!==autEpoch)return true;
+      cache.raw=raw;cache.local=JSON.stringify(history);
+      target.push(...history.filter(c=>!target.some(x=>x.id===c.id)));
+      if(retry)document.getElementById('aut-storage-warning')?.remove();
       // Older messages predate network/Circle scoping. Offer an explicit
       // read-only archive in their original owner context. No automatic
       // import into a new chat, model history or financial draft.
@@ -62081,7 +62229,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         archive.textContent=Conversation.translate(Conversation.language())('Histórico anterior','Previous history');
         archive.onclick=async()=>{
           if(!autCurrent(epoch) || oldKey!==legacyChatKey())return;
-          const rows=await readChats(oldKey);
+          const rows=await autDecode(localStorage.getItem(oldKey));
           if(!autCurrent(epoch))return;
           autInterrupt(true);autCurId=null;
           window.AgentPayment?.clear();
@@ -62096,7 +62244,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
       autRenderSidebar();
       return true;
     } catch(e) {
-      console.warn('Autonoma history could not be restored. Stored data preserved.');
+      autStorageWarning(scope,true);
       return false;
     }
   }
@@ -65189,12 +65337,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   var autDocData = null; // current parsed document in session
   var _autDocDispatched = {}; // addresses already dispatched this session (dedup on retry)
 
-  function autMissingDocument(){
-    const node=autUI('ai',R.intro('This document is not available on this device. Check Schedule before importing it again.'));
-    const b=document.createElement('button');
-    b.type='button';b.className='aut-act';b.textContent='Reimport document';
-    b.onclick=()=>document.getElementById('aut-csv-input').click();
-    node?.querySelector('.aut-msg-body')?.appendChild(b);
+  function autMissingDocument(m){
+    return autRetryFile(autUI('ai',R.intro('This document is not available on this device. Check Schedule before importing it again.'),null,m?.ts,null,m));
   }
   window.autOpenDocumentBatch=function(id){
     const s=AgentDocumentBatch.current(id),terms=s.batch.terms;
@@ -65256,26 +65400,24 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         R.row('Total Value',Object.entries(exactTotals).map(([k,v])=>v+' '+k).join(' · '),'green') +
         R.row('Suggested Mode', '<i class="ti ti-'+modeIcon+'" style="margin-right:3px;font-size:9px"></i>'+modeLabel, 'purple') +
         R.sep() + R.section('Token Breakdown') + tokenHtml + errorSection +
-        (items.length ? R.sep() + R.section('Preview ('+(items.length+more)+' entries)') + '<table style="width:100%;font-size:8.5px;border-collapse:collapse">' + entryHtml + (more > 0 ? '<tr><td colspan="5" style="padding:4px;text-align:center;color:var(--muted2);font-size:8.5px">+ '+more+' more entries...</td></tr>' : '') + '</table>' : '') +
+        (items.length ? R.sep() + R.section('Preview ('+(items.length+more)+' entries)') + '<table class="aut-document-preview" style="width:100%;font-size:8.5px;border-collapse:collapse">' + entryHtml + (more > 0 ? '<tr><td colspan="5" style="padding:4px;text-align:center;color:var(--muted2);font-size:8.5px">+ '+more+' more entries...</td></tr>' : '') + '</table>' : '') +
         planHtml,
-        '<div class="aut-act-bar">'+['review','execute','schedule','recurring',c.isCrosschain&&'crosschain',
+        '<div class="aut-act-bar aut-document-actions">'+['review','execute','schedule','recurring',c.isCrosschain&&'crosschain',
           c.isMultiToken&&'swap_pay','payroll'].filter(Boolean).map(k=>
             AgentDocumentView.button(k,AgentDocumentView.names[k],k==='execute')).join('')+'</div>'
       );
   }
   function autRenderDocSummary(result,restored) {
     const chat=autChats.find(c=>c.id===autCurId);
-    if(!chat||autScope!==autStorageKey())return autMissingDocument();
+    if(!chat||autScope!==autStorageKey())return autMissingDocument(restored);
     if (!result.requestId) result.requestId = crypto.randomUUID();
     result.scope = result.scope || AgentFinance.scope();
     // Dispatched keys include the request ID and survive switching files.
-    autDocData = result;
+    if(!restored||chat.activeDocument===result.requestId)autDocData=result;
     // Only normalized draft fields belong in the scoped encrypted chat cache.
     // Sync transmits the informational marker, never controls, rows or grants.
     const message=restored||{role:'ai',ts:Date.now(),content:'Financial document · Local review',
-      document:{repeat:result.repeat,requestId:result.requestId,scope:result.scope,chatId:chat.id,type:result.type,
-        readOnly:result.readOnly,previewOnly:result.previewOnly,format:result.format,errors:result.summary.errors||[],
-        rows:result.rows.map(({address,_token,_amount,_chain,note,name})=>({address,_token,_amount,_chain,note,name}))}};
+      document:autNormalizedDocument(result,chat)};
     if(!restored){
       window.AgentPayment?.dismissDocument();
       chat.activeDocument=result.requestId;
@@ -65284,14 +65426,15 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     }
     const entry=autUI('ai',
       R.intro('Document parsed successfully. Here\'s what I found:') +
-      autDocAnalysisCard(result),null,message.ts
+      autDocAnalysisCard(result),null,message.ts,null,message
     );
     const select=()=>{
       if(autDocData?.requestId!==result.requestId)autDocFlow=null;
       autDocData=result;chat.activeDocument=result.requestId;
     };
     AgentDocumentView.mount(entry.querySelector('.aut-msg-body'),result,{
-      R,chatId:chat.id,message,select,selected:()=>chat.activeDocument===result.requestId,save:()=>autSave(),
+      R,chatId:chat.id,message,select,selected:()=>chat.activeDocument===result.requestId,save:()=>autSave(true),
+      owns:()=>autChats.includes(chat)&&autScope===autStorageKey()&&chat.messages.includes(message),
       analysis:selected=>{
         const rows=selected.map(r=>({address:r.addr,_amount:r.amount,_token:r.token,_chain:'Arc_Mainnet',name:r.name}));
         const classification=AutonomaDocIntel.classifyOperation(rows,'');
@@ -65317,6 +65460,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         window.autDocExecute(key==='payroll'?'workflow':key,true);
       }
     });
+    return entry;
   }
 
   // ════════════════════════════════════════

@@ -677,12 +677,20 @@
     if(cls)el.className=cls;
     parent.append(el);return el;
   }
+  const renders=new WeakMap();
   function render(el,o,ui){
     const open=el.querySelector('details')?.open;
     const title=titles[o.op],r=o.review,done=o.state==='Completed',final=R.terminal(o.state);
     const canEdit=!o.submitted&&!final&&ui.current(o),canConfirm=canEdit&&R.valid(o);
     const asset=' '+(o.token||''), to=o.to||o.owner;
-    el.replaceChildren();el.className='aut-route';el.setAttribute('aria-label',title+' review');
+    const live=el;
+    const stateKey=JSON.stringify([o,canEdit,canConfirm,ui.current(o),o.routes?.map(x=>x.expires>Date.now())],
+      (_,v)=>typeof v==='bigint'?String(v):v);
+    const last=renders.get(live);
+    if(last?.operation===o&&last.stateKey===stateKey)return;
+    const restore=w.AgentChatView.hold(live.closest('#aut-messages'));
+    live.className='aut-route';live.setAttribute('aria-label',title+' review');
+    el=document.createElement('section');
     const field=(parent,label,value)=>{
       if(value==null||value==='')return;
       const tr=node(parent,'div',null,'aut-route-row');
@@ -753,7 +761,7 @@
         'Step 1 can settle independently. Output may change. New fees, gas and permission checks apply after settlement.');
     }
     if(r?.phase==='approval'&&!final&&!o.approved)node(el,'small','Approval only · '+r.required+asset+'. A new simulation and confirmation are required before sending.');
-    const details=node(el,'details');
+    let details=node(el,'details');
     const caption=o.rows?'View recipients & details':o.routes?.length?'Compare routes & details':'View details';
     node(details,'summary',caption);details.open=!!open;
     field(details,'Operation ID',o.id);
@@ -813,7 +821,7 @@
     explorer(o.source,o.submitted?.hash,'Source');
     explorer(o.destination,o.destinationHash||o.claimHash,'Destination');
     if(r&&!o.submitted&&!final&&o.state!=='Expired'){
-      const ttl=node(el,'small');
+      const ttl=node(el,'small');ttl.renew=true;
       const tick=()=>{
         if(!ttl.isConnected)return;
         const seconds=Math.max(0,Math.ceil((r.expires-Date.now())/1000));
@@ -821,9 +829,11 @@
         if(seconds)setTimeout(tick,1000);
         else if(o.state==='Ready for review'){R.revoke(o);R.change(o,'Expired','expired');render(el,o,ui);}
       };
-      tick();
+      queueMicrotask(tick);
     }
-    const actions=node(el,'div',null,'aut-route-actions');
+    // Any change in actionable terms invalidates the previous closures and
+    // confirmation. Passive rows, the route card and details keep their DOM.
+    const actions=node(el,'div',null,'aut-route-actions');actions.renew=true;
     const button=(name,run,main=false)=>{
       const btn=node(actions,'button',name,'das-btn '+(main?'confirm':'review'));
       btn.type='button';
@@ -840,7 +850,7 @@
       const options=o.routes?.filter(x=>x.key&&x.expires>Date.now())||[];
       if(options.length&&(options.length>1||across(o))&&!o.exact){
         if(across(o))button('Review routes',()=>{details.open=true;details.scrollIntoView({block:'nearest'});});
-        const selection=node(details,'div',null,'aut-route-actions');
+        const selection=node(details,'div',null,'aut-route-actions');selection.renew=true;
         const choose=(label,command)=>{
           const action=button(label,()=>request(command));
           selection.appendChild(action);
@@ -880,7 +890,7 @@
       }
       if(canConfirm){
         const phase=r.phase==='approval'?'approval':o.op;
-        const consent=node(el,'div');
+        const consent=node(el,'div');consent.renew=true;
         button(phase==='approval'?'Review allowance':'Review '+(o.rows?'batch':title),()=>{
           if(!ui.current(o)||!R.valid(o))return;
           details.open=true;consent.replaceChildren();
@@ -929,6 +939,11 @@
         current:()=>ui.current(o),resume:()=>request('Refresh quote')}));
     }else if(o.reason==='permission'||o.reason==='policy')button('Permissions',()=>w.AgentPayment.open('chat','',{kind:o.op,anchor:el,current:()=>ui.current(o)}));
     button('Open '+(o.wallet==='gateway'?'Capital Hub':o.op==='batch'?'Batch Payments':title),()=>w.showPage(o.wallet==='gateway'?'capital-hub':modules[o.op]));
+    w.AgentChatView.patch(live,el);
+    el=live;
+    details=el.querySelector('details');
+    renders.set(live,{operation:o,stateKey});
+    restore();
   }
   w.AgentOrchestration=Object.freeze({classify,draft,respond,modelQuote,followup,group,distribute,allocateRows,duplicates,summarize,render,source,finish});
 })(window);
