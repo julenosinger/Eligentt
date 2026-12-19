@@ -349,8 +349,12 @@
       const content=field('Execution status',state)+(it?field(it.amount+' '+it.token+' · Arc Mainnet',it.to):'')+
         safe(detail)+(hash?'<a target="_blank" rel="noopener noreferrer" href="https://explorer.arc.io/tx/'+hash+'">View on Explorer</a>':'')+
         (!confirmed?action('refresh','Check transaction status'):'')+action('wallet','AI Smart Wallet')+action('close','Close');
-      if(panel.innerHTML!==content){
-        panel.innerHTML=content;
+      const next=document.createElement('template');
+      next.innerHTML=content;
+      if(panel.innerHTML!==next.innerHTML){
+        const restore=w.AgentChatView.hold(panel.closest('#aut-messages'));
+        w.AgentChatView.patch(panel,next.content);
+        restore();
         w.dispatchEvent(new Event('agent:payment-status'));
       }
       panel.onclick=async e=>{
@@ -400,7 +404,7 @@
   async function review(ctx,confirm=null,notice=''){
     if(!ctx.current() || ctx.scope!==F.scope())return;
     const d=ctx.d,version=++ticket;
-    draft=ctx;
+    draft=ctx;ctx.session=w.AuthManager?.getSessionToken?.();
     clearTimeout(monitor);
     let accepted;
     const panel=byId('aut-payment'),current=()=>ticket===version&&
@@ -476,7 +480,9 @@
   w.AgentPayment={review,open,clear,track,status,allowance,inlineActive,dismissDocument,reveal};
   function identity(){
     const entry=contexts.get(byId('aut-permissions'));
-    if(entry&&entry.scope===F.scope()&&w.AuthManager?.isAuthenticated?.()&&entry.session===w.AuthManager.getSessionToken?.())return;
+    const active=entry||draft;
+    if(active&&w.AuthManager?.isAuthenticated?.()&&active.session===w.AuthManager.getSessionToken?.()&&
+      (active.scope===F.scope()||w.AgentChatView?.temporary(active.scope)))return;
     clear();
   }
   w.addEventListener('autonoma:identity',identity);

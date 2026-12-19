@@ -24,7 +24,9 @@ async function setup(width,context,withGrant=true){
   });
   await page.addInitScript(()=>localStorage.setItem('elligente_owner_mode','1'));
   await at(page,base);
-  await page.goto('http://localhost/');
+  // Boot on the route under test. The root may restore /send before
+  // the deferred history update, which this isolated server does not serve.
+  await page.goto('http://localhost/autonoma');
   await init(page,withGrant);
   return page;
 }
@@ -514,7 +516,10 @@ async function permissionBoundaries(){
         assert.equal(await page.evaluate(()=>AgentAuthorization.getAll().length),1);
         assert.equal((await records(page)).length,0);
       }
-      await b.reload();await init(b,false);
+      assert.equal(new URL(b.url()).pathname,'/autonoma');
+      assert.ok(await b.locator('#page-autonoma.active').isVisible());
+      assert.equal((await b.reload()).status(),200);
+      await init(b,false);
       await history.click();await ready(y);
       assert.match(await y.innerText(),/12\/18\/2026 10:23/);
       await capture(b,'after-scoped-refresh');
