@@ -11,7 +11,7 @@ import {hashRequest} from './_execution.mjs';
  *
  * FAIL-CLOSED: no valid session → 401; misconfigured → 503.
  */
-import { isConfigured, getCredentials, getUserCredentials, json, err, mapStructuredRequest, CHAIN_RPC } from './_circle.js';
+import { isConfigured, getCredentials, getUserCredentials, json, err, mapStructuredRequest, networkFee, CHAIN_RPC } from './_circle.js';
 import { reviewedDescriptor } from './_route.mjs';
 import { issueProof, proofAvailable } from './_proof.mjs';
 import { checkSignerWallet } from './_wallet.mjs';
@@ -178,6 +178,12 @@ export async function onRequestPost(context) {
     descriptor = ['reviewedQuote','reviewedCctp'].includes(body.request?.type)
       ? await reviewedDescriptor(env,body,getUserCredentials(env,session.user)?.walletAddress)
       : mapStructuredRequest(body && body.request);
+    if(body.request?.networkFee!==undefined)throw Error('Unexpected embedded network fee');
+    if(body.networkFee!==undefined){
+      if(operation!=='payment'||body.scheduled||body.recurring||body.documentProof||body.manualReview||
+         body.request?.type!=='transfer'||chainId!==5042)throw Error('Unexpected network fee');
+      descriptor.networkFee=networkFee(body.networkFee);
+    }
   } catch (e) {
     return err('Invalid structured request: ' + (e.message || e), 400, env, request);
   }
@@ -207,6 +213,7 @@ export async function onRequestPost(context) {
     grantId,
     identity:'personal',subject:session.userId,sessionHash:await hashRequest(session.token),
     value:descriptor.value || null,
+    ...(descriptor.networkFee?{networkFee:descriptor.networkFee}:{}),
     executionId,
     // Store email as userId so broadcast.js can look up user:email in KV.
     // session.userId is a UUID — not a valid KV key for user records.

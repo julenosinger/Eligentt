@@ -236,7 +236,9 @@
       if(saved){
         if(saved.status!=='active'||saved.revision!==1||saved.expiresAt<=Date.now()||
           ['allowedOperations','allowedTokens','allowedNetworks','allowedRecipients','maxSpending',
-           'dailyLimit','maxPerTx','expiresAt','timeWindow','mode'].some(k=>JSON.stringify(saved[k])!==JSON.stringify(rules[k])))
+           'dailyLimit','maxPerTx','expiresAt','timeWindow','mode','maxUses','automationId'].some(k=>
+             JSON.stringify(saved[k]??null)!==JSON.stringify(k==='maxUses'?(rules.mode==='once'?1:Number(rules[k])||null):
+               k==='allowedRecipients'?rules[k]?.map(a=>a.toLowerCase()):rules[k]??null)))
           throw Error('Permission changed. Check the account before continuing.');
         return true;
       }

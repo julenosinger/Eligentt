@@ -84,10 +84,18 @@ async function open(){
       return r.fulfill({status:response.status,json:await response.json()});
     }
     if(/\/api\/(agent-signer\/(authorize|broadcast)|agent\/provision|payments|gateway\/execute)/.test(req.url()))writes.push(req.method());
-    if(req.isNavigationRequest()&&u.pathname==='/autonoma')return r.fulfill({path:path.join(root,'index.html')});
+    if(req.isNavigationRequest()&&['/autonoma','/aiwallet'].includes(u.pathname))return r.fulfill({path:path.join(root,'index.html')});
     return serveOffline(r,root,missing);
   });
-  await page.addInitScript(()=>localStorage.setItem('elligente_owner_mode','1'));
+  await page.addInitScript(()=>{
+    localStorage.setItem('elligente_owner_mode','1');
+    const write=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(k,v){
+      if(window.dropReference&&k.startsWith('aiw_grant_request_'))return;
+      if(window.quota&&k.startsWith('elligentt_agent_auth_v1'))throw new DOMException('Synthetic quota failure','QuotaExceededError');
+      return write.call(this,k,v);
+    };
+  });
   await page.goto('http://localhost/autonoma',{timeout:110000});await init(page);
   await page.waitForFunction(()=>AgentSync.remote()&&AgentAuthorization.getActive().length===4);
   return {page,state,transport};
@@ -270,9 +278,13 @@ async function onlyPayment(){
   assert.equal(created.maxSpending,'0.100001');
   assert.equal(created.dailyLimit,'0.05');
   const panel=p.locator('#aiw-panel-permissions');
-  await panel.getByRole('button',{name:'Permission Center'}).click();
-  assert.equal(await p.locator('#aiw-grant-card').isHidden(),true);
-  await p.locator('#wallet-permissions [data-action=close]').click();
+  assert.equal(await panel.getByRole('button',{name:'Permission Center'}).count(),0);
+  assert.equal(await p.locator('#wallet-permissions').count(),0);
+  const advanced=panel.locator('#aiw-grant-advanced summary');
+  await advanced.click();
+  assert.equal(await panel.locator('#aiw-grant-recipients').inputValue(),'*');
+  assert.equal(await panel.locator('#aiw-grant-mode').isVisible(),true);
+  await advanced.click();
   assert.equal(await p.locator('#aiw-grant-card').isVisible(),true);
   assert.equal(await p.locator('#aiw-grant-maxtx').inputValue(),'0.000001');
   assert.equal((await records(p)).length,0);
@@ -280,9 +292,74 @@ async function onlyPayment(){
   await p.close();
 }
 
+async function profileReview(){
+  const {page:p,state}=await open();
+  await p.locator('#nav-aiwallet').click();
+  await p.locator('#aiw-tab-profiles').click();
+  await p.locator('button[onclick*="applyProfile"][onclick*="conservative"]').click();
+  await p.locator('#aiw-tab-approvals').click();
+  await p.locator('button[onclick*="approveRequest"]').first().click();
+  await p.locator('#aiw-grant-context:visible').waitFor();
+  assert.equal(await p.locator('#wallet-permissions').count(),0);
+  assert.equal(await p.locator('#aiw-grant-max').inputValue(),'200');
+  assert.equal(await p.locator('#aiw-grant-daily').inputValue(),'100');
+  assert.equal(state.all('grant').length,4);
+  await capture(p,'profile-review');
+  await submitAndReview(p,/Circle account · payment\nTotal 200 · Daily 100/);
+  const [g]=state.all('grant').filter(x=>x.id.length===40);
+  assert.deepEqual(g.allowedOperations,['payment']);
+  await p.locator('[data-review="'+g.id+'"]').click();
+  await fill(p,{maxtx:'1.25'});
+  await submitAndReview(p,/Update srv-/);
+  assert.equal(state.all('grant').length,5);
+  assert.equal(state.get('grant',g.id).maxPerTx,'1.25');
+  assert.equal(state.get('grant',g.id).revision,2);
+  await p.locator('#aiw-tab-approvals').click();
+  assert.equal(await p.locator('button[onclick*="approveRequest"]').count(),0);
+  await p.close();
+  console.log('Profile → Approval Center → original form → reviewed grant → same-ID edit');
+}
+async function recoverSplit(){
+  const {page:p,state}=await open();
+  const enter=async()=>{
+    await wallet(p);
+    for(const key of ['allowBridge','allowCrosschain'])await p.locator('[data-aiw-grant='+key+']').click();
+    await fill(p,{max:'0.3',maxtx:'0.02'});
+    await p.locator('#aiw-grant-advanced summary').click();
+    await fill(p,{uses:'6'});
+    await submit(p).click();
+    await p.locator('#aiw-share-maxSpending').fill('0.2');
+    await p.locator('#aiw-share-maxUses').fill('5');
+  };
+  await enter();
+  await p.evaluate(()=>{window.dropReference=true;});
+  p.once('dialog',d=>d.accept());await submit(p).click();
+  await p.locator('#aiw-grant-status').filter({hasText:'Cannot save the retry reference'}).waitFor();
+  assert.equal(state.all('grant').length,4);
+  await p.evaluate(()=>{window.dropReference=false;window.quota=true;});
+  p.once('dialog',d=>d.accept());await submit(p).click();
+  await p.locator('#aiw-grant-status').filter({hasText:'Local permission not saved'}).waitFor();
+  const [g]=state.all('grant').filter(x=>x.id.length===40);
+  assert.equal(g.maxUses,5);assert.equal(g.maxSpending,'0.2');
+  assert.equal((await grants(p)).filter(g=>!g.remote).length,0);
+  await capture(p,'partial');
+  await p.reload();await init(p);
+  await p.waitForFunction(()=>AgentSync.remote()&&AgentAuthorization.getActive().length===5);
+  await enter();
+  await submitAndReview(p,/Local · swap, bridge, crosschain/);
+  const [local]=(await grants(p)).filter(a=>!a.remote);
+  assert.equal(local.creation,g.id.slice(4));assert.equal(local.maxSpending,'0.1');
+  assert.equal(local.maxUses,1);assert.equal(state.all('grant').length,5);
+  assert.equal(await p.locator('#aiw-permissions-body>div').filter({hasText:'Combined permission'}).count(),1);
+  await capture(p,'corrected');
+  await p.close();
+  console.log('Local write failure after SQLite commit, reload, explicit recovery, 6 uses split 5+1, 0 duplicate caps');
+}
 try{
   await walletFirst();await chatFirst();await mixed();await onlyPayment();
   assert.deepEqual(writes,['configure','configure','revoke','configure','configure']);
+  await profileReview();await recoverSplit();
+  assert.deepEqual(writes.slice(5),['configure','configure','configure']);
   assert.deepEqual(errors,[]);assert.deepEqual(missing,[]);
   console.log('No browser errors, missing assets or financial network writes.');
 }finally{await browser.close()}

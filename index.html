@@ -158,6 +158,13 @@
 <script src="/shared/agentDocumentBatch.js"></script>
 <script src="/shared/agentDocumentView.js"></script>
 <style>
+#aiw-grant-advanced,#aiw-grant-advanced label,#aiw-grant-advanced>div{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#aiw-grant-advanced>div{grid-template-columns:minmax(0,1fr)}
+#aiw-grant-advanced>div>div{min-width:0}
+#aiw-grant-advanced .cinput{box-sizing:border-box;width:100%;min-width:0;max-width:100%}
+#aiw-grant-tokens input[type=checkbox]{appearance:auto;width:14px;height:14px;vertical-align:middle;accent-color:var(--blue)}
+#aiw-grant-extra .stg-toggle{gap:8px}
+#aiw-grant-context,#aiw-grant-status{overflow-wrap:anywhere}
 .ap-panel:empty{display:none}
 #aut-messages>.ap-panel{flex:none;max-height:none;overflow:visible;width:min(682px,calc(100% - 38px));margin-left:38px}
 #aut-messages>.ap-panel input[type=checkbox]{appearance:auto;width:13px;height:13px;vertical-align:middle}
@@ -15628,20 +15635,37 @@ html[data-theme="light"] #aut-messages :is(.aut-route .das-btn,[data-review] .da
 
             <!-- Panel: AI Permissions -->
             <div class="aiw-panel" id="aiw-panel-permissions">
-              <button class="btn" onclick="AgentPayment.open('wallet')">Permission Center</button>
-              <section class="ap-panel" id="wallet-permissions" aria-label="Permission Center"></section>
             <div class="card" id="aiw-grant-card">
               <div class="ch"><span class="ct"><i class="ti ti-shield-plus" style="color:var(--green);margin-right:5px"></i>Grant Permission</span><span class="chip chip-b" style="margin-left:auto">AgentAuthorization engine</span></div>
               <div class="cb" style="display:flex;flex-direction:column;gap:7px">
                 <div class="swap-label">Operations</div>
                 <div id="aiw-grant-ops" style="display:flex;gap:5px;flex-wrap:wrap"></div>
                 <div style="display:flex;gap:7px;flex-wrap:wrap">
-                  <div><div class="swap-label">Total Cap (USD)</div><input class="cinput" id="aiw-grant-max" aria-label="Total Cap" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
-                  <div><div class="swap-label">Daily Limit (USD)</div><input class="cinput" id="aiw-grant-daily" aria-label="Daily Limit" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
-                  <div><div class="swap-label">Max Tx (USD)</div><input class="cinput" id="aiw-grant-maxtx" aria-label="Max Tx" step="any" type="number" min="0" placeholder="100" style="width:90px"/></div>
+                  <div><div class="swap-label">Total Cap (units)</div><input class="cinput" id="aiw-grant-max" aria-label="Total Cap" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
+                  <div><div class="swap-label">Daily Limit (units)</div><input class="cinput" id="aiw-grant-daily" aria-label="Daily Limit" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
+                  <div><div class="swap-label">Max Tx (units)</div><input class="cinput" id="aiw-grant-maxtx" aria-label="Max Tx" step="any" type="number" min="0" placeholder="100" style="width:90px"/></div>
                   <div><div class="swap-label">Valid For (hours)</div><input class="cinput" id="aiw-grant-hours" aria-label="Valid For (hours)" type="number" min="1" value="24" style="width:90px"/></div>
                 </div>
-                <div style="font-size:8px;color:var(--muted2)">Allowed tokens and time window follow your Spending Limits settings. Grants are revocable at any time and expire automatically.</div>
+                <div style="font-size:10px;color:var(--muted2)">Limits count token units shared across selected assets. Blank or zero means no cap. Spending Limits and wallet policies still apply.</div>
+                <details id="aiw-grant-advanced">
+                  <summary style="cursor:pointer">Advanced options</summary>
+                  <div style="display:grid;gap:7px;margin-top:7px">
+                    <div id="aiw-grant-extra" style="display:flex;gap:5px;flex-wrap:wrap"></div>
+                    <div id="aiw-grant-tokens" style="display:flex;gap:10px;flex-wrap:wrap"></div>
+                    <div style="display:flex;gap:7px;flex-wrap:wrap">
+                      <label>Authorization<select class="cinput" id="aiw-grant-mode" onchange="AIWallet.grantMode()">
+                        <option value="custom">Custom</option><option value="once">One-time</option>
+                        <option value="session">Session in this tab</option><option value="device">This device</option>
+                        <option value="automation" disabled>Reviewed automation</option>
+                      </select></label>
+                      <label>Maximum transactions<input class="cinput" id="aiw-grant-uses" type="number" min="1" step="1" placeholder="No cap"></label>
+                      <label>Expiration · local time<input class="cinput" type="datetime-local" step="any" id="aiw-grant-until" onchange="AIWallet.grantMode()"></label>
+                    </div>
+                    <label>Allowed source networks · comma-separated<input class="cinput" id="aiw-grant-networks" value="Arc Mainnet"></label>
+                    <label>Recipients · comma-separated addresses or * for any<input class="cinput" id="aiw-grant-recipients" value="*"></label>
+                  </div>
+                </details>
+                <div id="aiw-grant-context" hidden><span></span> <button type="button" class="btn" onclick="AIWallet.beginGrant()">Cancel review</button></div>
                 <div id="aiw-grant-allocation"></div>
                 <div id="aiw-grant-status" role="status" aria-live="polite"></div>
                 <button id="aiw-grant-submit" class="btn primary" style="align-self:flex-start;font-size:9px" onclick="AIWallet.grantPermission()"><i class="ti ti-shield-check"></i>Grant to AI Wallet</button>
@@ -61044,7 +61068,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         return await AgentPayment.review({d,anchor,scope:AgentFinance.scope(),
           current:()=>current() && !autTurn && Conversation.reviewable(d,id,rev),
           tracking:intent=>current()&&!autTurn&&d.id===id&&d.rev===rev&&d.submitted===intent,
-          revalidate:()=>Conversation.revalidate(d),save:()=>{if(current()){autRefreshActions(chat);autSave();autRenderSidebar();}}});
+          revalidate:()=>Conversation.revalidate(d),save:()=>{if(current()){autRefreshActions(chat);autSave();autRenderSidebar();}}},null,'',true);
       }
       const key='autonoma:'+d.id;
       const op=d.calendar && d.calendar.freq!=='once'?'recurring':d.op;
@@ -61493,6 +61517,10 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           chat.meta.op=chat.draft.calendar?'schedule':chat.draft.op;
         }
         autUI('ai',r,turn.provider,Date.now(),turn.trace,reply); autRefreshActions(chat); autSave(); autRenderSidebar();
+        // Read-only preflight. Only the confirmation button may submit an intent.
+        const single=chat.draft;
+        if(reply.review&&!single.calendar&&window.AgentPayment?.eligible(single))
+          void window.autReviewDraft(single.id,single.rev);
       }catch(e){
         if(!turn.current()) return;
         autTurn=null;autHideTyping();

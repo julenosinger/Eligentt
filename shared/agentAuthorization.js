@@ -105,6 +105,12 @@
   // Read an existing authorization association only. Never infer consent
   // from a schedule, auto-select a different grant or start a job here.
   function reviewedPermission(key){
+    const networkFee=key&&window.AIWallet?.paymentFee?.(key);
+    if(networkFee){
+      const id=holds.get(key);
+      if(delegated()&&!id)throw Error('Missing payment reservation');
+      return {networkFee,...(id?{grantId:id}:{})};
+    }
     if(!key||!delegated())return null;
     const hold=holds.get(key);
     if(hold)return {grantId:hold};
@@ -154,8 +160,23 @@
       maxSpending:limit(opts.maxSpending)||0,maxPerTx:limit(opts.maxPerTx),dailyLimit:limit(opts.dailyLimit)};
   }
 
-  function configure(opts,id){
+  function configure(opts,id,creation){
     const scope=normalizedGrant(opts);
+    if(creation){
+      if(id||!/^srv-[a-f0-9-]{36}$/.test(creation))throw Error('Invalid permission reference');
+      const stored=JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
+      const existing=stored.find(a=>a.creation===creation.slice(4));
+      if(existing){
+        const same=Object.keys(scope).filter(k=>k!=='durationMs').every(k=>
+          JSON.stringify(scope[k])===JSON.stringify(existing[k]));
+        if(!same||!ownerMatches(existing)||existing.status!=='active'||existing.expiresAt<=Date.now())
+          throw Error('Permission changed. Check the original grant.');
+        authorizations=stored;
+        return existing;
+      }
+      authorizations=stored;
+      scope.creation=creation.slice(4);
+    }
     if(scope.automationId){
       const stored=JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
       if(!id&&stored.some(a=>a.automationId===scope.automationId&&['active','expired'].includes(a.status)))
@@ -205,7 +226,7 @@
   }
   function reserve(id,key,opts){
     authorizations=JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
-    const result=validateExecution({...opts,authId:id});
+    const result=validateExecution({...opts,authId:id,single:!!window.AIWallet?.paymentFee?.(key)});
     if(!result.valid)throw Error(result.reason);
     const a=result.auth;
     if(a.remote){
@@ -251,6 +272,7 @@
     var now=Date.now();
     var auth={
       id:id, status:'active', version:opts.version||1,
+      ...(opts.creation?{creation:opts.creation}:{}),
       ...(opts.automationId?{automationId:opts.automationId}:{}),
       maxPerTx:opts.maxPerTx||null,mode:opts.mode||'custom',scope:window.AgentFinance?.scope?.(),
       sessionMarker:opts.sessionMarker||null, allowX402:opts.allowX402===true,
@@ -346,6 +368,9 @@
       var a=activeAuths[i];
       if(a.validFrom>now){
         results.push({auth:a,valid:false,reason:'Permission not yet active.'});continue;
+      }
+      if(opts.single&&a.automationId){
+        results.push({auth:a,valid:false,reason:'Permission restricted to an automation.'});continue;
       }
       if(a.automationId?.startsWith('doc1.')&&
           (operation!=='payment'||!opts.scheduled||a.automationId!==opts.documentScope)){
@@ -448,6 +473,25 @@
       }});
     }
 
+    // Pick only among sufficient grants. A pinned order has already been
+    // restricted to its exact grant above. Keep schedule selection unchanged.
+    if(opts.single&&!opts.authId){
+      const sufficient=results.filter(r=>r.valid);
+      const span=xs=>!xs?.length||xs.includes('*')?Infinity:xs.length;
+      const rank=({auth:g,allowance:a})=>[
+        span(g.allowedRecipients),span(g.allowedTokens),span(g.allowedNetworks),span(g.allowedContracts),
+        g.allowedOperations?.length||Object.keys(g).filter(k=>k.startsWith('allow')&&g[k]===true).length,
+        a.usesRemaining??Infinity,
+        ...[g.maxPerTx,a.remaining,a.dailyRemaining].map(x=>x==null?Infinity:quantity(x)),
+        g.expiresAt,g.id
+      ];
+      sufficient.sort((a,b)=>{
+        const x=rank(a),y=rank(b);
+        for(let i=0;i<x.length;i++)if(x[i]!==y[i])return x[i]<y[i]?-1:1;
+        return 0;
+      });
+      if(sufficient.length)return sufficient[0];
+    }
     var valid=results.find(function(r){return r.valid;});
     if(valid) return valid;
     if(results.length===0){
@@ -624,7 +668,7 @@
   window.addEventListener?.('storage',e=>{
     if(e.key===scopedKey(AUTH_KEY)){
       authorizations=[];load();
-      if(!delegated())window.dispatchEvent?.(new Event('agent:permissions'));
+      window.dispatchEvent?.(new Event('agent:permissions'));
     }
   });
 

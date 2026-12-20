@@ -75,6 +75,10 @@ try{
     assert.match(await (await say('Continue o pagamento anterior.')).innerText(),/Qual ativo/);
     const draft=await say('Send 0.02 USDC to 0x'+'3'.repeat(40));
     await draft.getByRole('button',{name:'Authorize via AI Smart Wallet'}).click();
+    await grants.locator('[data-action="authorize"]').waitFor();
+    assert.match(await grants.innerText(),/One-time payment/);
+    assert.doesNotMatch(await grants.innerText(),/Account coordinator|Permission Center|Expired|Document only/);
+    assert.equal(await page.evaluate(()=>testCalls.length),0);
     await review.locator('[data-action="permissions"]').click();
     await grants.locator('[data-action="new"]').click();
     assert.equal(await page.locator('#aut-messages > #aut-payment + #aut-permissions').count(),1);
@@ -114,8 +118,9 @@ try{
     await review.locator('[data-action="refresh"]').click();
     assert.equal(await page.evaluate(()=>testCalls.length),1);
     await page.evaluate(()=>{showPage('aiwallet');AIWallet.showTab('permissions');});
-    await page.locator('#aiw-panel-permissions').getByRole('button',{name:'Permission Center'}).click();
-    await page.locator('#wallet-permissions').getByText(/1 pending/).first().waitFor();
+    assert.equal(await page.locator('#wallet-permissions').count(),0);
+    await page.locator('#aiw-grant-card').waitFor();
+    await page.locator('#aiw-permissions-body').getByText(/1 pending/).first().waitFor();
     await capture('light-wallet');
     // Replace only the read surface with an isolated receipt. No signer
     // callback, backend write, chain activity or remote permission.

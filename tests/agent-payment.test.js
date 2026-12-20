@@ -35,6 +35,7 @@ function fixture(balance='0.05',store=new Map(),session=new Map()){
     AgentWalletManager:{isPaused:()=>false,getSupportedChains:()=>['Arc Mainnet'],getAgentProvider:()=>provider,validatePreExecution:()=>({ok:true}),recordExecution(){},recordOperationSuccess(){}},
     SecureSignerProvider:{nextNonce:async()=>0,isCircleMode:()=>true,getSigner:async()=>({address:s.agent}),
       broadcast:vi.fn(async(_signer,_provider,_tx,args)=>{
+        s.reviewedFee=s.AgentAuthorization.reviewedPermission(args.executionId)?.networkFee;
         if(!args.checkPermission())throw Object.assign(Error('revoked'),{beforeSubmission:true});
         return hash;
       })},
@@ -270,5 +271,166 @@ describe('Circle execution boundary · no live requests or signatures',()=>{
   it.each(['pending:demo','0xabc',hash,undefined])('does not treat %s alone as a receipt',candidate=>{
     const b=fixture();
     expect(b.s.AgentPayment.status({status:'executing',txHash:candidate},{status:'submitted'}).confirmed).toBe(false);
+  });
+});
+
+describe('Single Send · existing authorization and accepted network budget',()=>{
+  const request={...pay,amount:'0.1'};
+  const ceiling=2629740000000000n;
+  it('uses the original headroom once and never exceeds the maximum accepted cost',async()=>{
+    const b=fixture('3.214963'),g=b.configure({mode:'once',maxSpending:'0.1'});
+    b.provider.estimateGas.mockResolvedValue(49338n);
+    for(const price of [41000000000n,42000000000n,40000000000n,41410000000n,42230000000n,43050000000n,45100000000n]){
+      b.provider.getFeeData.mockResolvedValue({maxFeePerGas:price});
+      const r=await b.w.reviewPayment({...request,authId:g.id,gasCeiling:String(ceiling)});
+      expect(r.valid,String(price)).toBe(true);
+      expect(r.estimate.limit).toBeGreaterThanOrEqual(49338n);
+      expect(r.estimate.cost).toBeLessThanOrEqual(ceiling);
+      expect(r.estimate.cost).toBe(r.estimate.limit*price);
+      expect(r.estimate.estimated).toBe(49338n*price);
+      if(price===41000000000n)expect(r.estimate.cost).toBe(ceiling);
+    }
+    const raw=await b.w.reviewPayment(request);
+    const exact={...request,authId:g.id,gasCeiling:String(raw.estimate.estimated)};
+    expect((await b.w.reviewPayment(exact)).valid).toBe(true);
+    const over=await b.w.reviewPayment({...exact,gasCeiling:String(raw.estimate.estimated-1n)});
+    expect(over.valid).toBe(false);
+    expect(over.permission.valid).toBe(true);
+    expect(over.estimate.cost).toBe(raw.estimate.cost);
+    expect(b.w.getIntents()).toHaveLength(0);
+    expect(b.az.getOwned()).toHaveLength(1);
+    expect(g.useCount).toBe(0);
+  });
+  it('retains the exact displayed quote pair as a separate review fixture',()=>{
+    const b=fixture('3.214963');
+    const q=b.f.fitTransfer({estimated:2083124622554260n,cost:2708086873830780n,price:1n,limit:2708086873830780n},ceiling);
+    expect(q.cost).toBe(ceiling);
+    expect(b.f.format(100000000000000000n+2708086873830780n,18)).toBe('0.10270808687383078');
+    expect(b.f.format(100000000000000000n+ceiling,18)).toBe('0.10262974');
+  });
+  it('prioritizes one sufficient, least-privileged payment independently of insertion order and obeys the pin',async()=>{
+    const b=fixture('1'),one=b.configure({mode:'once',maxSpending:'0.1'});
+    const general=b.configure({allowedRecipients:['*'],allowedOperations:['payment','scheduled']});
+    const doc=b.configure({mode:'automation',automationId:'doc1.'+'c'.repeat(64),allowedContracts:['*']});
+    const other=b.az.createAuthorization({allowPayments:true,automationId:'another-job',allowedRecipients:[pay.to]});
+    const read=async authId=>(await b.w.reviewPayment({...request,authId})).permission;
+    expect((await read()).auth.id).toBe(one.id);
+    expect((await read(general.id)).auth.id).toBe(general.id);
+    expect((await read(other.id)).valid).toBe(false);
+    expect((await read(doc.id)).valid).toBe(false);
+    b.az.revokeAuthorization(one.id);
+    expect((await read(one.id)).valid).toBe(false);
+    expect((await read()).auth.id).toBe(general.id);
+  });
+  it('replays the same explicitly scoped local creation without granting another limit',async()=>{
+    const b=fixture('1'),link='srv-'+crypto.randomUUID();
+    const data={...opts,expiresAt:b.clock.ms+120000,allowedOperations:['swap'],maxSpending:'0.3'};
+    const grants=await Promise.all(Array.from({length:100},async()=>b.az.configure(data,null,link)));
+    expect(new Set(grants.map(g=>g.id)).size).toBe(1);
+    expect(b.az.getOwned()).toHaveLength(1);
+    expect(()=>b.az.configure({...data,maxSpending:'3'},null,link)).toThrow();
+    b.az.revokeAuthorization(grants[0].id);
+    expect(()=>b.az.configure(data,null,link)).toThrow();
+    expect(b.az.getActive()).toHaveLength(0);
+  });
+});
+
+describe('Immediate payment · revalidation under concurrency',()=>{
+  async function ready(){
+    const b=fixture('3.214963'),grant=b.configure({mode:'once'});
+    const {w,ex,provider}=b;
+    provider.estimateGas.mockResolvedValue(49338n);
+    provider.getFeeData.mockResolvedValue({maxFeePerGas:41000000000n});
+    const id=w.submitIntent({...pay,executionMode:'instant',op:'payment',freq:'once',network:'Arc_Mainnet',
+      source:'autonoma',idempotencyKey:'review:payment1',manualConfirmation:true,authId:grant.id,gasCeiling:'2629740000000000'});
+    expect((await w.whenValidated(id)).status).toBe('approved');
+    let first;
+    const run=ex.runConfirmedPayment;
+    ex.runConfirmedPayment=(...args)=>first=run(...args);
+    return {...b,grant,id,result:()=>first};
+  }
+  it('serializes 100 confirmations, counts exactly one transaction and caps the authorization terms',async()=>{
+    const {w,id,provider,s,result,az,records}=await ready();
+    provider.getFeeData.mockResolvedValue({maxFeePerGas:42000000000n,maxPriorityFeePerGas:23n});
+    const reserve=vi.spyOn(az,'reserve');
+    const replies=await Promise.all(Array.from({length:100},()=>w.executeIntent(id)));
+    expect(replies.filter(Boolean)).toHaveLength(1);
+    expect((await result()).status).toBe('executed');
+    expect(reserve).toHaveBeenCalledOnce();
+    expect(s.SecureSignerProvider.broadcast).toHaveBeenCalledOnce();
+    const fee=s.reviewedFee;
+    expect(fee).toMatchObject({maxFeeWei:'42000000000',ceiling:'2629740000000000',tipWei:'23',gasLimit:'62612'});
+    expect(BigInt(fee.gasLimit)*BigInt(fee.maxFeeWei)).toBeLessThanOrEqual(BigInt(fee.ceiling));
+    expect(az.getOwned()[0]).toMatchObject({usedSpending:'0.02',useCount:1,holds:{}});
+    expect(records).toHaveLength(1);
+  });
+  it('rechecks the original nonce and grant after a late increase, including rejection or revocation during review',async()=>{
+    for(const decision of ['cancel','revoke','confirm']){
+      const {w,id,grant,provider,s,result,az,records}=await ready();
+      const nonce=w.getIntents()[0].nonce;
+      provider.getFeeData.mockResolvedValueOnce({maxFeePerGas:41000000000n}).mockResolvedValue({maxFeePerGas:60000000000n});
+      const reserve=vi.spyOn(az,'reserve');
+      const ask=s.AgentPayment.requestFee=vi.fn(async()=>{
+        if(decision==='revoke')az.revokeAuthorization(grant.id);
+        return decision!=='cancel';
+      });
+      await w.executeIntent(id);
+      const outcome=await result();
+      expect(ask).toHaveBeenCalledOnce();
+      expect(ask.mock.calls[0][0]).toMatchObject({id,nonce,authId:grant.id,gasCeiling:'2629740000000000'});
+      expect(ask.mock.calls[0][1]).toBe('3848400000000000');
+      if(decision==='revoke')expect(az.getAll().find(x=>x.id===grant.id)).toMatchObject({status:'revoked',useCount:0});
+      const approved=decision==='confirm';
+      expect(outcome.status).toBe(approved?'executed':'blocked');
+      expect(records).toHaveLength(1);
+      expect(reserve).toHaveBeenCalledTimes(approved?1:0);
+      expect(s.SecureSignerProvider.broadcast).toHaveBeenCalledTimes(approved?1:0);
+      if(approved){
+        expect(w.getIntents()[0]).toMatchObject({nonce,id,gasCeiling:'3848400000000000',status:'executed'});
+        expect(s.reviewedFee.ceiling).toBe('3848400000000000');
+        expect(az.getOwned()[0]).toMatchObject({useCount:1,holds:{}});
+      }
+    }
+  });
+  it('uses the existing Circle signer to bind the final fee only at authorization and never override it on submission',async()=>{
+    const {s,provider,w,id,result}=await ready();
+    const signer=s.SecureSignerProvider;
+    delete s.SecureSignerProvider;
+    vm.runInContext(readFileSync('shared/secureSignerProvider.js','utf8'),s);
+    const send=s.SecureSignerProvider.broadcast;
+    s.SecureSignerProvider={...signer,broadcast:send};
+    const messages=[];
+    s.fetch=async (path,{body})=>{
+      messages.push([path,JSON.parse(body)]);
+      if(path==='/api/agent-signer/authorize')return Response.json({ok:true,authorizationProof:'fixture'});
+      if(path==='/api/agent-signer/broadcast')return Response.json({ok:true,txHash:hash});
+      throw Error('Unexpected request');
+    };
+    provider.getFeeData.mockResolvedValue({maxFeePerGas:42000000000n});
+    await w.executeIntent(id);
+    expect((await result()).status).toBe('executed');
+    expect(messages.map(m=>m[0])).toEqual(['/api/agent-signer/authorize','/api/agent-signer/broadcast']);
+    const [[,authorization],[,submission]]=messages;
+    expect(authorization.networkFee).toEqual({ceiling:'2629740000000000',gasLimit:'62612',maxFeeWei:'42000000000',tipWei:'0'});
+    expect(authorization.request).not.toHaveProperty('networkFee');
+    expect(submission).toEqual({chainId:5042,executionId:authorization.executionId,operation:'payment',
+      request:authorization.request,authorizationProof:'fixture'});
+  });
+  it('100 oscillating fee updates, RPC failure and recovery never create a grant, reservation or intent',async()=>{
+    const {s,w,az,provider,configure}=fixture('3.214963');
+    const {id}=configure({mode:'once',maxSpending:'0.1'});
+    for(let i=0;i<100;i++){
+      provider.getFeeData.mockResolvedValue({maxFeePerGas:BigInt(40+(i*7)%20)*1000000000n});
+      if(i===10||i===50)provider.estimateGas.mockRejectedValueOnce(Error(i===10?'503':'Timeout'));
+      const r=await w.reviewPayment({...pay,amount:'0.1',authId:id,gasCeiling:'2629740000000000'});
+      expect(r.permission.auth.id).toBe(id);
+      expect(r.permission.valid).toBe(true);
+      if(i===10||i===50){expect(r.valid).toBe(false);expect(r.estimate).toBeNull();}
+      else expect(r.valid).toBe(r.estimate.estimated<=2629740000000000n);
+    }
+    expect(az.getOwned()[0].holds).toBeUndefined();
+    expect(az.getOwned()).toMatchObject([{id,useCount:0,allowedRecipients:[pay.to],maxSpending:'0.1'}]);
+    expect(w.getIntents()).toHaveLength(0);
+    expect(s.SecureSignerProvider.broadcast).not.toHaveBeenCalled();
   });
 });

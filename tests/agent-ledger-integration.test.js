@@ -139,3 +139,38 @@ it('a provider UUID is never a receipt or a financial confirmation',async()=>{
   expect((await call(reconcile,{executionId})).status).toBe(502);
   expect((await list()).grants[0].holds[executionId].amount).toBe('0.01');
 });
+
+it('binds the exact network ceiling, fee rate, tip and gas units through the original authorization proof',async()=>{
+  const fee={ceiling:'2629740000000000',gasLimit:'62612',maxFeeWei:'42000000000',tipWei:'1250000000'};
+  const input={...terms,networkFee:fee};
+  const response=await call(authorize,input);
+  const {authorizationProof}=await response.json();
+  expect(response.ok).toBe(true);
+  for(const change of [null,{gasLimit:'60000'},{maxFeeWei:'41000000000'},{tipWei:'1'},{ceiling:'2708086873830780'}]){
+    const request=change?{...terms.request,networkFee:{...fee,...change}}:terms.request;
+    expect((await call(broadcast,{...terms,authorizationProof,request,...(change?{}:{networkFee:fee})})).status).toBe(403);
+  }
+  expect(provider.createContractExecution).not.toHaveBeenCalled();
+  expect((await call(broadcast,{...terms,authorizationProof})).ok).toBe(true);
+  expect(provider.createContractExecution.mock.calls[0][1].networkFee).toEqual(fee);
+  expect((await list()).grants[0].holds[executionId].amount).toBe('0.01');
+  expect((await call(reconcile,{executionId})).ok).toBe(true);
+  expect((await list()).grants[0]).toMatchObject({useCount:1,usedSpending:'0.01',holds:{}});
+});
+it('rejects a malformed, zero or over-budget fee before reserving the grant',async()=>{
+  const fee={ceiling:'2629740000000000',gasLimit:'64140',maxFeeWei:'41000000000',tipWei:'0'};
+  for(const changes of [{gasLimit:'64141'},{gasLimit:'0'},{maxFeeWei:'-1'},{tipWei:'41000000001'},{ceiling:'2e18'},{gasLimit:64140}]){
+    const result=await call(authorize,{...terms,networkFee:{...fee,...changes}});
+    expect(result.ok).toBe(false);
+  }
+  expect((await list()).grants[0].holds).toEqual({});
+});
+it('concurrent retries of a single create key commit just one account allowance and one revision',async()=>{
+  const id='srv-'+crypto.randomUUID();
+  const replies=await Promise.all(Array.from({length:100},()=>call(permissions,{...change,id})));
+  expect(replies.filter(x=>x.ok)).toHaveLength(1);
+  expect(replies.filter(x=>x.status===409)).toHaveLength(99);
+  const saved=(await list()).grants.filter(g=>g.id===id);
+  expect(saved).toHaveLength(1);
+  expect(saved[0]).toMatchObject({maxSpending:'1',revision:1,useCount:0,usedSpending:'0'});
+});

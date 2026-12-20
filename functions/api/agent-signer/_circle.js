@@ -157,7 +157,7 @@ async function createContractExecution(env, req) {
     contractAddress: req.contractAddress,
     abiFunctionSignature: req.abiFunctionSignature,
     abiParameters: req.abiParameters || [],
-    feeLevel: 'MEDIUM',
+    ...(req.networkFee ? customFee(req.networkFee) : {feeLevel:'MEDIUM'}),
     entitySecretCiphertext,
   };
   if (req.abiFunctionSignature === '@reviewed-li.fi') {
@@ -325,6 +325,29 @@ function toBytes32Hex(bytes32Like) {
   if (isAddress(s)) return '0x' + s.slice(2).padStart(64, '0');
   throw new Error('invalid bytes32');
 }
+
+export function networkFee(input){
+  const fee={};
+  for(const key of ['ceiling','gasLimit','maxFeeWei','tipWei']){
+    const n=input?.[key];
+    if(typeof n!=='string'||!/^(0|[1-9]\d{0,77})$/.test(n)||BigInt(n)>=2n**256n)
+      throw Error('Invalid network fee');
+    fee[key]=n;
+  }
+  const cost=BigInt(fee.gasLimit)*BigInt(fee.maxFeeWei);
+  if(cost===0n||cost>BigInt(fee.ceiling)||BigInt(fee.tipWei)>BigInt(fee.maxFeeWei))
+    throw Error('Network fee exceeds reviewed budget');
+  return fee;
+}
+
+// Circle accepts EIP-1559 prices in gwei and an integer unit limit.
+// Keep all other requests on their original fee level.
+function customFee(input){
+  const {gasLimit,maxFeeWei,tipWei}=networkFee(input);
+  const gwei=n=>String(BigInt(n)/1000000000n)+'.'+String(BigInt(n)%1000000000n).padStart(9,'0');
+  return {gasLimit,maxFee:gwei(maxFeeWei),priorityFee:gwei(tipWei)};
+}
+
 
 /**
  * Map a structured request into a Circle contract-execution descriptor.
