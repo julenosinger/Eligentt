@@ -147,7 +147,8 @@
     if(opts.mode==='session' && !session)throw Error('Session storage unavailable');
     const flags=Object.fromEntries(Object.values(operations).map(k=>[k,false]));
     for(const op of allowedOperations)flags[operations[op]]=true;
-    return {...flags,...(destinations.length?{bridgeDestinations:destinations}:{}),...(documentOnly?{automationId:opts.automationId,allowedContracts:opts.allowedContracts}:{}),
+    return {...flags,...(opts.timeWindow?{timeWindow:opts.timeWindow}:{}),
+      ...(opts.maxRiskLevel?{maxRiskLevel:opts.maxRiskLevel}:{}),...(destinations.length?{bridgeDestinations:destinations}:{}),...(documentOnly?{automationId:opts.automationId,allowedContracts:opts.allowedContracts}:{}),
       mode:opts.mode,version:2,sessionMarker:session,scope:F.scope(),maxUses,
       durationMs:expiresAt-Date.now(),expiresAt,agentWallet,allowedOperations,allowedNetworks,allowedTokens,allowedRecipients,
       maxSpending:limit(opts.maxSpending)||0,maxPerTx:limit(opts.maxPerTx),dailyLimit:limit(opts.dailyLimit)};
@@ -343,6 +344,9 @@
     var results=[];
     for(var i=0;i<activeAuths.length;i++){
       var a=activeAuths[i];
+      if(a.validFrom>now){
+        results.push({auth:a,valid:false,reason:'Permission not yet active.'});continue;
+      }
       if(a.automationId?.startsWith('doc1.')&&
           (operation!=='payment'||!opts.scheduled||a.automationId!==opts.documentScope)){
         results.push({auth:a,valid:false,reason:'Permission limited to the reviewed document.'});continue;
@@ -550,7 +554,10 @@
   function getActive(){
     invalidateExpired();
     var now=Date.now();
-    var list=projected().concat(authorizations).filter(function(a){return a.status==='active'&&a.expiresAt>now&&ownerMatches(a);});
+    return getOwned().filter(a=>a.status==='active'&&a.expiresAt>now&&(!a.validFrom||a.validFrom<=now));
+  }
+  function getOwned(){
+    var list=getAll().filter(ownerMatches);
     try {
       var w = (typeof walletAddress === 'string' && walletAddress) ? walletAddress.toLowerCase() : null;
       if (w) {
@@ -623,7 +630,7 @@
 
   window.AgentAuthorization = {
     createAuthorization:createAuthorization,
-    reviewedPermission,project,configure,preview,reserve,settle,checkHold,
+    reviewedPermission,project,configure,normalizedGrant,preview,reserve,settle,checkHold,
     revokeAuthorization:revokeAuthorization,
     revokeAll:revokeAll,
     validateExecution:validateExecution,
@@ -634,7 +641,7 @@
     disableOperation:disableOperation,
     enableOperationOnly:enableOperationOnly,
     getActive:getActive,
-    getAll:getAll,
+    getAll:getAll,getOwned,
     getAuthSummary:getAuthSummary,
     getAuthHistory:getAuthHistory,
     hasOperationAuth:hasOperationAuth,

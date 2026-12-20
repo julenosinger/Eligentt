@@ -140,18 +140,25 @@
   }
   function authorize(rows,cal,id,scheduled,automationId,documentScope){
     const az=w.AgentAuthorization;
-    const auths=az.getActive().filter(a=>(!a.validFrom||a.validFrom<=Date.now())&&(!id||a.id===id)&&
-      (!w.AgentSync?.remote?.()||a.remote)&&(!a.automationId||a.automationId===automationId||
-        (documentScope&&a.automationId===documentScope)));
-    if(documentScope)auths.sort((a,b)=>Number(b.automationId===documentScope)-Number(a.automationId===documentScope));
-    let specific;
-    let reason='Review payment'+(scheduled?' and scheduled':'')+(cal.freq!=='once'?' and recurring':'')+' permissions.';
-    const eligible=auths.filter(g=>g.allowPayments);
-    if(eligible.length&&scheduled&&!eligible.some(g=>g.allowScheduled))reason='Scheduled payments not permitted.';
-    else if(eligible.length&&cal.freq!=='once'&&!eligible.some(g=>g.allowRecurring))reason='Permission required for recurring payments.';
+    // Diagnose a scoped denial without treating local, expired or unrelated
+    // permissions as candidates. A single grant must cover every line.
+    const active=az.getActive(),remote=w.AgentSync?.remote?.();
+    const matches=g=>(!id||g.id===id)&&(!remote||g.remote);
+    const applies=g=>!g.automationId||g.automationId===automationId||g.automationId===documentScope;
+    const payment=g=>az.checkOperationPermission(g,'payment');
+    const auths=active.filter(g=>matches(g)&&payment(g));
+    const eligible=auths.filter(g=>applies(g)&&(!scheduled||g.allowScheduled)&&
+      (cal.freq==='once'||g.allowRecurring));
+    if(documentScope)eligible.sort((a,b)=>Number(b.automationId===documentScope)-Number(a.automationId===documentScope));
+    let reason,exact;
     for(const g of eligible){
-      if(documentScope&&auths[0]!==g&&auths[0]?.automationId===documentScope&&!specific)specific=reason;
-      if(scheduled&&!g.allowScheduled||cal.freq!=='once'&&!g.allowRecurring)continue;
+      if(reason&&!exact&&eligible[0].automationId===documentScope)exact=reason;
+      if(scheduled&&g.timeWindow){
+        const hour=new Date(cal.startAt).getUTCHours();
+        if(hour<g.timeWindow.start||hour>=g.timeWindow.end){
+          reason='Scheduled time outside the allowed UTC window.';continue;
+        }
+      }
       if(scheduled&&g.expiresAt<=Date.parse(cal.startAt)){reason='Permission expires before the scheduled time.';continue;}
       if(g.mode==='once'&&(rows.length>1||cal.freq!=='once')){
         reason='One-time permission covers only one payment. Review a document permission.';continue;
@@ -174,7 +181,21 @@
       }
       if(valid)return g;
     }
-    throw Error(specific||reason);
+    if(reason)throw Error(exact||reason);
+    const past=az.getOwned().filter(g=>matches(g)&&applies(g)&&payment(g)&&(!scheduled||g.allowScheduled));
+    if(past.some(g=>g.status==='active'&&g.validFrom>Date.now()))throw Error('Permission not yet active.');
+    if(past.some(g=>g.status==='depleted'))throw Error('Permission already consumed.');
+    if(past.some(g=>g.status==='expired'||g.status==='active'&&g.expiresAt<=Date.now()))throw Error('Permission expired.');
+    if(past.some(g=>g.status==='revoked'))throw Error('Permission revoked.');
+    if(auths.some(g=>g.automationId?.startsWith('doc1.')&&!applies(g)))
+      throw Error('Permission restricted to another document.');
+    if(auths.some(applies)){
+      if(scheduled&&!auths.some(g=>applies(g)&&g.allowScheduled))throw Error('Scheduled payments are not enabled.');
+      if(cal.freq!=='once')throw Error('Permission required for recurring payments.');
+    }
+    if(auths.length)throw Error('Permission restricted to another automation.');
+    if(remote&&active.some(g=>!g.remote&&payment(g)))throw Error('Local permission only. Review Circle account permissions.');
+    throw Error('Review payment'+(scheduled?' and scheduled':'')+(cal.freq!=='once'?' and recurring':'')+' permissions.');
   }
   function fundsFor(rows,reviews){
     const amounts=F.totals(rows);

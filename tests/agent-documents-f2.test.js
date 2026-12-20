@@ -641,3 +641,54 @@ describe('Document-scoped authorization and explicit handoff',()=>{
     }finally{await mf.dispose();}
   });
 });
+
+describe('Smart Wallet grants and scheduled document selection',()=>{
+  function prepare(overrides={}){
+    const x=instance(5,{allowedOperations:['payment'],...overrides});
+    x.d.mode='schedule';
+    const review=()=>x.b.review(x.d,x.b.shortcut('now',x.d.zone,x.db.clock));
+    const add=rules=>x.az.configure({...grant,expiresAt:x.db.clock+86400000,...rules});
+    return {...x,add,review};
+  }
+  it('distinguishes three unrelated document grants from a general payment-only grant',async()=>{
+    const x=prepare(),rules=x.b.permission(await x.review());
+    for(const n of [1,2,3])x.add({...rules,automationId:'doc1.'+String(n).repeat(64),allowedRecipients:[address(n)]});
+    expect(x.az.getActive()).toHaveLength(4);
+    const r=await x.review();
+    expect(r.issue).toMatch(/restricted to another document/i);
+    await expect(x.b.schedule(x.d,r,()=>true)).rejects.toThrow();
+    expect(x.db.records).toEqual([]);
+  });
+  it('finds one sufficient partially used grant regardless of ordering, chat or document, never pools grants',async()=>{
+    const x=prepare();
+    const good=x.add({maxSpending:'0.12',maxUses:6,allowedOperations:['payment','scheduled']});
+    const line={operation:'payment',amount:'0.02',asset:'USDC',destination:address(100)};
+    x.az.reserve(good.id,'consumed',line);x.az.settle('consumed',true);
+    x.add({allowedRecipients:[address(100)]});
+    x.add({...x.b.permission(await x.review()),automationId:'doc1.'+'a'.repeat(64)});
+    expect(x.az.getActive()).toHaveLength(4);
+    Object.assign(x.d,{chatId:'chat-2',documentId:'file-2'});
+    const r=await x.review();
+    expect(r.issue).toBeFalsy();
+    expect(r.terms.grant).toBe(good.id);
+    expect(r.terms.documentScope).toBeUndefined();
+    x.az.reserve(good.id,'waiting',line);
+    expect((await x.review()).issue).toBeTruthy();
+    x.az.settle('waiting',false);
+    x.az.revokeAuthorization(good.id);
+    await expect(x.b.schedule(x.d,r,()=>true)).rejects.toThrow();
+    x.add({maxSpending:'0.06'});x.add({maxSpending:'0.06'});
+    expect((await x.review()).issue).toBeTruthy();
+    expect(x.db.records).toEqual([]);
+    expect(x.db.calls).toEqual([]);
+  });
+  it('rejects a multisend-only grant, a not-yet-valid grant and expired coverage with specific reasons',async()=>{
+    const x=prepare({allowedOperations:['multisend','scheduled']});
+    expect((await x.review()).issue).toMatch(/payment/i);
+    const future=x.add({});future.validFrom=x.db.clock+100000;
+    expect((await x.review()).issue).toMatch(/not yet/i);
+    future.validFrom=x.db.clock-200;future.expiresAt=x.db.clock-1;
+    expect((await x.review()).issue).toMatch(/expired/i);
+    expect(x.db.records).toEqual([]);
+  });
+});
