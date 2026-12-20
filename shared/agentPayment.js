@@ -141,10 +141,17 @@
       '<button type="submit" class="btn primary">Save permission</button> '+action('back','Cancel')+'</form>';
   }
   async function open(place='chat',notice='',origin=null){
-    if(place==='wallet')return w.AIWallet.showTab('permissions');
+    // Administrative shortcuts lead to the wallet. A document or quoted
+    // route keeps its own contextual permission review and resume callback.
+    if(place==='wallet'||!origin){
+      w.showPage('aiwallet');
+      if(origin?.preset)return w.AIWallet.beginGrant(null,null,origin.preset);
+      return w.AIWallet.showTab('permissions');
+    }
     const panel=byId('aut-permissions');
     if(!panel)return;
     const ctx=place==='chat'&&origin?.kind==='single'&&isCurrent(origin.draft)?origin.draft:null;
+    if(origin.kind==='single'&&!ctx)return;
     const doc=origin?.kind==='document'?origin:null;
     const route=origin?.kind==='route'?origin.route:null;
     const scope=F.scope(),az=w.AgentAuthorization,session=w.AuthManager?.getSessionToken?.();
@@ -380,7 +387,7 @@
       };
       reveal(panel);
     }catch(e){
-      if(active()){panel.innerHTML=field('Permission Center',e.message)+action('close','Close');reveal(panel);}
+      if(active()){panel.innerHTML=field(ctx?'Payment Authorization':'Permission Center',e.message)+action('close','Close');reveal(panel);}
     }
   }
 
@@ -463,6 +470,12 @@
         restore();
         w.dispatchEvent(new Event('agent:payment-status'));
       }
+      if(confirmed&&byId('aut-messages')?.querySelector('[data-payment-receipt] a[href="https://explorer.arc.io/tx/'+hash+'"]')){
+        // The durable receipt now owns the status and explorer link.
+        clearTimeout(monitor);
+        park(panel);
+        return;
+      }
       panel.onclick=async e=>{
         const cmd=e.target.dataset.action;
         if(cmd==='refresh' && !checking){
@@ -480,7 +493,7 @@
       if(!confirmed && it && !['Failed','Expired','Cancelled'].includes(state))monitor=setTimeout(refresh,2200);
     };
     panel.dataset.intent=id;
-    refresh();reveal(panel);
+    refresh();if(panel.closest('#aut-messages'))reveal(panel);
   }
 
   function summary(d,r,address){
@@ -511,8 +524,8 @@
       field('Available to send · maximum before limits',b&&g&&fmt(b.available))+
       (missing.length?field('Additional balance needed',missing.join(' + ')):'')+
       field('Remaining available',b&&g&&b.available>=value?fmt(b.available-value):null)+
-      field('Available allowance',allow && allowance(a))+field('Scope',a&&((a.allowedOperations?.length?a.allowedOperations.join(', '):w.AgentAuthorization.fmtAllowedOps(a))+' · '+a.allowedTokens.join(', ')))+
-      field('Expiration',a && date(a.expiresAt))+'</div>'+
+      (a?field('Available allowance',allow && allowance(a))+field('Scope',(a.allowedOperations?.length?a.allowedOperations.join(', '):w.AgentAuthorization.fmtAllowedOps(a))+' · '+a.allowedTokens.join(', '))+
+      field('Expiration',date(a.expiresAt)):'')+'</div>'+
       field('Execution status',!a&&r.permission?.auth?.automationId?'No applicable individual payment permission.':reason(r)||'Review · Not submitted')+
       (ready?action('confirm','Confirm & Execute',true):'')+(!r.permission?.valid||ready?action('permissions',ready?'Review permission':'Authorization options'):'')+
       action('refresh','Refresh balance')+action('reserve','Adjust gas reserve')+action('close','Close review')+
@@ -599,7 +612,12 @@
           review(ctx,{authId:check.permission.auth.id,gasCeiling:!updated&&ctx.previous||String(check.estimate.cost)});
         if(cmd==='refresh')review(ctx);
         if(cmd==='permissions'){
-          if(check.permission?.valid)return review(ctx);
+          if(check.permission?.valid){
+            const a=check.permission.auth;
+            const detail=panel.querySelector('[data-error]');
+            detail.textContent=detail.textContent?'':'Current payment · '+allowance(a)+' · Max Tx '+allowed(a.maxPerTx)+' · '+d.token+' · '+d.recipient.address;
+            return;
+          }
           open('chat','',{kind:'single',anchor:panel,draft:ctx});
         }
         if(cmd==='reserve'){

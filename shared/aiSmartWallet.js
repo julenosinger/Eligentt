@@ -218,13 +218,14 @@
   function plain(s) {
     return String(s == null ? '' : s).replace(/[<>&"'`]/g, '').replace(/[\u0000-\u001f]/g, '').slice(0, 80);
   }
-  function usdRate(token) {
+  function usdRate(token, requireQuote=false) {
     try {
       if (typeof getTokenUSDRate === 'function') {
         const r = getTokenUSDRate(token);
-        if (r && isFinite(r)) return r;
+        if (r>0 && isFinite(r)) return r;
       }
     } catch (_e) { /* fall through */ }
+    if(requireQuote && token!=='USDC')throw Error(token+' USD price unavailable. Refresh and try again.');
     return token === 'EURC' ? 1.08 : 1;
   }
   function fmtUsd(n) {
@@ -323,8 +324,8 @@
      permission → balance → risk → policy → schedule → nonce → deadline
      → chain. Every check runs; execution aborts if ANY check fails.
      ══════════════════════════════════════════════════════════════════ */
-  function usdAtoms(amount, token) {
-    return F.atomic(amount,18) * F.atomic(usdRate(token),18);
+  function usdAtoms(amount, token, requireQuote=false) {
+    return F.atomic(amount,18) * F.atomic(usdRate(token,requireQuote),18);
   }
   function spentExact(ms) {
     return history.reduce((n,h) => {
@@ -379,7 +380,7 @@
     return quote.terms;
   }
 
-  async function recheckPayment(s) {
+  async function recheckPayment(s, estimateOnly=false) {
     syncOwner();
     const stamp=epoch,session=window.AuthManager?.getSessionToken?.();
     let it=immediateIntent(s);
@@ -396,6 +397,9 @@
       if(!matches())break;
       const q=r.estimate;
       if(r.valid&&q&&r.permission?.auth?.id===it.authId){
+        if(estimateOnly)return r;
+        // This call also charges the daily operations counter. Do it once,
+        // with the final fitted quote, after simulation and before reservation.
         const policy=window.AgentWalletManager?.validatePreExecution('payment',
           window.ethers.toBeHex(q.price),window.ethers.toBeHex(q.limit),s.agentAddress);
         if(!policy?.ok||q.cost>BigInt(it.gasCeiling))throw Error(policy?.reason||'Network fee exceeds policy');
@@ -404,8 +408,8 @@
         })});
         return r;
       }
-      const retry=!q&&r.checks.some(c=>c.name==='Gas estimate'&&!c.passed&&/unavailable/i.test(c.reason));
-      if(!r.permission?.valid||(!q?.overBudget&&!retry))
+      const retry=!q&&r.checks.some(c=>!c.passed&&/gas estimation unavailable|balance unavailable/i.test(c.reason));
+      if(!r.permission?.valid||(!retry&&(!q?.overBudget||r.checks.some(c=>!c.passed&&c.name!=='Gas estimate'))))
         throw Error(r.checks.find(x=>!x.passed)?.reason||'Wallet or permission changed');
       const budget=retry?null:String(q.cost);
       if(!await window.AgentPayment?.requestFee?.({...it},budget,matches))throw Error('Payment cancelled before submission');
@@ -490,10 +494,11 @@
     /* 6. Spending limits (per-op / daily / monthly) */
     nextStage('Spending Limits', 'Checking per-op, daily, and monthly limits');
     const digits = F.units[it.token];
+    const single=it.manualConfirmation===true && it.op==='payment' && !it.startAt && it.freq==='once' && !it.documentScope;
     let amount, price;
     try {
       amount = F.atomic(F.decimal(it.amount, digits),digits);
-      price = usdAtoms(it.amount,it.token);
+      price = usdAtoms(it.amount,it.token,single);
       if (it.recipients?.length) {
         const rows = it.recipients.map(r=>F.normalize({...r,token:r.token || it.token}));
         if (rows.some(r=>r.token !== it.token) || F.atomic(F.totals(rows)[it.token],digits) !== amount) throw Error('Recipient totals differ');
@@ -508,7 +513,6 @@
     add('Monthly Limit', spentExact(2592000000) + price <= limit(limits.monthlyUsd), 'Monthly limit ' + fmtUsd(limits.monthlyUsd));
     doneStage('Spending Limits', dayOk, '');
 
-    const single=it.manualConfirmation===true && it.op==='payment' && !it.startAt && it.freq==='once' && !it.documentScope;
     /* 7. Permission engine */
     nextStage('Permission Engine', 'Checking agent authorization');
     if ((settings.requireAgentAuth || it.manualConfirmation) && typeof AgentAuthorization !== 'undefined') {
@@ -639,7 +643,7 @@
     add('Deadline', deadlineOk, deadlineOk ? 'Valid until ' + new Date(it.deadline).toLocaleTimeString() : 'Intent expired');
     doneStage('Deadline', deadlineOk, '');
 
-    return {valid:checks.every(c=>c.passed), checks, funds, estimate, permission:av || null};
+    return {valid:checks.every(c=>c.passed), checks, funds, estimate, permission:av || null, ...(single?{usdAtoms:String(price)}:{})};
   }
 
   const providers = new WeakMap();
@@ -1054,6 +1058,9 @@
       return false;
     }
 
+    // Preserve the verified conversion used by the wallet policy in case
+    // the price feed goes offline while waiting for a transfer receipt.
+    if(res.usdAtoms)it.reviewedUsdAtoms=res.usdAtoms;
     usedNonces = lsLoad(K.usedNonces,{});
     if (usedNonces[it.nonce] || existingSchedule(it)) return false;
 
@@ -1087,7 +1094,7 @@
       usedNonces[it.nonce] = Date.now();
       lsSave(K.usedNonces, usedNonces);
       saveIntents(it); renderExecutions();
-      pushHistory({ kind: 'execution', status: 'dispatched', intentId: it.id, schedId: sched.id, op: it.op, amount: it.amount, token: it.token, amountUsd: (Number(it.amount) || 0) * usdRate(it.token) });
+      pushHistory({ kind: 'execution', status: 'dispatched', intentId: it.id, schedId: sched.id, op: it.op, amount: it.amount, token: it.token, amountUsd: it.reviewedUsdAtoms?Number(F.format(BigInt(it.reviewedUsdAtoms),36)):(Number(it.amount) || 0) * usdRate(it.token) });
       notify('Intent ' + it.id + ' dispatched to Circle AI Smart Wallet executor', 'success');
       /* Trigger the existing scheduler tick for immediate pickup */
       if(it.manualConfirmation && window.AgentScheduleExecutor?.runConfirmedPayment) {
@@ -1155,9 +1162,10 @@
       it.status = it.freq === 'once' || s.status === 'Completed' ? 'executed' : 'executing';
       it.executedAt = Date.now();
       saveIntents(it);
+      const confirmedUsd=it.reviewedUsdAtoms?BigInt(it.reviewedUsdAtoms):usdAtoms(it.amount,it.token);
       var execEntry = {
-        kind: 'execution', status: 'executed', intentId: it.id, schedId: s.id, usdAtoms:usdAtoms(it.amount,it.token).toString(),
-        op: it.op, amount: it.amount, token: it.token, amountUsd: (Number(it.amount) || 0) * usdRate(it.token),
+        kind: 'execution', status: 'executed', intentId: it.id, schedId: s.id, usdAtoms:confirmedUsd.toString(),
+        op: it.op, amount: it.amount, token: it.token, amountUsd: Number(F.format(confirmedUsd,36)),
         sender: latestHist ? latestHist.sender : null,
         recipient: latestHist ? latestHist.recipient : (it.to || null),
         txHash: latestHist ? latestHist.txHash : null,
@@ -1657,11 +1665,11 @@
     grantField('context').hidden=true;
     grantMode();
   }
-  function beginGrant(id,request){
+  function beginGrant(id,request,preset){
     if(granting)return;
     syncOwner();
     const edit=id&&AgentAuthorization.getOwned().find(a=>a.id===id);
-    const opts=edit||request?.payload?.grantOpts;
+    const opts=edit||request?.payload?.grantOpts||preset;
     if(id&&!edit)return grantNotice('Refresh this permission before editing.','error');
     resetGrant();
     showTab('permissions');
@@ -1690,7 +1698,7 @@
     grantMode();
     const context=grantField('context');
     context.hidden=false;
-    context.querySelector('span').textContent=request?request.title:'Review '+(edit.remote?'account':'local')+' permission · '+edit.id+
+    context.querySelector('span').textContent=preset?'Review the requested access from Autonoma. No payment will be sent.':request?request.title:'Review '+(edit.remote?'account':'local')+' permission · '+edit.id+
       (edit.automationId?' · Restricted to the original automation.':' · Previous spending is retained.');
     grantField('advanced').open=true;
     grantField('card').scrollIntoView({block:'nearest'});
@@ -1834,10 +1842,15 @@
         if(previous&&!previous.done&&previous.expiresAt<=Date.now()){
           if(!window.confirm('The previous request expired. Review Active Grants. Start a new permission?'))return false;
         }
-        if(!edit&&previous?.done&&previous.expiresAt>Date.now()&&
-          AgentAuthorization.getOwned().some(a=>(a.id===previous.id||a.creation===previous.id.slice(4))&&a.status==='active')){
-          if(request||previous.done>=started)throw Error('Permission already saved. Review Active Grants.');
-          if(!window.confirm('An equivalent permission was already saved. Create a separate additional allowance?'))return false;
+        if(!edit&&previous?.done&&previous.expiresAt>Date.now()){
+          // A tab can have read the account before waiting for this lock.
+          // The receipt prevents a second create, but never supplies authority.
+          if(distributed&&!await window.AgentSync.refresh())throw Error('Refresh account permissions before retrying.');
+          if(!fresh())throw Error('Session or form changed. Review permissions again.');
+          if(previous.done>=started)throw Error('Permission already saved. Review Active Grants.');
+          const exists=AgentAuthorization.getOwned().some(a=>(a.id===previous.id||a.creation===previous.id.slice(4))&&a.status==='active');
+          if(exists&&request)throw Error('Permission already saved. Review Active Grants.');
+          if(exists&&!window.confirm('An equivalent permission was already saved. Create a separate additional allowance?'))return false;
         }
         const attempt=previous&&!previous.done&&previous.expiresAt>Date.now()?previous:
           {id:'srv-'+crypto.randomUUID(),expiresAt:end||Date.now()+hours*3600000};
@@ -1939,7 +1952,7 @@
       }
       let permDetail = 'unavailable';
       let permOk = false;
-      try { if (typeof AgentAuthorization !== 'undefined') { const s = AgentAuthorization.getAuthSummary(); permOk = true; permDetail = s.count + ' active grant(s) · daily cap ' + fmtUsd(s.totalDailyLimit); } } catch (_e) { /* ignore */ }
+      try { if (typeof AgentAuthorization !== 'undefined') { const s = AgentAuthorization.getAuthSummary(); permOk = true; permDetail = s.count + ' active grant(s) · daily cap ' + s.dailyLabel; } } catch (_e) { /* ignore */ }
       let polDetail = 'unavailable';
       let polOk = false;
       try { if (typeof PolicyEngine !== 'undefined') { const d = PolicyEngine.getDefaults(); polOk = true; polDetail = 'max ' + d.maxDailyOps + ' ops/day · gas cap $' + d.maxGasUsd; } } catch (_e) { /* ignore */ }
@@ -2876,8 +2889,8 @@
     const box = $id('aiw-mission-body');
     if (!box) return;
     const vv = vaultView('USDC');
-    let authCount = 0, authDaily = 0;
-    try { if (typeof AgentAuthorization !== 'undefined') { const s = AgentAuthorization.getAuthSummary(); authCount = s.count; authDaily = s.totalDailyLimit; } } catch (_e) { /* ignore */ }
+    let authCount = 0, authDaily = 'None';
+    try { if (typeof AgentAuthorization !== 'undefined') { const s = AgentAuthorization.getAuthSummary(); authCount = s.count; authDaily = s.dailyLabel; } } catch (_e) { /* ignore */ }
     let scheds = [];
     try { if (typeof ScheduleEngine !== 'undefined') scheds = ScheduleEngine.getAll(); } catch (_e) { /* ignore */ }
     const activeScheds = scheds.filter(function (s) { return s.status === 'Active'; });
@@ -2902,7 +2915,7 @@
       tile('Vault · Operational USDC', vv.operational === null ? '—' : esc(vv.operational.toFixed(2)), 'var(--blue)', 'vault') +
       tile('Vault · Locked USDC', esc(String(vv.locked.toFixed(2))), 'var(--red)', 'vault') +
       tile('Gas', '<span id="aiw-mc-gas">reading…</span>', 'var(--teal)', 'vault') +
-      tile('Permissions', authCount + ' grant(s) · ' + esc(fmtUsd(authDaily)) + '/day', authCount ? 'var(--green)' : 'var(--yellow)', 'permissions') +
+      tile('Permissions', authCount + ' grant(s) · daily cap ' + esc(authDaily), authCount ? 'var(--green)' : 'var(--yellow)', 'permissions') +
       tile('Schedules', activeScheds.length + ' active / ' + scheds.length, 'var(--yellow)', 'scheduled') +
       tile('Pending Approvals', String(pendAppr), pendAppr ? 'var(--yellow)' : 'var(--text)', 'approvals') +
       tile('Tasks P / R / C', pending + ' / ' + running + ' / ' + done, 'var(--purple)', 'executions') +
@@ -3091,7 +3104,7 @@
     if (/permission|permiss/.test(m)) {
       try {
         const s = AgentAuthorization.getAuthSummary();
-        asstPush('ai', 'Active grants: <b>' + s.count + '</b> · total cap ' + esc(fmtUsd(s.totalSpendingLimit)) + ' · daily cap ' + esc(fmtUsd(s.totalDailyLimit)) + ' · ops: ' + esc(Array.from(s.allowedOps || []).join(', ') || 'none') + '. Manage in <b>AI Permissions</b>.');
+        asstPush('ai', 'Active grants: <b>' + s.count + '</b> · total cap ' + esc(s.spendingLabel) + ' · daily cap ' + esc(s.dailyLabel) + ' · ops: ' + esc(Array.from(s.allowedOps || []).join(', ') || 'none') + '. Manage in <b>AI Permissions</b>.');
       } catch (_e) { asstPush('ai', 'Permission engine unavailable.'); }
       return;
     }
@@ -3747,7 +3760,7 @@
       }
       // Auth summary
       var authCount = 0;
-      try { if (typeof AgentAuthorization !== 'undefined') authCount = (AgentAuthorization.getActive() || []).length; } catch (_e) {}
+      try { if (typeof AgentAuthorization !== 'undefined') authCount = AgentAuthorization.getAuthSummary().count; } catch (_e) {}
       box.innerHTML =
         '<div style="font-size:9.5px;display:flex;flex-direction:column;gap:5px">' +
         '<div style="display:flex;justify-content:space-between"><span style="color:var(--muted2)">Circle Wallet</span><span style="color:#2775ca;font-family:monospace">' + esc(short(addr)) + '</span></div>' +
@@ -3854,6 +3867,11 @@
     const tk = el.getAttribute('data-aiw-token');
     const i = limits.allowedTokens.indexOf(tk);
     if (i === -1) limits.allowedTokens.push(tk); else limits.allowedTokens.splice(i, 1);
+    // Removing a wallet token must not leave it selected in a new grant.
+    if(!grantReview&&i!==-1){
+      const token=Array.from(grantField('tokens')?.querySelectorAll('input')||[]).find(x=>x.value===tk);
+      if(token)token.checked=false;
+    }
     lsSave(K.limits, limits); renderLimits();
   }
 

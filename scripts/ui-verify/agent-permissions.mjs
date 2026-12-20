@@ -59,7 +59,8 @@ function coordinator(){
   }});
 }
 async function open(){
-  const page=await browser.newPage({viewport:{width:1440,height:900},timezoneId:'America/Sao_Paulo',serviceWorkers:'block'});
+  const context=await browser.newContext({viewport:{width:1440,height:900},timezoneId:'America/Sao_Paulo',serviceWorkers:'block'});
+  const page=await context.newPage();
   const transport={},state=coordinator(),actor={session:'local-test',tab:'fixture',device:'fixture'};
   const grant=(id,rules)=>state.run({action:'configure',id,revision:0,rules:{mode:'custom',allowedTokens:['USDC'],
     allowedNetworks:['Arc Mainnet'],allowedOperations:['payment','scheduled'],allowedRecipients:['*'],
@@ -71,8 +72,8 @@ async function open(){
   state.put('grant',partial.id,{...partial,usedSpending:'0.02',useCount:1});
   page.setDefaultTimeout(6500);
   page.on('pageerror',e=>errors.push(e.message));
-  await page.routeWebSocket('**/*',ws=>ws.close());
-  await page.route('**/*',async r=>{
+  await context.routeWebSocket('**/*',ws=>ws.close());
+  await context.route('**/*',async r=>{
     const req=r.request(),u=new URL(req.url());
     if(u.pathname==='/api/agent-state'&&req.method()==='POST'){
       const a=req.postDataJSON();
@@ -87,7 +88,7 @@ async function open(){
     if(req.isNavigationRequest()&&['/autonoma','/aiwallet'].includes(u.pathname))return r.fulfill({path:path.join(root,'index.html')});
     return serveOffline(r,root,missing);
   });
-  await page.addInitScript(()=>{
+  await context.addInitScript(()=>{
     localStorage.setItem('elligente_owner_mode','1');
     const write=Storage.prototype.setItem;
     Storage.prototype.setItem=function(k,v){
@@ -181,7 +182,7 @@ async function walletFirst(){
   assert.equal(await p.locator('#sch-tbody tr').filter({hasText:'Doc Payment to'}).count(),5);
   await capture(p,'schedules');
   console.log('Wallet → CSV',JSON.stringify(rows.map(({id,amount,created,nextRun})=>({id,amount,created,nextRun}))));
-  await p.close();
+  await p.context().close();
 }
 async function chatFirst(){
   const {page:p,state}=await open(),x=await execute(p);
@@ -216,7 +217,7 @@ async function chatFirst(){
   assert.equal(await x.locator('[data-pay=confirm]').count(),0);
   await unchanged(x);
   console.log('Chat → wallet · scoped create, recheck, revocation · 0 payments, 0 schedules');
-  await p.close();
+  await p.context().close();
 }
 async function mixed(){
   const {page:p,state,transport}=await open();
@@ -264,7 +265,40 @@ async function mixed(){
   await capture(p,'reloaded');
   assert.equal((await records(p)).length,0);
   console.log('Mixed grant · explicit split, cancellation, lost response, retry, reload, no copied account limit');
-  await p.close();
+  await p.context().close();
+}
+async function concurrentCreation(){
+  const {page:p,state}=await open();
+  const other=await p.context().newPage();
+  other.on('pageerror',e=>errors.push(e.message));
+  other.setDefaultTimeout(6500);
+  await other.goto('http://localhost/autonoma',{timeout:110000});
+  await init(other);
+  await other.waitForFunction(()=>AgentSync.remote()&&AgentAuthorization.getActive().length===4);
+  const tabs=[p,other];
+  await Promise.all(tabs.map(async tab=>{
+    await wallet(tab);
+    for(const op of ['allowSwap','allowScheduled'])await tab.locator('[data-aiw-grant='+op+']').click();
+    await fill(tab,{max:'1',maxtx:'0.1',daily:'1',hours:'24'});
+    tab.once('dialog',d=>d.accept());
+  }));
+  // Both approvals read the same pre-write state before either can commit.
+  await p.evaluate(()=>{
+    navigator.locks.request('aiw-grant:'+AgentFinance.scope(),()=>new Promise(resolve=>{window.releaseGrant=resolve}));
+  });
+  await p.waitForFunction(()=>!!window.releaseGrant);
+  await Promise.all(tabs.map(tab=>submit(tab).click()));
+  await p.waitForFunction(async()=>(await navigator.locks.query()).pending.filter(l=>l.name==='aiw-grant:'+AgentFinance.scope()).length===2);
+  await p.evaluate(()=>window.releaseGrant());
+  await Promise.all(tabs.map(tab=>tab.locator('#aiw-grant-submit:enabled').waitFor()));
+  const notices=await Promise.all(tabs.map(tab=>tab.locator('#aiw-grant-status').innerText()));
+  assert.equal(notices.filter(n=>n.includes('Permission already saved')).length,1);
+  const created=state.all('grant').filter(g=>g.id.length===40);
+  assert.equal(created.length,1);
+  assert.equal(created[0].maxSpending,'1');
+  for(const tab of tabs)assert.equal((await grants(tab)).filter(g=>g.id===created[0].id).length,1);
+  await p.context().close();
+  console.log('Two wallet tabs, one creation and one shared account allowance');
 }
 async function onlyPayment(){
   const {page:p,state}=await open();
@@ -289,7 +323,7 @@ async function onlyPayment(){
   assert.equal(await p.locator('#aiw-grant-maxtx').inputValue(),'0.000001');
   assert.equal((await records(p)).length,0);
   console.log('Payment only · exact 0.000001, no implicit scheduled, swap or multisend scope');
-  await p.close();
+  await p.context().close();
 }
 
 async function profileReview(){
@@ -316,7 +350,7 @@ async function profileReview(){
   assert.equal(state.get('grant',g.id).revision,2);
   await p.locator('#aiw-tab-approvals').click();
   assert.equal(await p.locator('button[onclick*="approveRequest"]').count(),0);
-  await p.close();
+  await p.context().close();
   console.log('Profile → Approval Center → original form → reviewed grant → same-ID edit');
 }
 async function recoverSplit(){
@@ -352,7 +386,7 @@ async function recoverSplit(){
   assert.equal(local.maxUses,1);assert.equal(state.all('grant').length,5);
   assert.equal(await p.locator('#aiw-permissions-body>div').filter({hasText:'Combined permission'}).count(),1);
   await capture(p,'corrected');
-  await p.close();
+  await p.context().close();
   console.log('Local write failure after SQLite commit, reload, explicit recovery, 6 uses split 5+1, 0 duplicate caps');
 }
 try{
@@ -360,6 +394,8 @@ try{
   assert.deepEqual(writes,['configure','configure','revoke','configure','configure']);
   await profileReview();await recoverSplit();
   assert.deepEqual(writes.slice(5),['configure','configure','configure']);
+  await concurrentCreation();
+  assert.deepEqual(writes.slice(8),['configure']);
   assert.deepEqual(errors,[]);assert.deepEqual(missing,[]);
   console.log('No browser errors, missing assets or financial network writes.');
 }finally{await browser.close()}

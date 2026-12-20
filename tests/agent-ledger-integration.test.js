@@ -174,3 +174,20 @@ it('concurrent retries of a single create key commit just one account allowance 
   expect(saved).toHaveLength(1);
   expect(saved[0]).toMatchObject({maxSpending:'1',revision:1,useCount:0,usedSpending:'0'});
 });
+it('serializes 100 broadcasts of one reviewed intent through the account coordinator and consumes it once',async()=>{
+  const networkFee={ceiling:'2629740000000000',gasLimit:'62612',maxFeeWei:'42000000000',tipWei:'1250000000'};
+  const response=await call(authorize,{...terms,networkFee});
+  expect(response.ok).toBe(true);
+  const {authorizationProof}=await response.json();
+  const request={...terms,authorizationProof};
+  expect(Object.keys((await list()).grants[0].holds)).toEqual([executionId]);
+  const attempts=await Promise.all(Array.from({length:100},()=>call(broadcast,request)));
+  expect(attempts.filter(r=>r.ok)).toHaveLength(1);
+  expect(provider.createContractExecution).toHaveBeenCalledOnce();
+  expect(provider.createContractExecution.mock.calls[0][1].networkFee).toEqual(networkFee);
+  expect((await list()).grants[0].useCount).toBe(0);
+  for(let n=0;n<2;n++)expect((await (await call(reconcile,{executionId})).json()).status).toBe('confirmed');
+  const data=await list();
+  expect(data.grants[0]).toMatchObject({useCount:1,usedSpending:'0.01',dailyUsed:'0.01',holds:{}});
+  expect(data.audit.filter(event=>event.name==='allowance_consumed')).toHaveLength(1);
+});

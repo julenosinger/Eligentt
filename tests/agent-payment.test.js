@@ -434,3 +434,53 @@ describe('Immediate payment · revalidation under concurrency',()=>{
     expect(s.SecureSignerProvider.broadcast).not.toHaveBeenCalled();
   });
 });
+
+describe('Single Send · execution boundaries and grant displays',()=>{
+  it('fits the intermediate quote to the accepted budget and charges the daily pre-execution check once',async()=>{
+    // Initial budget 0.00262974, re-estimated cost 0.002072196. The wallet
+    // covers the accepted ceiling but not a second full margin of 0.00269388.
+    const b=fixture('0.022630'),g=b.configure({mode:'once'});
+    const policy=vi.spyOn(b.s.AgentWalletManager,'validatePreExecution');
+    b.provider.estimateGas.mockResolvedValue(49338n);
+    b.provider.getFeeData.mockResolvedValue({maxFeePerGas:42000000000n});
+    const id=b.w.submitIntent({...pay,executionMode:'instant',op:'payment',freq:'once',network:'Arc_Mainnet',
+      source:'autonoma',idempotencyKey:'test:fitted',manualConfirmation:true,authId:g.id,gasCeiling:'2629740000000000'});
+    expect((await b.w.whenValidated(id)).status).toBe('approved');
+    let finished;
+    const run=b.ex.runConfirmedPayment;
+    b.ex.runConfirmedPayment=key=>finished=run(key);
+    await b.w.executeIntent(id);
+    expect(await finished).toMatchObject({status:'executed'});
+    expect(policy).toHaveBeenCalledOnce();
+    expect(b.s.SecureSignerProvider.broadcast).toHaveBeenCalledOnce();
+    expect(b.s.reviewedFee.gasLimit).toBe('62612');
+    expect(b.az.getOwned()[0]).toMatchObject({useCount:1,usedSpending:'0.02'});
+  });
+  it('does not treat a missing non-dollar quote as a USD price for an immediate payment',async()=>{
+    const b=fixture('3');
+    b.w._getLimits().allowedTokens.push('cirBTC');
+    b.configure({allowedTokens:['USDC','EURC','cirBTC'],maxSpending:'0.5'});
+    for(const token of ['cirBTC','EURC']){
+      const req={...pay,amount:token==='cirBTC'?'0.00000001':'0.000001',token};
+      b.s.getTokenUSDRate=()=>null;
+      const missing=await b.w.reviewPayment(req);
+      expect(missing.valid).toBe(false);
+      expect(missing.checks.some(x=>!x.passed&&x.reason.includes('USD price unavailable'))).toBe(true);
+      b.s.getTokenUSDRate=t=>t==='cirBTC'?'96000.12345678':'1.021';
+      const fresh=await b.w.reviewPayment(req);
+      expect(fresh.valid).toBe(true);
+      expect(fresh.usdAtoms).toBe(String(b.f.atomic(req.amount,18)*b.f.atomic(b.s.getTokenUSDRate(token),18)));
+    }
+    expect((await b.w.reviewPayment({...pay,token:'cirBTC',amount:'0.01'})).checks.find(c=>c.name==='Per-Op Limit').passed).toBe(false);
+    expect(b.az.getAll()[0].useCount).toBe(0);
+  });
+  it('shows token-unit limits without adding independent grants or counting a correlated pair twice',()=>{
+    const b=fixture('2'),creation='srv-'+crypto.randomUUID();
+    const g=b.az.configure({...opts,expiresAt:b.clock.ms+3600000,allowedOperations:['swap'],maxSpending:'0.1',dailyLimit:'0.08'},null,creation);
+    expect(b.az.getAuthSummary()).toMatchObject({count:1,spendingLabel:'0.1 token units',dailyLabel:'0.08 token units'});
+    b.s.AgentSync={remote:()=>true,project:()=>[{...g,creation:undefined,id:creation,remote:true,maxSpending:'0.25',dailyLimit:'0.12'}]};
+    expect(b.az.getAuthSummary()).toMatchObject({count:1,spendingLabel:'By grant',dailyLabel:'By grant'});
+    b.configure({mode:'once',allowedTokens:['cirBTC'],maxSpending:'0.00000001'});
+    expect(b.az.getAuthSummary()).toMatchObject({count:2,spendingLabel:'By grant',dailyLabel:'By grant'});
+  });
+});

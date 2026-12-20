@@ -92,9 +92,20 @@ try{
     assert.match(await review.innerText(),/Permission saved/);
     assert.match(await review.innerText(),/0.04987 USDC/);
     assert.equal(await page.evaluate(()=>AIWallet.getIntents().length),0);
+    const confirmContrast=()=>review.locator('[data-action="confirm"]').evaluate(el=>{
+      const light=rgb=>rgb.match(/\d+/g).slice(0,3).reduce((sum,n,i)=>{
+        const v=Number(n)/255;
+        return sum+[0.2126,0.7152,0.0722][i]*(v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4);
+      },0);
+      const style=getComputedStyle(el),a=light(style.color),b=light(style.backgroundColor);
+      return (Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
+    });
+    await page.mouse.move(0,0);
     await capture('dark-review');
+    assert.ok(await confirmContrast()>=4.5,'Dark payment confirmation contrast');
     await page.evaluate(()=>toggleTheme());
     await capture('light-review');
+    assert.ok(await confirmContrast()>=4.5,'Light payment confirmation contrast');
     await review.locator('[data-action="reserve"]').click();
     await review.locator('input').fill('1');
     await review.locator('[data-action="save"]').click();

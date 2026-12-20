@@ -99,6 +99,7 @@
       allowScheduled:ops.includes('scheduled'),allowRecurring:ops.includes('recurring')};
   }
   function candidates(opts){
+    if(opts.single&&window.AgentSync?.required?.()&&!delegated())return [];
     return delegated()&&['payment','scheduled','recurring','multisend'].includes(opts.operation)?
       projected():authorizations;
   }
@@ -617,9 +618,14 @@
   function getAll(){ return projected().concat(authorizations); }
   function getAuthSummary(){
     var active=getActive();
+    // Shared unit limits cannot be displayed as a USD balance or pooled
+    // across grants. Keep the legacy numeric fields for existing consumers.
+    const label=key=>!active.length?'None':active.length!==1?'By grant':
+      active[0][key]?active[0][key]+' token units':'No cap';
     return {
       hasAuthorization:active.length>0,
-      count:active.length,
+      count:new Set(active.map(a=>a.creation?'srv-'+a.creation:a.id)).size,
+      spendingLabel:label('maxSpending'),dailyLabel:label('dailyLimit'),
       totalSpendingLimit:active.reduce(function(s,a){return s+Number(a.maxSpending||0);},0),
       totalDailyLimit:active.reduce(function(s,a){return s+Number(a.dailyLimit||0);},0),
       allowedOps:active.reduce(function(ops,a){
