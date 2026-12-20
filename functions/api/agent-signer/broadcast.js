@@ -144,6 +144,11 @@ export async function onRequestPost(context) {
     return err('Authorization proof abiFunctionSignature mismatch', 403, env, request);
   }
   if ((p.value || null) !== (descriptor.value || null)) return err('Authorization proof value mismatch',403,env,request);
+  // Only the authenticated one-use proof supplies a reviewed transfer fee.
+  const fee=p.networkFee;
+  if(body.request?.networkFee!==undefined||body.networkFee!==undefined)
+    return err('Authorization proof network fee mismatch',403,env,request);
+  if(fee)descriptor.networkFee=fee; // Match the reservation digest, including fee terms.
   if (!sameAbiParams(descriptor.abiParameters, p.abiParameters)) {
     return err('Authorization proof abiParameters mismatch', 403, env, request);
   }
@@ -230,6 +235,7 @@ export async function onRequestPost(context) {
       abiFunctionSignature: descriptor.abiFunctionSignature,
       abiParameters: descriptor.abiParameters,
       value: descriptor.value || null,
+      ...(fee?{networkFee:fee}:{}),
     }));
   } catch (e) {
     if(p.grantId){

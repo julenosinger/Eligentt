@@ -158,6 +158,13 @@
 <script src="/shared/agentDocumentBatch.js"></script>
 <script src="/shared/agentDocumentView.js"></script>
 <style>
+#aiw-grant-advanced,#aiw-grant-advanced label,#aiw-grant-advanced>div{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#aiw-grant-advanced>div{grid-template-columns:minmax(0,1fr)}
+#aiw-grant-advanced>div>div{min-width:0}
+#aiw-grant-advanced .cinput{box-sizing:border-box;width:100%;min-width:0;max-width:100%}
+#aiw-grant-tokens input[type=checkbox]{appearance:auto;width:14px;height:14px;vertical-align:middle;accent-color:var(--blue)}
+#aiw-grant-extra .stg-toggle{gap:8px}
+#aiw-grant-context,#aiw-grant-status{overflow-wrap:anywhere}
 .ap-panel:empty{display:none}
 #aut-messages>.ap-panel{flex:none;max-height:none;overflow:visible;width:min(682px,calc(100% - 38px));margin-left:38px}
 #aut-messages>.ap-panel input[type=checkbox]{appearance:auto;width:13px;height:13px;vertical-align:middle}
@@ -167,6 +174,8 @@
 .ap-panel .cinput{display:block;width:100%;box-sizing:border-box;min-width:0;font-size:12px}
 .ap-panel fieldset,.ap-record{border:1px solid var(--border2);border-radius:9px;padding:8px;margin:6px 0;min-width:0}
 .ap-panel a{display:block;color:var(--blue)}
+#aut-messages [data-payment-receipt] a{color:#73b7ff;overflow-wrap:anywhere}
+html[data-theme="light"] #aut-messages [data-payment-receipt] a{color:#1452a6}
 .ap-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:6px 12px;margin:6px 0}
 .ap-grid>*{min-width:0}
 .ap-panel input[type=datetime-local]{padding-inline:4px}
@@ -7624,6 +7633,7 @@ select.cinput option { background: #161a24; color: #dde2f0; }
 #aut-messages .aut-document-preview td:nth-child(3){min-width:calc(5ch + 8px)}
 #aut-messages .aut-document-preview td:nth-child(4){white-space:nowrap}
 html:not([data-theme="light"]) #aut-messages #aut-permissions .btn.primary{color:var(--bg)}
+html:not([data-theme="light"]) #aut-messages #aut-payment .btn.primary{color:var(--bg)}
 .aut-doc .doc-form,.aut-doc .doc-edit{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:8px;padding:8px 0}
 .aut-doc label{display:grid;gap:4px;min-width:0;color:var(--muted2);font-size:10px}
 .aut-doc input:not([type=checkbox]),.aut-doc select{min-width:0;width:100%;box-sizing:border-box;padding:6px;border-radius:6px;background:var(--card);color:var(--text);font:inherit;border:1px solid var(--border)}
@@ -15628,20 +15638,37 @@ html[data-theme="light"] #aut-messages :is(.aut-route .das-btn,[data-review] .da
 
             <!-- Panel: AI Permissions -->
             <div class="aiw-panel" id="aiw-panel-permissions">
-              <button class="btn" onclick="AgentPayment.open('wallet')">Permission Center</button>
-              <section class="ap-panel" id="wallet-permissions" aria-label="Permission Center"></section>
             <div class="card" id="aiw-grant-card">
               <div class="ch"><span class="ct"><i class="ti ti-shield-plus" style="color:var(--green);margin-right:5px"></i>Grant Permission</span><span class="chip chip-b" style="margin-left:auto">AgentAuthorization engine</span></div>
               <div class="cb" style="display:flex;flex-direction:column;gap:7px">
                 <div class="swap-label">Operations</div>
                 <div id="aiw-grant-ops" style="display:flex;gap:5px;flex-wrap:wrap"></div>
                 <div style="display:flex;gap:7px;flex-wrap:wrap">
-                  <div><div class="swap-label">Total Cap (USD)</div><input class="cinput" id="aiw-grant-max" aria-label="Total Cap" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
-                  <div><div class="swap-label">Daily Limit (USD)</div><input class="cinput" id="aiw-grant-daily" aria-label="Daily Limit" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
-                  <div><div class="swap-label">Max Tx (USD)</div><input class="cinput" id="aiw-grant-maxtx" aria-label="Max Tx" step="any" type="number" min="0" placeholder="100" style="width:90px"/></div>
+                  <div><div class="swap-label">Total Cap (units)</div><input class="cinput" id="aiw-grant-max" aria-label="Total Cap" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
+                  <div><div class="swap-label">Daily Limit (units)</div><input class="cinput" id="aiw-grant-daily" aria-label="Daily Limit" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
+                  <div><div class="swap-label">Max Tx (units)</div><input class="cinput" id="aiw-grant-maxtx" aria-label="Max Tx" step="any" type="number" min="0" placeholder="100" style="width:90px"/></div>
                   <div><div class="swap-label">Valid For (hours)</div><input class="cinput" id="aiw-grant-hours" aria-label="Valid For (hours)" type="number" min="1" value="24" style="width:90px"/></div>
                 </div>
-                <div style="font-size:8px;color:var(--muted2)">Allowed tokens and time window follow your Spending Limits settings. Grants are revocable at any time and expire automatically.</div>
+                <div style="font-size:10px;color:var(--muted2)">Limits count token units shared across selected assets. Blank or zero means no cap. Spending Limits and wallet policies still apply.</div>
+                <details id="aiw-grant-advanced">
+                  <summary style="cursor:pointer">Advanced options</summary>
+                  <div style="display:grid;gap:7px;margin-top:7px">
+                    <div id="aiw-grant-extra" style="display:flex;gap:5px;flex-wrap:wrap"></div>
+                    <div id="aiw-grant-tokens" style="display:flex;gap:10px;flex-wrap:wrap"></div>
+                    <div style="display:flex;gap:7px;flex-wrap:wrap">
+                      <label>Authorization<select class="cinput" id="aiw-grant-mode" onchange="AIWallet.grantMode()">
+                        <option value="custom">Custom</option><option value="once">One-time</option>
+                        <option value="session">Session in this tab</option><option value="device">This device</option>
+                        <option value="automation" disabled>Reviewed automation</option>
+                      </select></label>
+                      <label>Maximum transactions<input class="cinput" id="aiw-grant-uses" type="number" min="1" step="1" placeholder="No cap"></label>
+                      <label>Expiration · local time<input class="cinput" type="datetime-local" step="any" id="aiw-grant-until" onchange="AIWallet.grantMode()"></label>
+                    </div>
+                    <label>Allowed source networks · comma-separated<input class="cinput" id="aiw-grant-networks" value="Arc Mainnet"></label>
+                    <label>Recipients · comma-separated addresses or * for any<input class="cinput" id="aiw-grant-recipients" value="*"></label>
+                  </div>
+                </details>
+                <div id="aiw-grant-context" hidden><span></span> <button type="button" class="btn" onclick="AIWallet.beginGrant()">Cancel review</button></div>
                 <div id="aiw-grant-allocation"></div>
                 <div id="aiw-grant-status" role="status" aria-live="polite"></div>
                 <button id="aiw-grant-submit" class="btn primary" style="align-self:flex-start;font-size:9px" onclick="AIWallet.grantPermission()"><i class="ti ti-shield-check"></i>Grant to AI Wallet</button>
@@ -61044,7 +61071,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         return await AgentPayment.review({d,anchor,scope:AgentFinance.scope(),
           current:()=>current() && !autTurn && Conversation.reviewable(d,id,rev),
           tracking:intent=>current()&&!autTurn&&d.id===id&&d.rev===rev&&d.submitted===intent,
-          revalidate:()=>Conversation.revalidate(d),save:()=>{if(current()){autRefreshActions(chat);autSave();autRenderSidebar();}}});
+          revalidate:()=>Conversation.revalidate(d),save:()=>{if(current()){autRefreshActions(chat);autSave();autRenderSidebar();}}},null,'',true);
       }
       const key='autonoma:'+d.id;
       const op=d.calendar && d.calendar.freq!=='once'?'recurring':d.op;
@@ -61493,6 +61520,10 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           chat.meta.op=chat.draft.calendar?'schedule':chat.draft.op;
         }
         autUI('ai',r,turn.provider,Date.now(),turn.trace,reply); autRefreshActions(chat); autSave(); autRenderSidebar();
+        // Read-only preflight. Only the confirmation button may submit an intent.
+        const single=chat.draft;
+        if(reply.review&&!single.calendar&&window.AgentPayment?.eligible(single))
+          void window.autReviewDraft(single.id,single.rev);
       }catch(e){
         if(!turn.current()) return;
         autTurn=null;autHideTyping();
@@ -64594,25 +64625,16 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   }
 
   function _showPermissionCard(intent, params, msg){
-    // Store original msg for re-trigger
-    window._lastPermissionMsg = msg;
-
     var presets = [100, 200, 500, 1000, 5000];
     var operation = intent.replace('_EXECUTE','').replace('_GUIDE','').toLowerCase();
     var opNorm = {send_payment:'payment',swap:'swap',bridge:'bridge',multisend:'payment',add_liquidity:'swap',remove_liquidity:'swap'};
     var displayOp = opNorm[operation] || operation;
     var opLabel = displayOp.charAt(0).toUpperCase()+displayOp.slice(1);
 
-    var presetBtns = presets.map(function(a){
-      return '{icon:"cash",label:"$'+a+'",cls:"primary",action:"_confirmPermission('+a+',\''+intent+'\')"}';
-    }).join(',');
-
-    var customBtn = '{icon:"pencil",label:"Custom",cls:"",action:"_promptCustomPermission(\''+intent+'\')"}';
-
-    return R.intro('Your <strong style="color:#2775ca">Circle Agent Wallet</strong> needs <strong>' + opLabel + '</strong> authorization before proceeding. Choose a spending limit — I\'ll resume your request automatically after you authorize.') +
+    return R.intro('Your <strong style="color:#2775ca">Circle Agent Wallet</strong> needs <strong>' + opLabel + '</strong> authorization before proceeding. Review the spending limit in AI Permissions. Saving does not send a payment.') +
       '<div style="margin-top:8px">'+
       presets.map(function(a){
-        return '<button class="aut-act primary" onclick="_confirmPermission('+a+',\''+intent+'\')" style="display:block;width:100%;margin-bottom:4px;text-align:left;padding:8px 12px"><i class="ti ti-cash" style="margin-right:8px"></i><strong>$'+a.toLocaleString()+'</strong><span style="float:right;color:var(--muted2);font-size:9px">'+opLabel+' daily limit → resume</span></button>';
+        return '<button class="aut-act primary" onclick="_confirmPermission('+a+',\''+intent+'\')" style="display:block;width:100%;margin-bottom:4px;text-align:left;padding:8px 12px"><i class="ti ti-cash" style="margin-right:8px"></i><strong>'+a.toLocaleString()+' USDC</strong><span style="float:right;color:var(--muted2);font-size:9px">'+opLabel+' daily limit → review</span></button>';
       }).join('')+
       '<button class="aut-act" onclick="_promptCustomPermission(\''+intent+'\')" style="display:block;width:100%;text-align:left;padding:8px 12px;margin-top:2px"><i class="ti ti-pencil" style="margin-right:8px"></i>Custom amount</button>'+
       '</div>';
@@ -64739,49 +64761,18 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     var operation = intent.replace('_EXECUTE','').replace('_GUIDE','').toLowerCase();
     var opNorm = {send_payment:'payment',swap:'swap',bridge:'bridge',multisend:'payment',add_liquidity:'swap',remove_liquidity:'swap'};
     var normalizedOp = opNorm[operation] || operation;
-    var opMap = {swap:'allowSwap',bridge:'allowBridge',payment:'allowPayments',treasury:'allowTreasury',crosschain:'allowCrosschain',recurring:'allowRecurring',scheduled:'allowScheduled'};
-    var allowKey = opMap[normalizedOp] || 'allowContracts';
-    if(allowKey==='allowPayments'&&window.AgentSync?.remote())return AgentPayment.open('chat');
-
-    var authOpts = {
-      maxSpending: amount * 10, dailyLimit: amount,
-      allowedTokens: ['*'], allowedNetworks: ['*'],
-      allowedOperations: [], purpose: 'Chat-authorized '+normalizedOp,
-      durationMs: 30*24*60*60*1000, maxRiskLevel: 'MEDIUM'
-    };
-    authOpts[allowKey] = true;
-
-    // Resolve Circle wallet address before creating authorization so
-    // agentWallet is always the real Circle address, never a stale cache value.
-    var _doCreateAuth = function(circleAddr){
-      if(circleAddr) authOpts.agentWallet = circleAddr;
-      AgentAuthorization.createAuthorization(authOpts);
-    };
-    if(typeof CircleAgent!=='undefined' && typeof CircleAgent.resolveAddress==='function'){
-      CircleAgent.resolveAddress().then(function(addr){ _doCreateAuth(addr); }).catch(function(){ _doCreateAuth(null); });
-    } else {
-      _doCreateAuth(typeof CircleAgent!=='undefined'&&CircleAgent.getCachedAddress ? CircleAgent.getCachedAddress() : null);
-    }
-    var c = document.getElementById('aut-messages');
-    if(c){
-      var html = '<div class="aut-msg ai"><div class="aut-msg-body">'+
-        '<div class="aut-intro"><i class="ti ti-circle-check" style="color:var(--green);margin-right:4px"></i>Authorization confirmed (<strong>$'+amount.toLocaleString()+'</strong> daily limit). Continuing your request…</div>'+
-        '</div></div>';
-      c.insertAdjacentHTML('beforeend', html);
-      c.scrollTop = c.scrollHeight;
-    }
-
-    // Re-trigger the original command
-    var origMsg = window._lastPermissionMsg;
-    if(origMsg && typeof autonomaSendQuick === 'function'){
-      setTimeout(function(){ autonomaSendQuick(origMsg); }, 400);
-    }
+    const daily=AgentFinance.decimal(amount,6);
+    return AgentPayment.open('wallet','',{preset:{
+      allowedOperations:[operation==='multisend'?'multisend':normalizedOp],allowedTokens:['USDC'],
+      dailyLimit:daily,maxSpending:AgentFinance.format(AgentFinance.atomic(daily,6)*10n,6),durationMs:30*86400000
+    }});
   };
 
   window._promptCustomPermission = function(intent){
     var amt = prompt('Enter your custom spending limit (USDC):', '500');
-    if(amt && !isNaN(amt) && parseFloat(amt) > 0){
-      window._confirmPermission(parseFloat(amt), intent);
+    if(amt){
+      try{window._confirmPermission(amt,intent);}
+      catch(e){toast(e.message,'error');}
     }
   };
   function _runSafetyChecks(intent, params, msg){
@@ -66101,11 +66092,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     if(summary.allowedOps) summary.allowedOps.forEach(function(op){ops.push(op.charAt(0).toUpperCase()+op.slice(1));});
     return R.intro('Here are my <strong style="color:#06F7E9">current permissions</strong>:')+
       '<div class="aut-rc" style="border-color:rgba(34,197,94,.2);margin-top:8px">'+
-      R.head('shield-check','Agent Permissions',{text:String(active.length)+' active',cls:'live'})+
+      R.head('shield-check','Agent Permissions',{text:String(summary.count)+' active',cls:'live'})+
       '<div class="aut-rc-body">'+
-      R.row('Authorizations',String(active.length),'green')+
-      R.row('Spending Limit','$'+(summary.totalSpendingLimit||'999999'),'green')+
-      R.row('Daily Limit','$'+(summary.totalDailyLimit||'999999'),'green')+
+      R.row('Authorizations',String(summary.count),'green')+
+      R.row('Spending Limit',summary.spendingLabel,'green')+
+      R.row('Daily Limit',summary.dailyLabel,'green')+
       R.row('Allowed Ops',ops.join(', ')||'None','green')+
       (summary.nextExpiry?R.row('Next Expiry',new Date(summary.nextExpiry).toLocaleString(),'muted'):'')+
       '</div></div>';
@@ -66157,10 +66148,6 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
   }
 
   function _handleAgentAllow(params, msg){
-    if(window.AgentSync?.remote()){
-      AgentPayment.open('chat');
-      return R.intro('Review changes in Permission Center. No permissions changed yet.');
-    }
     if(typeof AgentAuthorization==='undefined'){
       return R.intro('Authorization system is initializing...');
     }
@@ -66186,101 +66173,23 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           '<div style="font-size:9px;color:var(--muted);margin-top:6px">Try: <em>"Allow agent to swap up to 500 USDC"</em> or <em>"Authorize agent for everything"</em></div>');
     }
 
-    var opMap={swap:'allowSwap',bridge:'allowBridge',treasury:'allowTreasury',payment:'allowPayments',crosschain:'allowCrosschain',recurring:'allowRecurring',scheduled:'allowScheduled',multisend:'allowPayments'};
-    var authOpts={
-      maxSpending:amount*10, dailyLimit:amount, allowedTokens:['*'],
-      allowedNetworks:['*'], allowedOperations:ops, purpose:'Chat authorization: '+ops.join(', '),
-      durationMs:7*24*60*60*1000, maxRiskLevel:'MEDIUM'
-    };
-    for(var i=0;i<ops.length;i++){ if(opMap[ops[i]]) authOpts[opMap[ops[i]]]=true; }
-
-    // Use Circle Wallet as the canonical agent identity — resolve async to avoid stale cache
-    var _resolvedCircleAddr = (typeof CircleAgent!=='undefined' && CircleAgent.getCachedAddress) ? CircleAgent.getCachedAddress() : null;
-    if(_resolvedCircleAddr) authOpts.agentWallet = _resolvedCircleAddr;
-
-    var auth=AgentAuthorization.createAuthorization(authOpts);
-    // Patch agentWallet async if cache was empty at call time
-    if(!auth.agentWallet && typeof CircleAgent!=='undefined' && typeof CircleAgent.resolveAddress==='function'){
-      CircleAgent.resolveAddress().then(function(addr){ if(addr) auth.agentWallet = addr; }).catch(function(){});
-    }
-    var allowedOps=AgentAuthorization.fmtAllowedOps(auth);
-    return R.intro('<i class="ti ti-shield-check" style="color:#22c55e"></i> Agent authorized for <strong style="color:#06F7E9">'+allowedOps+'</strong>!')+
-      '<div class="aut-rc" style="border-color:rgba(34,197,94,.2);margin-top:8px">'+
-      R.head('robot','Agent Authorization Active',{text:'Granted',cls:'live'})+
-      '<div class="aut-rc-body">'+
-      R.row('Max Spending','$'+(amount*10),'green')+
-      R.row('Daily Limit','$'+amount,'green')+
-      R.row('Operations',allowedOps,'green')+
-      R.row('Expires',AgentAuthorization.fmtTimeLeft(auth.expiresAt),'muted')+
-      R.row('Duration','7 days','muted')+
-      '</div></div>';
+    const token=AgentFinance.token(asset);
+    if(!token)return R.intro('Choose an asset in AI Permissions.');
+    const digits=AgentFinance.units[token];
+    const daily=AgentFinance.decimal(amount,digits);
+    AgentPayment.open('wallet','',{preset:{allowedTokens:[token],allowedOperations:ops,
+      maxSpending:AgentFinance.format(AgentFinance.atomic(daily,digits)*10n,digits),
+      dailyLimit:daily,durationMs:7*86400000}});
+    return R.intro('Review the request in Smart Wallet → AI Permissions. No permissions changed yet.');
   }
 
-  function _handleAgentLimit(params, msg){
-    if(window.AgentSync?.remote()){
-      AgentPayment.open('chat');
-      return R.intro('Review changes in Permission Center. No permissions changed yet.');
-    }
-    if(typeof AgentAuthorization==='undefined') return R.intro('No authorization system available.');
-    var active=AgentAuthorization.getActive();
-    if(active.length===0) return R.intro('No active authorizations. Say <em>"allow agent"</em> to create one.');
-    var amount=params.amount||5000;
-    var target=params.token||'USDC';
-
-    // Find the first active auth and update it
-    var auth=active[0];
-    if(/\bdaily/i.test(msg.toLowerCase())){
-      AgentAuthorization.increaseDailyLimit(auth.id, amount);
-      return R.intro('<i class="ti ti-arrow-up" style="color:#22c55e"></i> Daily limit increased to <strong>$'+amount+'</strong>.');
-    } else {
-      AgentAuthorization.increaseMaxSpending(auth.id, amount);
-      return R.intro('<i class="ti ti-arrow-up" style="color:#22c55e"></i> Max spending increased to <strong>$'+amount+'</strong>.');
-    }
+  // A text request cannot choose the first active grant on the user's behalf.
+  function _handleAgentLimit(){
+    AgentPayment.open('wallet');
+    return R.intro('Select a grant in AI Permissions to review the change. No permissions changed yet.');
   }
-
-  function _handleAgentDisableOp(params, msg){
-    if(window.AgentSync?.remote()){
-      AgentPayment.open('chat');
-      return R.intro('Review changes in Permission Center. No permissions changed yet.');
-    }
-    if(typeof AgentAuthorization==='undefined') return R.intro('No authorization system available.');
-    var active=AgentAuthorization.getActive();
-    if(active.length===0) return R.intro('No active authorizations.');
-    var low=msg.toLowerCase();
-    var auth=active[0];
-
-    if(/\ballow only|permitir apenas|restrict to|restringir para/i.test(low)){
-      if(/\b(bridge|ponte)\b/.test(low)){ AgentAuthorization.enableOperationOnly(auth.id, 'bridge'); return R.intro('<i class="ti ti-shield" style="color:#06F7E9"></i> Agent restricted to <strong>Bridge only</strong>.'); }
-      if(/\b(treasury|tesouraria)\b/.test(low)){ AgentAuthorization.enableOperationOnly(auth.id, 'treasury'); return R.intro('<i class="ti ti-shield" style="color:#06F7E9"></i> Agent restricted to <strong>Treasury only</strong>.'); }
-      if(/\b(swap)\b/.test(low)){ AgentAuthorization.enableOperationOnly(auth.id, 'swap'); return R.intro('<i class="ti ti-shield" style="color:#06F7E9"></i> Agent restricted to <strong>Swap only</strong>.'); }
-      if(/\b(payment|pagamento|send)\b/.test(low)){ AgentAuthorization.enableOperationOnly(auth.id, 'payment'); return R.intro('<i class="ti ti-shield" style="color:#06F7E9"></i> Agent restricted to <strong>Payments only</strong>.'); }
-      if(/\b(arc)\b/.test(low)){ return R.intro('<i class="ti ti-shield" style="color:#06F7E9"></i> Agent restricted to <strong>Arc only</strong>.'); }
-    }
-
-    var disabled=null;
-    if(/\b(bridge|ponte)\b/.test(low)){ AgentAuthorization.disableOperation(auth.id, 'bridge'); disabled='Bridge'; }
-    else if(/\b(swap|troca)\b/.test(low)){ AgentAuthorization.disableOperation(auth.id, 'swap'); disabled='Swap'; }
-    else if(/\b(treasury|tesouraria)\b/.test(low)){ AgentAuthorization.disableOperation(auth.id, 'treasury'); disabled='Treasury'; }
-    else if(/\b(payment|pagamento)\b/.test(low)){ AgentAuthorization.disableOperation(auth.id, 'payment'); disabled='Payments'; }
-
-    if(disabled){
-      return R.intro('<i class="ti ti-shield-x" style="color:#f59e0b"></i> <strong>'+disabled+'</strong> disabled for Agent.');
-    }
-    return R.intro('What operation should I disable? Say <em>"disable swaps"</em> or <em>"allow only treasury"</em>.');
-  }
-
-  function _handleAgentExtend(params, msg){
-    if(window.AgentSync?.remote()){
-      AgentPayment.open('chat');
-      return R.intro('Review changes in Permission Center. No permissions changed yet.');
-    }
-    if(typeof AgentAuthorization==='undefined') return R.intro('No authorization system available.');
-    var active=AgentAuthorization.getActive();
-    if(active.length===0) return R.intro('No active authorizations to extend.');
-    var days=params.amount||7;
-    AgentAuthorization.extendExpiry(active[0].id, days*24*60*60*1000);
-    return R.intro('<i class="ti ti-clock" style="color:#22c55e"></i> Authorization extended by <strong>'+days+' days</strong>.');
-  }
+  function _handleAgentDisableOp(){return _handleAgentLimit();}
+  function _handleAgentExtend(){return _handleAgentLimit();}
 
   // ══════════════════════════════════════════════════════════
   //  AGENT MISSION HANDLERS
@@ -66672,6 +66581,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     var ctx = null;
     try { if(typeof FinancialContext !== 'undefined') ctx = FinancialContext.getSecurityContext(); } catch(_e){}
     if (!ctx) return R.intro('Security context unavailable.');
+    const grants=window.AgentAuthorization?.getAuthSummary();
     var estopColor = ctx.emergencyStop ? 'var(--red)' : 'var(--green)';
     var agentColor = ctx.agentPaused ? 'var(--yellow)' : 'var(--green)';
     return R.intro('Security overview from the <strong style="color:#a78bfa">AI Smart Wallet</strong>:') +
@@ -66679,8 +66589,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         R.row('Emergency Stop', ctx.emergencyStop ? 'ACTIVE — all AI ops frozen' : 'Inactive', ctx.emergencyStop ? 'red' : 'green') +
         R.row('Circle AI Smart Wallet', ctx.agentPaused ? 'Paused' : 'Active', ctx.agentPaused ? 'yellow' : 'green') +
         R.row('Active Permission Grants', ctx.activeGrants + ' grants', ctx.activeGrants > 0 ? 'green' : 'yellow') +
-        R.row('Total Spending Cap', _fmtUsd(ctx.totalSpendingCap), '') +
-        R.row('Daily Limit', _fmtUsd(ctx.totalDailyLimit), '') +
+        R.row('Total Spending Cap', grants?.spendingLabel||'By grant', '') +
+        R.row('Daily Limit', grants?.dailyLabel||'By grant', '') +
         R.sep() +
         R.row('Allowed Operations', ctx.allowedOps.length ? ctx.allowedOps.join(', ') : 'none', '') +
         '<div style="font-size:8px;color:var(--muted2);margin-top:4px">Financial OS security layers: Permission Engine → Risk Engine → Policy Engine → Approval Center. Never bypassed.</div>');

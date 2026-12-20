@@ -152,7 +152,7 @@
     const next = F?.scope() || '';
     if (!reset && owner === next) return;
     if(owner!==next){
-      pendingGrant=null;
+      if(owner&&$id('aiw-grant-card'))resetGrant();
       $id('aiw-grant-allocation')?.replaceChildren();
       const status=$id('aiw-grant-status');
       if(status)status.textContent='';
@@ -160,6 +160,7 @@
     owner = next;
     epoch++;
     validations.clear();
+    reviewedFees.clear();
     gasCache = {at:0,text:null,running:false};
     Object.assign(wiz,{step:0,asset:'USDC',amount:0,locked:0,automation:0,treasury:0,approved:false,busy:false});
     loadOwner();
@@ -217,13 +218,14 @@
   function plain(s) {
     return String(s == null ? '' : s).replace(/[<>&"'`]/g, '').replace(/[\u0000-\u001f]/g, '').slice(0, 80);
   }
-  function usdRate(token) {
+  function usdRate(token, requireQuote=false) {
     try {
       if (typeof getTokenUSDRate === 'function') {
         const r = getTokenUSDRate(token);
-        if (r && isFinite(r)) return r;
+        if (r>0 && isFinite(r)) return r;
       }
     } catch (_e) { /* fall through */ }
+    if(requireQuote && token!=='USDC')throw Error(token+' USD price unavailable. Refresh and try again.');
     return token === 'EURC' ? 1.08 : 1;
   }
   function fmtUsd(n) {
@@ -322,8 +324,8 @@
      permission → balance → risk → policy → schedule → nonce → deadline
      → chain. Every check runs; execution aborts if ANY check fails.
      ══════════════════════════════════════════════════════════════════ */
-  function usdAtoms(amount, token) {
-    return F.atomic(amount,18) * F.atomic(usdRate(token),18);
+  function usdAtoms(amount, token, requireQuote=false) {
+    return F.atomic(amount,18) * F.atomic(usdRate(token,requireQuote),18);
   }
   function spentExact(ms) {
     return history.reduce((n,h) => {
@@ -368,14 +370,63 @@
     return it;
   }
 
-  async function recheckPayment(s) {
+  // The signer reads these terms once the existing, explicit payment has a hold.
+  // Never persist a quote as a permission, or reuse it after a reload.
+  const reviewedFees=new Map();
+  function paymentFee(key){
+    const quote=reviewedFees.get(key);
+    if(!quote)return null;
+    if(!quote.current())throw Error('Wallet, permission or fee changed');
+    return quote.terms;
+  }
+
+  async function recheckPayment(s, estimateOnly=false) {
     syncOwner();
-    const it=immediateIntent(s);
+    const stamp=epoch,session=window.AuthManager?.getSessionToken?.();
+    let it=immediateIntent(s);
     if(!it || expired(it))throw Error('Authorization expired or payment changed');
-    const r=await reviewPayment(it);
-    if(!r.valid || !immediateIntent(s) || expired(it))
-      throw Error(r.checks.find(x=>!x.passed)?.reason || 'Wallet or permission changed');
-    return r;
+    const matches=()=>{
+      const live=immediateIntent(s);
+      return current(stamp)&&session===window.AuthManager?.getSessionToken?.()&&
+        live&&live.revision===it.revision&&live.nonce===it.nonce&&live.gasCeiling===it.gasCeiling&&
+        !expired(live)&&!emergencyStop;
+    };
+    // No hold or submission exists yet. Each further increase requires a click.
+    while(matches()){
+      const r=await reviewPayment(it);
+      if(!matches())break;
+      const q=r.estimate;
+      if(r.valid&&q&&r.permission?.auth?.id===it.authId){
+        if(estimateOnly)return r;
+        // This call also charges the daily operations counter. Do it once,
+        // with the final fitted quote, after simulation and before reservation.
+        const policy=window.AgentWalletManager?.validatePreExecution('payment',
+          window.ethers.toBeHex(q.price),window.ethers.toBeHex(q.limit),s.agentAddress);
+        if(!policy?.ok||q.cost>BigInt(it.gasCeiling))throw Error(policy?.reason||'Network fee exceeds policy');
+        reviewedFees.set(s.id+'|once',{current:matches,terms:Object.freeze({
+          ceiling:String(it.gasCeiling),gasLimit:String(q.limit),maxFeeWei:String(q.price),tipWei:String(q.tip)
+        })});
+        return r;
+      }
+      const retry=!q&&r.checks.some(c=>!c.passed&&/gas estimation unavailable|balance unavailable/i.test(c.reason));
+      if(!r.permission?.valid||(!retry&&(!q?.overBudget||r.checks.some(c=>!c.passed&&c.name!=='Gas estimate'))))
+        throw Error(r.checks.find(x=>!x.passed)?.reason||'Wallet or permission changed');
+      const budget=retry?null:String(q.cost);
+      if(!await window.AgentPayment?.requestFee?.({...it},budget,matches))throw Error('Payment cancelled before submission');
+      if(!matches())break;
+      if(budget){
+        const local=findIntent(it.id);
+        if(!local||local.revision!==it.revision)break;
+        local.gasCeiling=budget;
+        if(!saveIntents(local)){
+          Object.assign(local,it);
+          throw Error('Could not save the reviewed fee');
+        }
+        it=persisted(it.id);
+        if(!it||it.gasCeiling!==budget)break;
+      }
+    }
+    throw Error('Wallet or permission changed');
   }
 
 
@@ -443,10 +494,11 @@
     /* 6. Spending limits (per-op / daily / monthly) */
     nextStage('Spending Limits', 'Checking per-op, daily, and monthly limits');
     const digits = F.units[it.token];
+    const single=it.manualConfirmation===true && it.op==='payment' && !it.startAt && it.freq==='once' && !it.documentScope;
     let amount, price;
     try {
       amount = F.atomic(F.decimal(it.amount, digits),digits);
-      price = usdAtoms(it.amount,it.token);
+      price = usdAtoms(it.amount,it.token,single);
       if (it.recipients?.length) {
         const rows = it.recipients.map(r=>F.normalize({...r,token:r.token || it.token}));
         if (rows.some(r=>r.token !== it.token) || F.atomic(F.totals(rows)[it.token],digits) !== amount) throw Error('Recipient totals differ');
@@ -474,7 +526,7 @@
           var av = (preview && AgentAuthorization.preview ? AgentAuthorization.preview : AgentAuthorization.validateExecution)({
             operation: authOp, amount: it.amount, asset: it.token,
             network: (net && net.label) || 'Arc Mainnet', contract: (preview && it.manualConfirmation && it.reviewedTarget) || arcTokens()[it.token]?.address || '', destination: it.to || '',
-            recipients:it.recipients,authId:it.authId,destinationChainId:it.destinationChainId,documentScope:preview&&it.documentScope,scheduled:!!it.startAt || (it.freq && it.freq!=='once')
+            recipients:it.recipients,single,authId:it.authId,destinationChainId:it.destinationChainId,documentScope:preview&&it.documentScope,scheduled:!!it.startAt || (it.freq && it.freq!=='once')
           });
           add('Permission Engine', !!(av && av.valid), (av && av.reason) || (av && av.valid ? 'Authorized' : 'Denied by authorization scope'));
           doneStage('Permission Engine', !!(av && av.valid), av && av.reason ? av.reason : '');
@@ -543,9 +595,10 @@
     }
     let estimate=null;
     const direct=OP_TO_SCHED[it.op]==='payment' && !it.recipients?.length;
-    if (direct && raw!==null && raw>=amount && gas!==null) {
+    if (direct && raw!==null && (raw>=amount||single) && gas!==null) {
       try {
         estimate=await F.estimateTransfer(getProvider(),addr,arcTokens()[it.token].address,it.to,amount);
+        if(single&&it.authId&&it.gasCeiling!=null)estimate=F.fitTransfer(estimate,it.gasCeiling);
         add('Gas estimate',it.gasCeiling==null || estimate.cost<=BigInt(it.gasCeiling),
           it.gasCeiling!=null && estimate.cost>BigInt(it.gasCeiling) ? 'Gas increased. Review the new estimate.' : F.format(estimate.cost,18)+' USDC');
       } catch(e) {
@@ -590,7 +643,7 @@
     add('Deadline', deadlineOk, deadlineOk ? 'Valid until ' + new Date(it.deadline).toLocaleTimeString() : 'Intent expired');
     doneStage('Deadline', deadlineOk, '');
 
-    return {valid:checks.every(c=>c.passed), checks, funds, estimate, permission:av || null};
+    return {valid:checks.every(c=>c.passed), checks, funds, estimate, permission:av || null, ...(single?{usdAtoms:String(price)}:{})};
   }
 
   const providers = new WeakMap();
@@ -1005,6 +1058,9 @@
       return false;
     }
 
+    // Preserve the verified conversion used by the wallet policy in case
+    // the price feed goes offline while waiting for a transfer receipt.
+    if(res.usdAtoms)it.reviewedUsdAtoms=res.usdAtoms;
     usedNonces = lsLoad(K.usedNonces,{});
     if (usedNonces[it.nonce] || existingSchedule(it)) return false;
 
@@ -1038,7 +1094,7 @@
       usedNonces[it.nonce] = Date.now();
       lsSave(K.usedNonces, usedNonces);
       saveIntents(it); renderExecutions();
-      pushHistory({ kind: 'execution', status: 'dispatched', intentId: it.id, schedId: sched.id, op: it.op, amount: it.amount, token: it.token, amountUsd: (Number(it.amount) || 0) * usdRate(it.token) });
+      pushHistory({ kind: 'execution', status: 'dispatched', intentId: it.id, schedId: sched.id, op: it.op, amount: it.amount, token: it.token, amountUsd: it.reviewedUsdAtoms?Number(F.format(BigInt(it.reviewedUsdAtoms),36)):(Number(it.amount) || 0) * usdRate(it.token) });
       notify('Intent ' + it.id + ' dispatched to Circle AI Smart Wallet executor', 'success');
       /* Trigger the existing scheduler tick for immediate pickup */
       if(it.manualConfirmation && window.AgentScheduleExecutor?.runConfirmedPayment) {
@@ -1092,6 +1148,7 @@
     if (it && ['executing','reconciliation_pending'].includes(it.status) && it.scope === owner) {
       const latestHist = s.executionHistory?.[0];
       if (!latestHist || it.lastEvidence === latestHist.txHash && latestHist.txHash) return;
+      reviewedFees.delete(s.id+'|once');
       if (latestHist.status !== 'executed' || !latestHist.txHash || !latestHist.confirmed ||
           (['crosschain','bridge'].includes(it.op) && !latestHist.destinationConfirmed)) {
         if (latestHist.status === 'failed') it.status = 'failed';
@@ -1105,9 +1162,10 @@
       it.status = it.freq === 'once' || s.status === 'Completed' ? 'executed' : 'executing';
       it.executedAt = Date.now();
       saveIntents(it);
+      const confirmedUsd=it.reviewedUsdAtoms?BigInt(it.reviewedUsdAtoms):usdAtoms(it.amount,it.token);
       var execEntry = {
-        kind: 'execution', status: 'executed', intentId: it.id, schedId: s.id, usdAtoms:usdAtoms(it.amount,it.token).toString(),
-        op: it.op, amount: it.amount, token: it.token, amountUsd: (Number(it.amount) || 0) * usdRate(it.token),
+        kind: 'execution', status: 'executed', intentId: it.id, schedId: s.id, usdAtoms:confirmedUsd.toString(),
+        op: it.op, amount: it.amount, token: it.token, amountUsd: Number(F.format(confirmedUsd,36)),
         sender: latestHist ? latestHist.sender : null,
         recipient: latestHist ? latestHist.recipient : (it.to || null),
         txHash: latestHist ? latestHist.txHash : null,
@@ -1567,16 +1625,84 @@
   function renderGrantOps() {
     const box = $id('aiw-grant-ops');
     if (!box) return;
-    box.innerHTML = GRANT_OPS.map(function (o) {
+    const render=ops=>ops.map(function (o) {
       return '<button type="button" aria-pressed="'+!!grantSelection[o.key]+'" class="stg-toggle ' + (grantSelection[o.key] ? 'on' : '') + '" data-aiw-grant="' + o.key + '" style="font-size:8.5px;padding:4px 8px" onclick="AIWallet.toggleGrantOp(this)">' + o.label + '</button>';
     }).join('');
+    const extra=$id('aiw-grant-extra'),tokens=$id('aiw-grant-tokens');
+    if(!box.children.length)box.innerHTML=render(GRANT_OPS);
+    if(extra&&!extra.children.length)extra.innerHTML=render(extraOps);
+    if(tokens&&!tokens.children.length)tokens.innerHTML=['USDC','EURC','cirBTC'].map(t=>
+      '<label><input type="checkbox" value="'+t+'" '+(limits.allowedTokens.includes(t)?'checked':'')+'> '+t+'</label>').join('');
   }
 
+  const extraOps=[{key:'allowMulti',label:'Multisend'},{key:'allowX402',label:'x402'},{key:'allowContracts',label:'Contract'}];
+  const allOps=GRANT_OPS.concat(extraOps);
   const grantOperations = {
+    allowMulti:'multisend',allowX402:'x402',allowContracts:'contract',
     allowPayments:'payment', allowSwap:'swap', allowBridge:'bridge', allowCrosschain:'crosschain',
     allowScheduled:'scheduled', allowRecurring:'recurring', allowTreasury:'treasury', allowVault:'vault'
   };
-  let granting=false, pendingGrant;
+  let granting=false, grantReview=null;
+  const grantField=k=>$id('aiw-grant-'+k);
+  function grantMode(){
+    const once=grantField('mode').value==='once';
+    const uses=grantField('uses');
+    if(once&&!uses.disabled){uses.dataset.previous=uses.value;uses.value='1';}
+    if(!once&&uses.disabled){uses.value=uses.dataset.previous||'';}
+    uses.disabled=once;
+    grantField('hours').disabled=!!grantField('until').value;
+  }
+  function resetGrant(){
+    grantReview=null;
+    for(const o of allOps)grantSelection[o.key]=['allowPayments','allowScheduled','allowSwap'].includes(o.key);
+    for(const k of ['tokens','ops','extra','allocation','status'])grantField(k)?.replaceChildren();
+    for(const k of ['max','daily','maxtx','hours','mode','uses','until','networks','recipients']){
+      const el=grantField(k);
+      el.value=el.defaultValue??'custom';
+      el.disabled=false;
+    }
+    grantField('advanced').open=false;
+    grantField('context').hidden=true;
+    grantMode();
+  }
+  function beginGrant(id,request,preset){
+    if(granting)return;
+    syncOwner();
+    const edit=id&&AgentAuthorization.getOwned().find(a=>a.id===id);
+    const opts=edit||request?.payload?.grantOpts||preset;
+    if(id&&!edit)return grantNotice('Refresh this permission before editing.','error');
+    resetGrant();
+    showTab('permissions');
+    if(opts){
+      grantReview={edit,request,scope:owner};
+      for(const o of allOps)grantSelection[o.key]=opts.allowedOperations?.length?
+        opts.allowedOperations.includes(grantOperations[o.key]):opts[o.key]===true;
+    }
+    renderGrantOps();
+    if(!opts)return;
+    const fields={max:opts.maxSpending||'',daily:opts.dailyLimit||'',maxtx:opts.maxPerTx||'',
+      hours:(opts.durationMs||86400000)/3600000,mode:opts.mode||'custom',uses:opts.maxUses||'',
+      networks:(opts.allowedNetworks||['Arc Mainnet']).join(', '),recipients:(opts.allowedRecipients||['*']).join(', ')};
+    if(opts.expiresAt>Date.now()){
+      const until=new Date(opts.expiresAt);
+      fields.until=new Date(+until-until.getTimezoneOffset()*60000).toISOString().slice(0,-1);
+    }
+    for(const [k,value] of Object.entries(fields))grantField(k).value=value;
+    for(const el of grantField('tokens').querySelectorAll('input'))el.checked=(opts.allowedTokens||limits.allowedTokens).includes(el.value);
+    if(edit){
+      grantField('mode').disabled=true;
+      if(edit.automationId){
+        for(const el of grantField('card').querySelectorAll('[data-aiw-grant],#aiw-grant-tokens input,#aiw-grant-recipients,#aiw-grant-networks'))el.disabled=true;
+      }
+    }
+    grantMode();
+    const context=grantField('context');
+    context.hidden=false;
+    context.querySelector('span').textContent=preset?'Review the requested access from Autonoma. No payment will be sent.':request?request.title:'Review '+(edit.remote?'account':'local')+' permission · '+edit.id+
+      (edit.automationId?' · Restricted to the original automation.':' · Previous spending is retained.');
+    grantField('advanced').open=true;
+    grantField('card').scrollIntoView({block:'nearest'});
+  }
   function grantNotice(message,kind){
     const label=$id('aiw-grant-status');
     if(label)label.textContent=message;
@@ -1586,7 +1712,7 @@
   // the full cap or silently decide how much each may use.
   function allocateGrantCaps(account,local){
     const box=$id('aiw-grant-allocation');
-    const caps=[['maxSpending','Total Cap'],['dailyLimit','Daily Limit']].filter(([k])=>account[k]);
+    const caps=[['maxSpending','Total Cap'],['dailyLimit','Daily Limit'],['maxUses','Maximum transactions']].filter(([k])=>account[k]);
     if(!caps.length){box.replaceChildren();return;}
     if(box.dataset.caps!==JSON.stringify(caps)||!box.childElementCount){
       box.dataset.caps=JSON.stringify(caps);
@@ -1596,6 +1722,13 @@
     for(const [key,label] of caps){
       const input=$id('aiw-share-'+key);
       if(!input.value){input.focus();throw Error('Enter the payment share of the '+label+'.');}
+      if(key==='maxUses'){
+        const n=Number(input.value);
+        if(!Number.isSafeInteger(n)||n<1||n>=account.maxUses)throw Error('Choose a positive transaction count for each share.');
+        local.maxUses=account.maxUses-n;
+        account.maxUses=n;
+        continue;
+      }
       const part=F.decimal(input.value,Math.max(...account.allowedTokens.map(t=>F.units[t])));
       const rest=F.atomic(account[key],18)-F.atomic(part,18);
       if(rest<=0n)throw Error('Leave a positive share of the '+label+' for local operations.');
@@ -1610,7 +1743,7 @@
     if(granting)return;
     if(typeof AgentAuthorization==='undefined')return grantNotice('Permission engine unavailable','error');
     syncOwner();
-    const scope=owner,stamp=epoch,session=window.AuthManager?.getSessionToken?.();
+    const started=Date.now(),scope=owner,stamp=epoch,session=window.AuthManager?.getSessionToken?.();
     const active=()=>current(stamp)&&session===window.AuthManager?.getSessionToken?.()&&!emergencyStop;
     const button=$id('aiw-grant-submit');
     granting=true;
@@ -1619,11 +1752,15 @@
     if(label)label.textContent='';
     try{
       if(emergencyStop)throw Error('Emergency Stop active — lift it before granting permissions');
-      const selection=()=>GRANT_OPS.filter(o=>grantSelection[o.key]).map(o=>grantOperations[o.key]);
+      const context=grantReview;
+      const {edit,request}=context||{};
+      if(context&&scope!==context.scope)throw Error('Wallet changed. Review permissions again.');
+      const selection=()=>allOps.filter(o=>grantSelection[o.key]).map(o=>grantOperations[o.key]);
       const operations=selection();
       if(!operations.length)throw Error('Select at least one operation.');
-      const tokens=limits.allowedTokens.slice();
-      if(!tokens.length)throw Error('Choose allowed tokens in Spending Limits.');
+      const tokens=Array.from(grantField('tokens').querySelectorAll('input:checked'),i=>i.value);
+      if(tokens.some(t=>!limits.allowedTokens.includes(t)&&!edit?.allowedTokens.includes(t)))throw Error('Check allowed tokens in Spending Limits.');
+      if(!tokens.length)throw Error('Choose at least one allowed token in Advanced options.');
       const digits=Math.max(...tokens.map(t=>F.units[t]));
       const read=name=>{
         const field=$id('aiw-grant-'+name);
@@ -1635,56 +1772,126 @@
       if(maxSpending&&maxPerTx&&F.atomic(maxPerTx,18)>F.atomic(maxSpending,18))
         throw Error('Max Tx exceeds Total Cap. Lower Max Tx or increase Total Cap.');
       const hours=Number($id('aiw-grant-hours').value);
-      if(hours<1||!Number.isSafeInteger(hours*3600000)||hours*3600000+Date.now()>8640000000000000)
-        throw Error('Enter a valid duration of at least one hour.');
+      const until=grantField('until').value;
+      const end=until?Date.parse(until):null;
+      if(until?!(end>Date.now()):hours<1||!Number.isSafeInteger(hours*3600000)||hours*3600000+Date.now()>8640000000000000)
+        throw Error('Enter a future expiration or a duration of at least one hour.');
       const snapshot=()=>JSON.stringify([selection(),limits,settings.maxRisk,
-        ...['max','daily','maxtx','hours'].map(k=>$id('aiw-grant-'+k).value)]);
+        ...Array.from(grantField('card').querySelectorAll('input,select'),i=>[i.value,i.checked])]);
+      const list=k=>[...new Set(grantField(k).value.split(',').map(x=>x.trim()).filter(Boolean))];
+      const mode=grantField('mode').value;
+      const uses=grantField('uses');
+      const maxUses=mode==='once'?1:uses.value?Number(uses.value):null;
+      if(!mode||uses.validity.badInput||maxUses!==null&&(!Number.isSafeInteger(maxUses)||maxUses<1))
+        throw Error('Enter a positive whole number of transactions.');
       const start=snapshot();
-      const payments=operations.includes('payment');
+      const fresh=()=>active()&&grantReview===context&&snapshot()===start&&
+        (!request||lsLoad(K.approvals,[]).some(r=>r.id===request.id&&r.status==='pending'));
+      const payments=operations.some(o=>['payment','multisend'].includes(o))||edit?.remote;
       if(payments){
         await window.AgentPayment.wallet(scope);
-        await window.AgentSync?.refresh();
-        if(window.AgentSync?.required?.()&&!window.AgentSync.remote())throw Error('Permission synchronization failed. Retry before saving.');
+        const synced=await window.AgentSync?.refresh();
+        if((edit?.remote||window.AgentSync?.required?.()||window.AgentSync?.remote())&&(!synced||!window.AgentSync.remote()))
+          throw Error('Permission synchronization failed. Retry before saving.');
       }
-      if(!active()||start!==snapshot())throw Error('Wallet or form changed. Review again.');
+      if(!fresh())throw Error('Wallet or form changed. Review again.');
+      if(edit&&!AgentAuthorization.getOwned().some(g=>g.id===edit.id&&g.status===edit.status&&
+        g.revision===edit.revision&&g.updatedAt===edit.updatedAt&&g.useCount===edit.useCount))
+        throw Error('Permission changed. Refresh the original grant.');
       const distributed=payments&&window.AgentSync?.remote();
-      const rules={mode:'custom',maxSpending,dailyLimit,maxPerTx,allowedTokens:tokens,
-        allowedRecipients:['*'],allowedNetworks:['Arc Mainnet'],maxRiskLevel:settings.maxRisk,
-        timeWindow:limits.hourStart>0||limits.hourEnd<24?{start:limits.hourStart,end:limits.hourEnd}:null};
-      const accountOps=distributed?operations.filter(o=>['payment','scheduled','recurring'].includes(o)):[];
+      const rules={mode,maxUses,maxSpending,dailyLimit,maxPerTx,allowedTokens:tokens,
+        allowedRecipients:list('recipients').map(a=>a.toLowerCase()),allowedNetworks:list('networks'),
+        maxRiskLevel:edit?.maxRiskLevel||request?.payload.grantOpts.maxRiskLevel||settings.maxRisk,
+        timeWindow:edit?edit.timeWindow||null:limits.hourStart>0||limits.hourEnd<24?{start:limits.hourStart,end:limits.hourEnd}:null};
+      if(!rules.allowedRecipients.length||!rules.allowedNetworks.length)throw Error('Choose recipients and source networks.');
+      if(edit?.automationId){
+        if(JSON.stringify([operations.slice().sort(),tokens.slice().sort(),rules.allowedNetworks,rules.allowedRecipients])!==
+          JSON.stringify([edit.allowedOperations.slice().sort(),edit.allowedTokens.slice().sort(),edit.allowedNetworks,edit.allowedRecipients.map(a=>a.toLowerCase())]))
+          throw Error('Keep the reviewed automation scope.');
+        rules.automationId=edit.automationId;
+        rules.allowedContracts=edit.allowedContracts;
+      }
+      if(edit?.bridgeDestinations&&!edit.bridgeDestinations.includes('*'))rules.bridgeDestinations=edit.bridgeDestinations;
+      const accountOps=distributed?operations.filter(o=>['payment','scheduled','recurring','multisend'].includes(o)):[];
       const localOps=operations.filter(o=>!accountOps.includes(o));
+      if(edit&&(edit.remote&&localOps.length||!edit.remote&&distributed))
+        throw Error('Edit this permission in its original scope. Review a separate grant to change storage.');
       const account={...rules,allowedOperations:accountOps},local={...rules,allowedOperations:localOps};
-      if(distributed&&localOps.length)allocateGrantCaps(account,local);
-      else $id('aiw-grant-allocation').replaceChildren();
+      if(distributed&&localOps.length){
+        if(maxUses===1)throw Error('A single transaction cannot be split across account and local operations. Choose one scope.');
+        allocateGrantCaps(account,local);
+      }else grantField('allocation').replaceChildren();
       const describe=(label,g)=>label+' · '+g.allowedOperations.join(', ')+'\nTotal '+(g.maxSpending||'No cap')+
-        ' · Daily '+(g.dailyLimit||'No cap')+' · Max Tx '+(g.maxPerTx||'No cap');
+        ' · Daily '+(g.dailyLimit||'No cap')+' · Max Tx '+(g.maxPerTx||'No cap')+' · Transactions '+(g.maxUses||'No cap');
       const description=[distributed&&describe('Circle account',account),localOps.length&&describe('Local',local),
-        tokens.join(', ')+' · Arc Mainnet · Any recipient · '+hours+' hours',
+        tokens.join(', ')+' · '+rules.allowedNetworks.join(', ')+' · '+rules.allowedRecipients.join(', '),
+        mode+' · '+(until?new Date(end).toLocaleString('en-US'):hours+' hours'),
+        edit&&'Update '+edit.id+' · existing usage retained',edit?.automationId,
         rules.timeWindow&&rules.timeWindow.start+'–'+rules.timeWindow.end+' UTC',
         'The permission ledger counts token units. Wallet policies still apply. No payment will be sent.'].filter(Boolean).join('\n');
       if(!window.confirm('Grant to AI Wallet?\n'+description))return;
-      const fingerprint=JSON.stringify([scope,account,local,hours]);
-      if(!active()||snapshot()!==start)throw Error('Session or settings changed. Review again.');
-      const attempt=pendingGrant?.key===fingerprint?pendingGrant:
-        {key:fingerprint,id:'srv-'+crypto.randomUUID(),expiresAt:Date.now()+hours*3600000};
-      account.expiresAt=local.expiresAt=attempt.expiresAt;
-      if(localOps.length)AgentAuthorization.normalizedGrant(local);
+      const fingerprint=JSON.stringify([scope,account,local,until||hours,request?.id,edit?.id,edit?.revision]);
+      const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(fingerprint));
+      const key='aiw_grant_request_'+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
       const ids=[];
-      if(distributed){
-        pendingGrant=attempt;
-        await window.AgentSync.manage('configure',null,account,active,attempt.id);
-        if(!active())return;
-        ids.push(attempt.id);
-      }
-      if(localOps.length){
-        try{ids.push(AgentAuthorization.configure(local).id);}
-        catch(e){
-          if(!distributed)throw e;
-          throw Error('Circle payment permission saved. Local permission not saved. '+e.message);
+      const write=async()=>{
+        if(!fresh())throw Error('Session, approval or settings changed. Review again.');
+        // Only a creation key and expiry survive a dropped response. The
+        // coordinator alone stores and enforces the account share.
+        const previous=JSON.parse(localStorage.getItem(keyOf(key))||'null');
+        if(previous&&!previous.done&&previous.expiresAt<=Date.now()){
+          if(!window.confirm('The previous request expired. Review Active Grants. Start a new permission?'))return false;
         }
-      }
-      pendingGrant=null;
-      pushHistory({kind:'security',status:'auth_granted',reason:ids.join(', ')+' · '+hours+'h'});
+        if(!edit&&previous?.done&&previous.expiresAt>Date.now()){
+          // A tab can have read the account before waiting for this lock.
+          // The receipt prevents a second create, but never supplies authority.
+          if(distributed&&!await window.AgentSync.refresh())throw Error('Refresh account permissions before retrying.');
+          if(!fresh())throw Error('Session or form changed. Review permissions again.');
+          if(previous.done>=started)throw Error('Permission already saved. Review Active Grants.');
+          const exists=AgentAuthorization.getOwned().some(a=>(a.id===previous.id||a.creation===previous.id.slice(4))&&a.status==='active');
+          if(exists&&request)throw Error('Permission already saved. Review Active Grants.');
+          if(exists&&!window.confirm('An equivalent permission was already saved. Create a separate additional allowance?'))return false;
+        }
+        const attempt=previous&&!previous.done&&previous.expiresAt>Date.now()?previous:
+          {id:'srv-'+crypto.randomUUID(),expiresAt:end||Date.now()+hours*3600000};
+        if(attempt.expiresAt<=Date.now())throw Error('Permission request expired. Review the current grants and expiration.');
+        account.expiresAt=local.expiresAt=attempt.expiresAt;
+        if(localOps.length)AgentAuthorization.normalizedGrant(local);
+        if(!edit&&(!lsSave(key,attempt)||localStorage.getItem(keyOf(key))!==JSON.stringify(attempt)))
+          throw Error('Cannot save the retry reference. No permission requested.');
+        if(distributed){
+          try{await window.AgentSync.manage('configure',edit||null,account,fresh,edit?undefined:attempt.id);}
+          catch(e){
+            throw Error('Check account permissions before retrying. '+e.message);
+          }
+          ids.push(edit?.id||attempt.id);
+        }
+        if(!fresh())throw Error('Review the account permission. Session or form changed before completion.');
+        if(localOps.length){
+          try{ids.push(AgentAuthorization.configure(local,edit?.id,edit?undefined:attempt.id).id);}
+          catch(e){
+            if(!distributed)throw e;
+            throw Error('Circle payment permission saved. Local permission not saved. Retry the same settings. '+e.message);
+          }
+        }
+        if(request){
+          approvals=lsLoad(K.approvals,[]);
+          const pending=approvals.find(a=>a.id===request.id);
+          if(pending?.status!=='pending')throw Error('Approval changed. Review saved grants.');
+          Object.assign(pending,{status:'approved',result:'granted '+ids.join(', '),decidedAt:Date.now()});
+          if(!lsSave(K.approvals,approvals))throw Error('Permission saved. Approval status could not be stored.');
+          renderApprovals();updatePendingBadge();
+        }
+        const receipt={...attempt,done:Date.now()};
+        if(!edit&&(!lsSave(key,receipt)||localStorage.getItem(keyOf(key))!==JSON.stringify(receipt)))
+          throw Error('Permission saved. Check Active Grants before retrying.');
+        return true;
+      };
+      if(!await (window.navigator?.locks?navigator.locks.request('aiw-grant:'+scope,write):write()))return;
+      if(!active())return;
+      if(context)resetGrant();
+      renderGrantOps();
+      pushHistory({kind:'security',status:'auth_granted',reason:ids.join(', ')+' · '+(until||hours+'h')});
       grantNotice('Permission saved for '+operations.join(', ')+'. No payment submitted.','success');
       renderHistory();
     }catch(e){
@@ -1745,7 +1952,7 @@
       }
       let permDetail = 'unavailable';
       let permOk = false;
-      try { if (typeof AgentAuthorization !== 'undefined') { const s = AgentAuthorization.getAuthSummary(); permOk = true; permDetail = s.count + ' active grant(s) · daily cap ' + fmtUsd(s.totalDailyLimit); } } catch (_e) { /* ignore */ }
+      try { if (typeof AgentAuthorization !== 'undefined') { const s = AgentAuthorization.getAuthSummary(); permOk = true; permDetail = s.count + ' active grant(s) · daily cap ' + s.dailyLabel; } } catch (_e) { /* ignore */ }
       let polDetail = 'unavailable';
       let polOk = false;
       try { if (typeof PolicyEngine !== 'undefined') { const d = PolicyEngine.getDefaults(); polOk = true; polDetail = 'max ' + d.maxDailyOps + ' ops/day · gas cap $' + d.maxGasUsd; } } catch (_e) { /* ignore */ }
@@ -2298,12 +2505,7 @@
     try {
       if (a.type === 'permission_change') {
         if (typeof AgentAuthorization === 'undefined') { notify('Permission engine unavailable', 'error'); return; }
-        if(window.AgentSync?.remote()&&a.payload.grantOpts?.allowPayments){
-          return window.AgentPayment.open('wallet','Review the Circle payment scope and limits before saving.');
-        }
-        const auth = AgentAuthorization.createAuthorization(a.payload.grantOpts || {});
-        a.result = 'granted ' + auth.id;
-        pushHistory({ kind: 'security', status: 'auth_granted', reason: auth.id + ' (approved from Approval Center)' });
+        return beginGrant(null,a);
       } else if (a.type === 'intent_execute') {
         if (!await executeIntent(a.payload.intentId) || !current(stamp)) return;
         a.result = 'scheduled';
@@ -2556,7 +2758,7 @@
     if (p.grant) {
       const g = Object.assign({ allowedTokens: limits.allowedTokens.slice(), allowedNetworks: ['Arc Mainnet'], purpose: 'Profile: ' + p.label }, p.grant);
       queueApproval('permission_change', p.label + ' profile — permission grant',
-        'Grant: cap ' + fmtUsd(g.maxSpending) + ' · daily ' + fmtUsd(g.dailyLimit) + ' · ' + Math.round(g.durationMs / 3600000) + 'h · risk ≤ ' + g.maxRiskLevel + '. Requires your explicit approval.',
+        'Grant: cap ' + g.maxSpending + ' token units · daily ' + g.dailyLimit + ' token units' + ' · ' + Math.round(g.durationMs / 3600000) + 'h · risk ≤ ' + g.maxRiskLevel + '. Requires your explicit approval.',
         { grantOpts: g });
       notify('Profile "' + p.label + '" applied to local limits. The permission grant is waiting in the Approval Center.', 'info');
     } else {
@@ -2687,8 +2889,8 @@
     const box = $id('aiw-mission-body');
     if (!box) return;
     const vv = vaultView('USDC');
-    let authCount = 0, authDaily = 0;
-    try { if (typeof AgentAuthorization !== 'undefined') { const s = AgentAuthorization.getAuthSummary(); authCount = s.count; authDaily = s.totalDailyLimit; } } catch (_e) { /* ignore */ }
+    let authCount = 0, authDaily = 'None';
+    try { if (typeof AgentAuthorization !== 'undefined') { const s = AgentAuthorization.getAuthSummary(); authCount = s.count; authDaily = s.dailyLabel; } } catch (_e) { /* ignore */ }
     let scheds = [];
     try { if (typeof ScheduleEngine !== 'undefined') scheds = ScheduleEngine.getAll(); } catch (_e) { /* ignore */ }
     const activeScheds = scheds.filter(function (s) { return s.status === 'Active'; });
@@ -2713,7 +2915,7 @@
       tile('Vault · Operational USDC', vv.operational === null ? '—' : esc(vv.operational.toFixed(2)), 'var(--blue)', 'vault') +
       tile('Vault · Locked USDC', esc(String(vv.locked.toFixed(2))), 'var(--red)', 'vault') +
       tile('Gas', '<span id="aiw-mc-gas">reading…</span>', 'var(--teal)', 'vault') +
-      tile('Permissions', authCount + ' grant(s) · ' + esc(fmtUsd(authDaily)) + '/day', authCount ? 'var(--green)' : 'var(--yellow)', 'permissions') +
+      tile('Permissions', authCount + ' grant(s) · daily cap ' + esc(authDaily), authCount ? 'var(--green)' : 'var(--yellow)', 'permissions') +
       tile('Schedules', activeScheds.length + ' active / ' + scheds.length, 'var(--yellow)', 'scheduled') +
       tile('Pending Approvals', String(pendAppr), pendAppr ? 'var(--yellow)' : 'var(--text)', 'approvals') +
       tile('Tasks P / R / C', pending + ' / ' + running + ' / ' + done, 'var(--purple)', 'executions') +
@@ -2902,7 +3104,7 @@
     if (/permission|permiss/.test(m)) {
       try {
         const s = AgentAuthorization.getAuthSummary();
-        asstPush('ai', 'Active grants: <b>' + s.count + '</b> · total cap ' + esc(fmtUsd(s.totalSpendingLimit)) + ' · daily cap ' + esc(fmtUsd(s.totalDailyLimit)) + ' · ops: ' + esc(Array.from(s.allowedOps || []).join(', ') || 'none') + '. Manage in <b>AI Permissions</b>.');
+        asstPush('ai', 'Active grants: <b>' + s.count + '</b> · total cap ' + esc(s.spendingLabel) + ' · daily cap ' + esc(s.dailyLabel) + ' · ops: ' + esc(Array.from(s.allowedOps || []).join(', ') || 'none') + '. Manage in <b>AI Permissions</b>.');
       } catch (_e) { asstPush('ai', 'Permission engine unavailable.'); }
       return;
     }
@@ -3453,26 +3655,37 @@
       return;
     }
     try {
-      const sum = AgentAuthorization.getAuthSummary();
       const active = AgentAuthorization.getActive();
-      const separate=active.some(a=>a.version===2);
+      const inactive=AgentAuthorization.getOwned().filter(a=>!active.some(g=>a.id===g.id));
+      const group=a=>a.creation?'srv-'+a.creation:a.id;
+      const groups=new Map();
+      for(const a of active){
+        const key=group(a);
+        if(!groups.has(key))groups.set(key,[]);
+        groups.get(key).push(a);
+      }
       let html = '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px">' +
-        '<div><div class="st-lbl">Active Grants</div><div class="st-val" style="font-size:15px">' + active.length + '</div></div>' +
-        '<div><div class="st-lbl">Total Spend Cap</div><div class="st-val" style="font-size:15px">' + (separate?'By grant':fmtUsd(sum.totalSpendingLimit)) + '</div></div>' +
-        '<div><div class="st-lbl">Daily Cap</div><div class="st-val" style="font-size:15px">' + (separate?'By grant':fmtUsd(sum.totalDailyLimit)) + '</div></div></div>';
+        '<div><div class="st-lbl">Active Grants</div><div class="st-val" style="font-size:15px">' + groups.size + '</div></div>' +
+        '<div><div class="st-lbl">Total Spend Cap</div><div class="st-val" style="font-size:15px">' + 'By grant' + '</div></div>' +
+        '<div><div class="st-lbl">Daily Cap</div><div class="st-val" style="font-size:15px">' + 'By grant' + '</div></div></div>';
       if (!active.length) {
         html += '<div style="font-size:9px;color:var(--muted2)">No active authorizations. Use Grant Permission to review access.</div>';
-      } else {
-        active.forEach(function (a) {
+      }
+      const renderGrant=(a,enabled)=>{
+          const canEdit=a.version===2&&['active','expired'].includes(a.status);
+          const operation=enabled?'Edit permissions':'Renew authorization';
           const {reserved}=window.AgentPayment.remaining(a);
           const state=window.AgentPayment.availability(a);
           const source=a.remote?'Circle account':a.allowPayments&&window.AgentSync?.remote()?'Local · not valid for Circle account payments':'Local';
           const restriction=a.automationId?(a.automationId.startsWith('doc1.')?'Document only · ':'Automation only · ')+a.automationId:'';
-          html += '<div style="border:1px solid var(--border);border-radius:6px;padding:7px 9px;margin-bottom:5px;background:rgba(0,0,0,.15)">' +
+          html += '<div style="overflow-wrap:anywhere;min-width:0;border:1px solid var(--border);border-radius:6px;padding:7px 9px;margin-bottom:5px;background:rgba(0,0,0,.15)">' +
             '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px"><span style="font-size:9.5px;font-weight:600;color:var(--text)">' + esc(a.id) + '</span>' +
             '<span style="font-size:8px;color:var(--muted2)">expires ' + esc(AgentAuthorization.fmtTimeLeft(a.expiresAt)) + '</span>' +
-            '<button class="btn" style="margin-left:auto;font-size:8px;padding:2px 7px" onclick="AIWallet.revokeAuth(\'' + esc(a.id) + '\')">Revoke</button></div>' +
-            '<div style="font-size:8.5px;color:var(--muted2);margin-top:3px">Ops: ' + esc(AgentAuthorization.fmtAllowedOps(a)) +
+            (canEdit?'<button class="btn" data-review="'+esc(a.id)+'">'+operation+'</button>':'')+
+            (a.status==='active'?'<button class="btn" style="margin-left:auto;font-size:8px;padding:2px 7px" data-revoke="'+esc(a.id)+'">Revoke</button>':'')+'</div>'+
+            '<div>'+esc(a.mode||'Legacy')+' · '+esc(enabled?'Active':a.status==='active'?a.expiresAt<=Date.now()?'Expired':'Not yet active':a.status)+
+            ' · '+esc(new Date(a.expiresAt).toLocaleString('en-US'))+' · token units</div>'+
+            '<div style="font-size:8.5px;color:var(--muted2);margin-top:3px">Ops: ' + esc(a.allowedOperations?.length?a.allowedOperations.join(', '):AgentAuthorization.fmtAllowedOps(a)) +
             ' · Max ' + (a.maxSpending?esc(a.maxSpending):'No cap') + ' · Daily ' + (a.dailyLimit?esc(a.dailyLimit):'No cap') + ' (used ' + esc(a.dailyUsed || 0) + ') · Max Tx '+esc(a.maxPerTx||'No cap')+'</div>'+
             '<div style="font-size:9px">'+esc(source+(state?' · '+state:'')+' · '+a.allowedTokens.join(', ')+' · '+a.allowedNetworks.join(', '))+
             (restriction?'<br>'+esc(restriction):'')+'<br>Recipients · '+esc(a.allowedRecipients.join(', '))+
@@ -3480,9 +3693,26 @@
             (a.timeWindow?'<br>'+esc(a.timeWindow.start+'–'+a.timeWindow.end+' UTC'):'')+
             '<br>Used '+esc(a.usedSpending||0)+' · Reserved '+esc(reserved)+' · Uses '+esc(a.useCount||0)+' / '+esc(a.maxUses||'Unlimited')+
             '<br>Remaining · '+esc(window.AgentPayment.allowance(a))+'</div></div>';
-        });
+      };
+      for(const grants of groups.values()){
+        if(grants.length>1)html+='<div>Combined permission · separate shares. Actions affect only the selected share.';
+        for(const g of grants)renderGrant(g,true);
+        if(grants.length>1)html+='</div>';
       }
-      if(box.innerHTML!==html)box.innerHTML=html;
+      if(inactive.length){
+        html+='<details><summary>Permission history ('+inactive.length+')</summary>';
+        for(const g of inactive)renderGrant(g,false);
+        html+='</details>';
+      }
+      const template=document.createElement('template');
+      template.innerHTML=html;
+      const details=box.querySelector('details');
+      if(details?.open)template.content.querySelector('details')?.setAttribute('open','');
+      if(box.innerHTML!==template.innerHTML)box.replaceChildren(template.content);
+      box.onclick=e=>{
+        if(e.target.dataset.review)beginGrant(e.target.dataset.review);
+        if(e.target.dataset.revoke)revokeAuth(e.target.dataset.revoke);
+      };
     } catch (e) {
       box.innerHTML = '<div style="font-size:9.5px;color:var(--red)">Permission engine error: ' + esc(e.message || e) + '</div>';
     }
@@ -3530,7 +3760,7 @@
       }
       // Auth summary
       var authCount = 0;
-      try { if (typeof AgentAuthorization !== 'undefined') authCount = (AgentAuthorization.getActive() || []).length; } catch (_e) {}
+      try { if (typeof AgentAuthorization !== 'undefined') authCount = AgentAuthorization.getAuthSummary().count; } catch (_e) {}
       box.innerHTML =
         '<div style="font-size:9.5px;display:flex;flex-direction:column;gap:5px">' +
         '<div style="display:flex;justify-content:space-between"><span style="color:var(--muted2)">Circle Wallet</span><span style="color:#2775ca;font-family:monospace">' + esc(short(addr)) + '</span></div>' +
@@ -3637,6 +3867,11 @@
     const tk = el.getAttribute('data-aiw-token');
     const i = limits.allowedTokens.indexOf(tk);
     if (i === -1) limits.allowedTokens.push(tk); else limits.allowedTokens.splice(i, 1);
+    // Removing a wallet token must not leave it selected in a new grant.
+    if(!grantReview&&i!==-1){
+      const token=Array.from(grantField('tokens')?.querySelectorAll('input')||[]).find(x=>x.value===tk);
+      if(token)token.checked=false;
+    }
     lsSave(K.limits, limits); renderLimits();
   }
 
@@ -3825,7 +4060,7 @@
     VERSION: VERSION,
     /* intent engine */
     submitIntent: submitIntent,
-    changeReserve, reviewPayment, immediateIntent, recheckPayment, renderPermissions,
+    changeReserve, reviewPayment, immediateIntent, recheckPayment, paymentFee, renderPermissions,
     whenValidated,
     executeIntent: executeIntent,
     cancelIntent: cancelIntent,
@@ -3883,7 +4118,7 @@
     copyAgentAddress: copyAgentAddress,
     /* permission grants (existing engine) */
     toggleGrantOp: toggleGrantOp,
-    grantPermission: grantPermission,
+    grantPermission: grantPermission, beginGrant, grantMode,
     revokeAllPerms: revokeAllPerms,
     /* security center */
     togglePauseAgent: togglePauseAgent,

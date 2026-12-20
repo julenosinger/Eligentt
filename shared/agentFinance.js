@@ -168,5 +168,17 @@
     } finally { clearTimeout(timer); }
   }
 
-  w.AgentFinance = Object.freeze({capacity,estimateTransfer,bind,units:Object.freeze(units),token,decimal,atomic,format,scheduleAmount,identity,scope,key,chain,normalize,parts,payments,totals,summarize});
+  // Only for an explicitly reviewed immediate transfer. The margin is
+  // optional headroom, not a second minimum. Cap the actual transaction
+  // limit at whole units while preserving the estimated units and fee rate.
+  function fitTransfer(terms,ceiling){
+    const budget=BigInt(ceiling);
+    if(terms.cost<=budget)return terms;
+    if(terms.estimated>budget)return {...terms,overBudget:true};
+    const limit=budget/terms.price;
+    if(limit<terms.units)throw Error('Gas estimation unavailable');
+    return {...terms,limit,cost:limit*terms.price};
+  }
+
+  w.AgentFinance = Object.freeze({capacity,estimateTransfer,fitTransfer,bind,units:Object.freeze(units),token,decimal,atomic,format,scheduleAmount,identity,scope,key,chain,normalize,parts,payments,totals,summarize});
 })(window);

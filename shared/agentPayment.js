@@ -20,10 +20,9 @@
   function park(panel){
     if(!panel)return;
     contexts.delete(panel);
-    if(panel.id==='wallet-permissions'&&byId('aiw-grant-card'))byId('aiw-grant-card').hidden=false;
     panel.replaceChildren();
     panel.onclick=panel.onchange=panel.onsubmit=null;
-    if(panel.id!=='wallet-permissions')byId('aut-panel-home')?.append(panel);
+    byId('aut-panel-home')?.append(panel);
   }
   function dismissDocument(){
     const panel=byId('aut-permissions');
@@ -31,7 +30,7 @@
   }
   function placeAfter(panel,anchor){
     const list=byId('aut-messages');
-    if(!list||panel.id==='wallet-permissions')return;
+    if(!list)return;
     const message=anchor?.closest?.('.aut-msg,.ap-panel');
     if(message?.parentElement===list&&message!==panel)message.after(panel);
     else list.append(panel);
@@ -73,9 +72,10 @@
 
   function clear({keepDocument=false}={}){
     ticket++;
+    cancelFee?.();
     draft=null;
     clearTimeout(monitor);
-    for(const id of ['aut-permissions','aut-payment','wallet-permissions']){
+    for(const id of ['aut-permissions','aut-payment']){
       const node=byId(id);
       const entry=contexts.get(node);
       if(keepDocument&&entry?.kind==='document'&&entry.current())continue;
@@ -141,9 +141,17 @@
       '<button type="submit" class="btn primary">Save permission</button> '+action('back','Cancel')+'</form>';
   }
   async function open(place='chat',notice='',origin=null){
-    const panel=byId(place==='wallet'?'wallet-permissions':'aut-permissions');
+    // Administrative shortcuts lead to the wallet. A document or quoted
+    // route keeps its own contextual permission review and resume callback.
+    if(place==='wallet'||!origin){
+      w.showPage('aiwallet');
+      if(origin?.preset)return w.AIWallet.beginGrant(null,null,origin.preset);
+      return w.AIWallet.showTab('permissions');
+    }
+    const panel=byId('aut-permissions');
     if(!panel)return;
     const ctx=place==='chat'&&origin?.kind==='single'&&isCurrent(origin.draft)?origin.draft:null;
+    if(origin.kind==='single'&&!ctx)return;
     const doc=origin?.kind==='document'?origin:null;
     const route=origin?.kind==='route'?origin.route:null;
     const scope=F.scope(),az=w.AgentAuthorization,session=w.AuthManager?.getSessionToken?.();
@@ -155,19 +163,21 @@
     park(panel);
     context.current=active;
     contexts.set(panel,context);
-    if(place==='wallet'&&byId('aiw-grant-card'))byId('aiw-grant-card').hidden=true;
     placeAfter(panel,origin?.anchor);
     const close=async(saved=false)=>{
       if(!mounted())return;
       const resume=active();
       park(panel);
       if(!resume)return;
-      if(ctx)return review(ctx,null,saved?'Permission saved.':'');
+      if(ctx){
+        if(saved){delete ctx.grant;delete ctx.d.pendingGrant;}
+        return review(ctx,null,saved?'Permission saved. No payment submitted.':'');
+      }
       if(route&&saved)return origin.resume();
       if(doc)await doc.resume(saved);
       reveal(origin?.anchor||byId('aut-messages')?.lastElementChild);
     };
-    panel.innerHTML='<b>Permission Center</b> · Checking wallet… '+action('close','Close');
+    panel.innerHTML='<b>'+(ctx?'Payment Authorization':'Permission Center')+'</b> · Checking wallet… '+action('close','Close');
     panel.onclick=e=>{if(e.target.dataset.action==='close')close();};
     reveal(panel);
     try{
@@ -180,9 +190,15 @@
       const account=w.AgentSync?.remote();
       if(!synced||w.AgentSync?.required?.()&&!account)notice='Permission synchronization failed. Retry before saving a Circle permission.';
       const preset=doc&&w.AgentDocumentBatch.permission(doc.review);
-      const records=az.getOwned();
+      const records=ctx?[]:az.getOwned();
       const current=new Set(az.getActive().map(a=>a.id));
-      panel.innerHTML='<b>Permission Center</b> '+action('close',ctx?'Resume draft':'Close')+
+      panel.innerHTML=ctx?
+        '<b>Payment Authorization</b><div data-result role="status">'+safe(notice)+'</div><div data-body>'+
+        '<div class="ap-grid">'+field('Source','Circle AI Smart Wallet · '+address)+field('Network','Arc Mainnet')+
+        field('Amount',ctx.d.amount+' '+ctx.d.token)+field('Recipient',ctx.d.recipient.address)+
+        field('Permission','One-time payment')+field('Maximum amount',ctx.d.amount+' '+ctx.d.token)+field('Transactions','1')+'</div>'+
+        action('authorize','Authorize Payment',true)+action('close','Cancel')+action('new','Advanced options')+'</div>':
+        '<b>Permission Center</b> '+action('close','Close')+
         field('Circle AI Smart Wallet · Arc Mainnet',address)+'<div data-result role="status">'+safe(notice)+'</div>'+
         '<div data-body>'+action('new','New permission',true)+records.map((a,i)=>{
           const state=account&&!a.remote&&a.status==='active'&&a.allowPayments?'Local · review for account use':current.has(a.id)?availability(a)||'Authorized':a.status!=='active'?a.status:a.expiresAt<=Date.now()?'Expired':'Scope inactive';
@@ -242,6 +258,11 @@
         if(cmd==='close')return close();
         if(!checkedOrigin())return;
         if(cmd==='back')return doc||ctx||route?close():open(place,'',origin);
+        if(cmd==='authorize'&&ctx){
+          const d=ctx.d;
+          return save({mode:'once',maxUses:1,allowedRecipients:[d.recipient.address],allowedNetworks:['Arc Mainnet'],
+            allowedTokens:[d.token],allowedOperations:['payment'],maxSpending:d.amount,maxPerTx:d.amount,dailyLimit:null});
+        }
         if(cmd.startsWith('revoke')){
           const a=records[Number(cmd.slice(6))];
           if(a.remote)return submit(async()=>{await w.AgentSync.manage('revoke',a,undefined,active);return false;});
@@ -274,8 +295,44 @@
         let rules={...Object.fromEntries(data),allowedRecipients:list('recipients'),allowedNetworks:list('networks'),
           allowedOperations:data.getAll('Operations'),allowedTokens:data.getAll('Tokens'),
           expiresAt:Date.parse(data.get('expires'))};
+        save(rules);
+      };
+      function save(rules){
         const bound=editing?(editing.automationId?.startsWith('doc1.')?editing:null):preset;
-        submit(async()=>{
+        return submit(async()=>{
+          let creation;
+          if(ctx){
+            const d=ctx.d;
+            if(account&&(!await w.AgentSync.refresh()||!active()))throw Error('Refresh permissions and review again.');
+            if(eligible(d)){
+              delete d.pendingGrant;
+              return false;
+            }
+            if(!rules.allowedOperations.includes('payment')||!rules.allowedTokens.includes(d.token)||
+              !rules.allowedNetworks.includes('Arc Mainnet')||!rules.allowedRecipients.some(a=>a==='*'||a.toLowerCase()===d.recipient.address.toLowerCase()))
+              throw Error('Include this payment, asset, network and recipient.');
+            if(rules.maxPerTx&&rules.maxSpending&&F.atomic(rules.maxPerTx,18)>F.atomic(rules.maxSpending,18))
+              throw Error('Max Tx exceeds Total Cap. Lower Max Tx or increase Total Cap.');
+            if(account&&rules.allowedOperations.some(o=>!['payment','scheduled','recurring','multisend'].includes(o)))
+              throw Error('Use AI Permissions in Smart Wallet to split limits across these operations.');
+            await ctx.revalidate();
+            if(!active())throw Error('Return to the original review.');
+            // A retry after a lost acknowledgement must use the very same
+            // create key. The draft contains no bearer token or authority.
+            // A later revocation or expiry needs a new, explicitly reviewed key.
+            const history=az.getOwned().filter(g=>g.status!=='active'||g.expiresAt<=Date.now()).map(g=>g.id).sort();
+            const signature=JSON.stringify([scope,d.id,d.rev,d.amount,d.token,d.recipient.address,rules,history]);
+            const stamp=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(signature))),
+              b=>b.toString(16).padStart(2,'0')).join('');
+            if(!active())throw Error('Return to the original review.');
+            if(d.pendingGrant&&d.pendingGrant.rev===d.rev&&d.pendingGrant.stamp!==stamp&&
+              !w.confirm('The previous permission request changed. Review Active Grants before creating another. Continue with the selected scope?'))
+              throw Error('Permission unchanged.');
+            if(d.pendingGrant?.stamp!==stamp)d.pendingGrant={stamp,rev:d.rev,id:'srv-'+stamp.slice(0,36),until:rules.expiresAt||Date.now()+86400000};
+            creation=d.pendingGrant.id;
+            rules.expiresAt=d.pendingGrant.until;
+            ctx.save();
+          }
           if(route&&!editing){
             if(!rules.maxPerTx||!rules.maxSpending||rules.allowedOperations.join()!==route.op||
                rules.allowedTokens.join()!==route.token||rules.allowedRecipients.join().toLowerCase()!==route.to.toLowerCase()||
@@ -295,7 +352,7 @@
             const write=()=>{
               if(!active()||!w.AuthManager.isAuthenticated()||delegated&&w.AgentSync?.remote())
                 throw Error('Session changed. Review again.');
-              return az.configure(rules,editing?.id);
+              return az.configure(rules,editing?.id,creation);
             };
             return bound&&w.navigator?.locks?w.navigator.locks.request('elligentt:permission:'+bound.automationId,write):write();
           }
@@ -321,7 +378,7 @@
               ' · Daily: '+(rules.dailyLimit||'no cap')+' · Uses: '+(rules.maxUses||'no cap')+'. The original local record is preserved.'))throw Error('Permission unchanged');
           }
           if(!active())throw Error('Identity changed');
-          try{return await w.AgentSync.manage('configure',editing,rules,active);}
+          try{return await w.AgentSync.manage('configure',editing,rules,active,creation);}
           catch(e){
             if(/sync|network|fetch|time.?out|unavailable/i.test(e.message))throw Error('Permission synchronization failed. Close and refresh permissions.');
             throw e;
@@ -330,7 +387,7 @@
       };
       reveal(panel);
     }catch(e){
-      if(active()){panel.innerHTML=field('Permission Center',e.message)+action('close','Close');reveal(panel);}
+      if(active()){panel.innerHTML=field(ctx?'Payment Authorization':'Permission Center',e.message)+action('close','Close');reveal(panel);}
     }
   }
 
@@ -346,7 +403,51 @@
       it?.status==='approved'?'Authorized · Not dispatched':it?'Processing':'Status unavailable';
     return {state,hash,confirmed};
   }
+  const retryFee='Unable to update the network fee. Please try again.';
+  function feeCard(d,previous,budget){
+    const units=F.units[d.token],amount=F.atomic(d.amount,units);
+    const gas=n=>F.format(BigInt(n),18)+' USDC';
+    const total=d.token==='USDC'?gas(amount*10n**12n+BigInt(budget)):d.amount+' '+d.token+' + '+gas(budget);
+    return '<b>Network Fee Updated</b><div class="ap-grid">'+
+      field('Amount',d.amount+' '+d.token)+field('Recipient',d.to||d.recipient.address)+
+      field('Previous network fee',gas(previous))+field('Updated network fee',gas(budget))+
+      field('Updated estimated total',total)+'</div>'+action('confirm','Confirm Updated Fee & Execute',true)+action('close','Cancel');
+  }
+  // A last quote may change after dispatch, before the original reservation.
+  // The active card alone can consent. Never replay a submission on a timer.
+  let cancelFee;
+  function requestFee(it,budget,matches){
+    const panel=byId('aut-payment');
+    const version=ticket;
+    const active=()=>panel?.isConnected&&panel.dataset.intent===it.id&&
+      panel.closest('#aut-messages')&&!panel.hidden&&version===ticket&&matches();
+    if(!active()||cancelFee)return false;
+    clearTimeout(monitor);
+    panel.innerHTML=budget?feeCard(it,it.gasCeiling,budget):
+      field('Payment pending',retryFee)+action('retry','Retry')+action('close','Cancel');
+    reveal(panel);
+    return new Promise(resolve=>{
+      const stop=ok=>{
+        clearInterval(timer);
+        cancelFee=null;
+        if(panel.onclick===click){
+          panel.onclick=null;
+          if(panel.dataset.intent===it.id&&version===ticket&&panel.isConnected)track(it.id);
+        }
+        resolve(ok);
+      };
+      const click=e=>{
+        const cmd=e.target.dataset.action;
+        if(cmd==='close'||cmd===(budget?'confirm':'retry'))stop(cmd!=='close'&&active());
+      };
+      const timer=setInterval(()=>{if(!active())stop(false);},500);
+      cancelFee=()=>stop(false);
+      panel.onclick=click;
+    });
+  }
+
   function track(id){
+    if(cancelFee&&byId("aut-payment")?.dataset.intent===id)return;
     clearTimeout(monitor);
     draft=null;
     const scope=F.scope(),panel=byId('aut-payment');
@@ -369,6 +470,12 @@
         restore();
         w.dispatchEvent(new Event('agent:payment-status'));
       }
+      if(confirmed&&byId('aut-messages')?.querySelector('[data-payment-receipt] a[href="https://explorer.arc.io/tx/'+hash+'"]')){
+        // The durable receipt now owns the status and explorer link.
+        clearTimeout(monitor);
+        park(panel);
+        return;
+      }
       panel.onclick=async e=>{
         const cmd=e.target.dataset.action;
         if(cmd==='refresh' && !checking){
@@ -386,15 +493,27 @@
       if(!confirmed && it && !['Failed','Expired','Cancelled'].includes(state))monitor=setTimeout(refresh,2200);
     };
     panel.dataset.intent=id;
-    refresh();reveal(panel);
+    refresh();if(panel.closest('#aut-messages'))reveal(panel);
   }
 
   function summary(d,r,address){
-    const a=r.permission?.auth,allow=r.permission?.allowance,b=r.funds,g=r.estimate;
+    const a=r.permission?.valid?r.permission.auth:null,allow=a&&r.permission.allowance,b=r.funds,g=r.estimate;
     const digits=F.units[d.token], fmt=n=>F.format(n,digits)+' '+d.token, gas=n=>F.format(n,18)+' USDC';
     const value=F.atomic(d.amount,digits);
     const ready=r.valid && g && r.permission?.valid;
     const cost=g && (d.token==='USDC'?gas(value*10n**12n+g.cost):fmt(value)+' + '+gas(g.cost));
+    const missing=[];
+    if(b&&g&&b.available<value){
+      const deficit=value+b.allocated-b.raw;
+      const native=b.reserve+g.cost-b.native;
+      if(d.token==='USDC'){
+        const rawGap=deficit*10n**12n,fullGap=native+(value+b.allocated)*10n**12n;
+        missing.push(gas(rawGap>fullGap?rawGap:fullGap));
+      }else{
+        if(deficit>0n)missing.push(fmt(deficit));
+        if(native>0n)missing.push(gas(native));
+      }
+    }
     return '<b>Review · '+(ready?'Authorized':r.permission?.valid?'Check payment':'Authorization required')+'</b>'+
       '<div class="ap-grid">'+field('Source wallet · Circle',address)+field('Destination',d.recipient.address)+
       field('Network / Execution mode','Arc Mainnet · 5042 / Immediate')+field('Amount',fmt(value))+
@@ -403,19 +522,24 @@
       field('Estimated gas',g&&gas(g.estimated))+field('Network fee budget',g&&gas(g.cost))+
       field('Applicable fees','Direct transfer · network only')+field('Estimated total incl. margin',cost)+
       field('Available to send · maximum before limits',b&&g&&fmt(b.available))+
+      (missing.length?field('Additional balance needed',missing.join(' + ')):'')+
       field('Remaining available',b&&g&&b.available>=value?fmt(b.available-value):null)+
-      field('Available allowance',allow && allowance(a))+field('Scope',a&&((a.allowedOperations?.length?a.allowedOperations.join(', '):w.AgentAuthorization.fmtAllowedOps(a))+' · '+a.allowedTokens.join(', ')))+
-      field('Expiration',a && date(a.expiresAt))+'</div>'+
-      field('Execution status',reason(r)||'Review · Not submitted')+
-      (ready?action('confirm','Confirm & Execute',true):'')+action('permissions','Review permissions')+
+      (a?field('Available allowance',allow && allowance(a))+field('Scope',(a.allowedOperations?.length?a.allowedOperations.join(', '):w.AgentAuthorization.fmtAllowedOps(a))+' · '+a.allowedTokens.join(', '))+
+      field('Expiration',date(a.expiresAt)):'')+'</div>'+
+      field('Execution status',!a&&r.permission?.auth?.automationId?'No applicable individual payment permission.':reason(r)||'Review · Not submitted')+
+      (ready?action('confirm','Confirm & Execute',true):'')+(!r.permission?.valid||ready?action('permissions',ready?'Review permission':'Authorization options'):'')+
       action('refresh','Refresh balance')+action('reserve','Adjust gas reserve')+action('close','Close review')+
       '<div data-reserve hidden><label>Additional USDC to keep after gas · blank for automatic<input class="cinput" inputmode="decimal" value="'+
       safe(w.AIWallet._getGasCfg().customReserve?F.format(b?.reserve??F.atomic(w.AIWallet._getGasCfg().minReserve,18),18):'')+'"></label>'+
       action('save','Save reserve')+'</div><div data-error role="alert"></div>';
   }
-  async function review(ctx,confirm=null,notice=''){
+  async function review(ctx,confirm=null,notice='',initial=false){
     if(!ctx.current() || ctx.scope!==F.scope())return;
     const d=ctx.d,version=++ticket;
+    if(initial&&d.paymentReview?.rev===d.rev){
+      ctx.grant=d.paymentReview.grant;
+      ctx.previous=d.paymentReview.previous;
+    }
     draft=ctx;ctx.session=w.AuthManager?.getSessionToken?.();
     clearTimeout(monitor);
     let accepted;
@@ -431,8 +555,16 @@
       const address=await wallet(ctx.scope);
       await ctx.revalidate();
       if(!current())return;
-      const check=await w.AIWallet.reviewPayment({...opts,...(confirm||{})});
+      if((w.AgentSync?.remote()||w.AgentSync?.required?.())&&!await w.AgentSync.refresh())
+        throw Error('Permission synchronization failed. Retry before continuing.');
       if(!current())return;
+      if(confirm){ctx.grant=confirm.authId;ctx.previous=confirm.gasCeiling;}
+      const check=await w.AIWallet.reviewPayment({...opts,authId:ctx.grant,gasCeiling:ctx.previous});
+      if(!current())return;
+      if(check.permission?.valid){
+        ctx.grant=check.permission.auth.id;
+        d.paymentReview={rev:d.rev,grant:ctx.grant,previous:ctx.previous};
+      }
       d.lastCheck=reason(check)||null;
       ctx.save();
       if(confirm && check.valid && check.estimate && check.permission?.valid && confirm.authId===check.permission.auth.id){
@@ -455,22 +587,39 @@
         const result=w.AIWallet.getIntents().find(it=>it.id===id);
         if(result?.status==='rejected' && !result.schedId){
           accepted=null;delete d.submitted;d.lastCheck=reason(result);ctx.save();
-          throw Error(d.lastCheck||'Permission changed. Review the transaction.');
+          return review(ctx,null,d.lastCheck||'Permission changed. Review the transaction.');
         }
         ctx.save();
         track(id);
         return;
       }
-      panel.innerHTML=(notice?'<p role="status">'+safe(notice)+'</p>':'')+summary(d,check,address);
+      const rpc=check.checks.some(c=>!c.passed&&(
+        c.name==='Gas estimate'&&/unavailable/i.test(c.reason)||/balance unavailable/i.test(c.reason)));
+      const updated=check.estimate?.overBudget&&check.permission?.valid&&check.checks.every(c=>c.passed||c.name==='Gas estimate');
+      const pinned=ctx.grant&&!check.permission?.valid;
+      panel.innerHTML=(notice?'<p role="status">'+safe(notice)+'</p>':'')+
+        (rpc?field('Payment review',retryFee)+action('refresh','Retry')+action('close','Cancel'):
+         updated?feeCard(d,ctx.previous,check.estimate.cost):summary(d,check,address)+
+           (pinned?action('choose','Review other eligible permissions'):''));
+
       reveal(panel);
       panel.onclick=e=>{
         if(!current())return;
         const cmd=e.target.dataset.action;
         if(cmd==='close')clear();
-        if(cmd==='confirm' && check.valid && check.estimate && check.permission?.valid)
-          review(ctx,{authId:check.permission.auth.id,gasCeiling:String(check.estimate.cost)});
+        if(cmd==='choose'&&pinned){delete ctx.grant;return review(ctx,null,'Check the newly selected permission.');}
+        if(cmd==='confirm' && (check.valid||updated) && check.estimate && check.permission?.valid)
+          review(ctx,{authId:check.permission.auth.id,gasCeiling:!updated&&ctx.previous||String(check.estimate.cost)});
         if(cmd==='refresh')review(ctx);
-        if(cmd==='permissions')open('chat','',{kind:'single',anchor:panel,draft:ctx});
+        if(cmd==='permissions'){
+          if(check.permission?.valid){
+            const a=check.permission.auth;
+            const detail=panel.querySelector('[data-error]');
+            detail.textContent=detail.textContent?'':'Current payment · '+allowance(a)+' · Max Tx '+allowed(a.maxPerTx)+' · '+d.token+' · '+d.recipient.address;
+            return;
+          }
+          open('chat','',{kind:'single',anchor:panel,draft:ctx});
+        }
         if(cmd==='reserve'){
           panel.querySelector('[data-reserve]').hidden=false;
           panel.querySelector('input').focus();
@@ -480,6 +629,9 @@
           catch(err){panel.querySelector('[data-error]').textContent=err.message;}
         }
       };
+      if(initial&&!ctx.grant&&check.permission&&!check.permission.valid&&!rpc&&check.funds&&check.estimate&&
+        check.funds.available>=F.atomic(d.amount,F.units[d.token]))
+        return open('chat','',{kind:'single',anchor:panel,draft:ctx});
     }catch(e){
       if(!current())return;
       panel.innerHTML=field('Review needed',e.message)+action('refresh','Review transaction')+action('close','Close');
@@ -489,7 +641,15 @@
       };
     }
   }
-  w.AgentPayment={wallet,remaining,availability,review,open,clear,track,status,allowance,inlineActive,dismissDocument,reveal};
+  function eligible(d){
+    if(d?.op!=='payment'||!d.recipient?.address||d.source!==5042||d.calendar||d.submitted||d.simulation||d.wallet==='personal')return false;
+    try{
+      return !!w.AgentAuthorization?.preview({single:true,operation:'payment',amount:d.amount,
+        asset:d.token,network:'Arc Mainnet',destination:d.recipient.address,
+        contract:w.CHAIN_REGISTRY?.[d.source]?.tokens?.[d.token]?.address}).valid;
+    }catch{return false;} // A partial draft still needs the original manual review.
+  }
+  w.AgentPayment={eligible,wallet,remaining,availability,review,open,clear,track,requestFee,status,allowance,inlineActive,dismissDocument,reveal};
   function identity(){
     const entry=contexts.get(byId('aut-permissions'));
     const active=entry||draft;

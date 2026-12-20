@@ -4543,13 +4543,13 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
 <!-- Fixes z-index, overflow clipping on cards, dark dropdowns, portals    -->
 <!-- Does NOT affect any other page or component (Send/Swap/Bridge/etc)    -->
 
-<link rel="stylesheet" href="/app.css?h=13aae8fb">
+<link rel="stylesheet" href="/app.css?h=7c5a55d6">
 <!-- Bridge Kit vendor bundle (Circle CCTP) -->
 <script defer src="/vendor/bridge-kit.js"></script>
 <!-- Core Bundle: 25 modules (synchronous) -->
 <script src="/bundles/core.baaad1e2.js"></script>
 <!-- App Bundle: 134 modules (deferred) -->
-<script defer src="/bundles/app.e7e394e4.js"></script>
+<script defer src="/bundles/app.1f9368ab.js"></script>
 <!-- Dormant modules skipped: 10 (oracle + unused) -->
 <!-- Inline scripts extracted: 8 files -->
 </head>
@@ -11128,20 +11128,37 @@ select.ub-op-input{cursor:pointer;-webkit-appearance:none;appearance:none;backgr
 
             <!-- Panel: AI Permissions -->
             <div class="aiw-panel" id="aiw-panel-permissions">
-              <button class="btn" onclick="AgentPayment.open('wallet')">Permission Center</button>
-              <section class="ap-panel" id="wallet-permissions" aria-label="Permission Center"></section>
             <div class="card" id="aiw-grant-card">
               <div class="ch"><span class="ct"><i class="ti ti-shield-plus" style="color:var(--green);margin-right:5px"></i>Grant Permission</span><span class="chip chip-b" style="margin-left:auto">AgentAuthorization engine</span></div>
               <div class="cb" style="display:flex;flex-direction:column;gap:7px">
                 <div class="swap-label">Operations</div>
                 <div id="aiw-grant-ops" style="display:flex;gap:5px;flex-wrap:wrap"></div>
                 <div style="display:flex;gap:7px;flex-wrap:wrap">
-                  <div><div class="swap-label">Total Cap (USD)</div><input class="cinput" id="aiw-grant-max" aria-label="Total Cap" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
-                  <div><div class="swap-label">Daily Limit (USD)</div><input class="cinput" id="aiw-grant-daily" aria-label="Daily Limit" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
-                  <div><div class="swap-label">Max Tx (USD)</div><input class="cinput" id="aiw-grant-maxtx" aria-label="Max Tx" step="any" type="number" min="0" placeholder="100" style="width:90px"/></div>
+                  <div><div class="swap-label">Total Cap (units)</div><input class="cinput" id="aiw-grant-max" aria-label="Total Cap" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
+                  <div><div class="swap-label">Daily Limit (units)</div><input class="cinput" id="aiw-grant-daily" aria-label="Daily Limit" step="any" type="number" min="0" placeholder="500" style="width:90px"/></div>
+                  <div><div class="swap-label">Max Tx (units)</div><input class="cinput" id="aiw-grant-maxtx" aria-label="Max Tx" step="any" type="number" min="0" placeholder="100" style="width:90px"/></div>
                   <div><div class="swap-label">Valid For (hours)</div><input class="cinput" id="aiw-grant-hours" aria-label="Valid For (hours)" type="number" min="1" value="24" style="width:90px"/></div>
                 </div>
-                <div style="font-size:8px;color:var(--muted2)">Allowed tokens and time window follow your Spending Limits settings. Grants are revocable at any time and expire automatically.</div>
+                <div style="font-size:10px;color:var(--muted2)">Limits count token units shared across selected assets. Blank or zero means no cap. Spending Limits and wallet policies still apply.</div>
+                <details id="aiw-grant-advanced">
+                  <summary style="cursor:pointer">Advanced options</summary>
+                  <div style="display:grid;gap:7px;margin-top:7px">
+                    <div id="aiw-grant-extra" style="display:flex;gap:5px;flex-wrap:wrap"></div>
+                    <div id="aiw-grant-tokens" style="display:flex;gap:10px;flex-wrap:wrap"></div>
+                    <div style="display:flex;gap:7px;flex-wrap:wrap">
+                      <label>Authorization<select class="cinput" id="aiw-grant-mode" onchange="AIWallet.grantMode()">
+                        <option value="custom">Custom</option><option value="once">One-time</option>
+                        <option value="session">Session in this tab</option><option value="device">This device</option>
+                        <option value="automation" disabled>Reviewed automation</option>
+                      </select></label>
+                      <label>Maximum transactions<input class="cinput" id="aiw-grant-uses" type="number" min="1" step="1" placeholder="No cap"></label>
+                      <label>Expiration · local time<input class="cinput" type="datetime-local" step="any" id="aiw-grant-until" onchange="AIWallet.grantMode()"></label>
+                    </div>
+                    <label>Allowed source networks · comma-separated<input class="cinput" id="aiw-grant-networks" value="Arc Mainnet"></label>
+                    <label>Recipients · comma-separated addresses or * for any<input class="cinput" id="aiw-grant-recipients" value="*"></label>
+                  </div>
+                </details>
+                <div id="aiw-grant-context" hidden><span></span> <button type="button" class="btn" onclick="AIWallet.beginGrant()">Cancel review</button></div>
                 <div id="aiw-grant-allocation"></div>
                 <div id="aiw-grant-status" role="status" aria-live="polite"></div>
                 <button id="aiw-grant-submit" class="btn primary" style="align-self:flex-start;font-size:9px" onclick="AIWallet.grantPermission()"><i class="ti ti-shield-check"></i>Grant to AI Wallet</button>
@@ -11447,7 +11464,7 @@ window.__ARC_PAY_CONFIG__ = window.__ARC_PAY_CONFIG__ || {
 };
 </script>
 
-<script defer src="/bundles/inline-1.6f3358ac.js"></script>
+<script defer src="/bundles/inline-1.efe4ee14.js"></script>
 
   <!-- ═══ SMART PAYMENT LANDING MODAL ═══ -->
   <div class="pay-modal-overlay" id="pay-landing-overlay" style="display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important;">

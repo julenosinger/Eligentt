@@ -188,7 +188,13 @@
     };
     notifications.unshift(entry);
     _saveNotifs();
-    try { if (typeof toast === 'function') toast(msg, type || 'info'); } catch(e){}
+    try {
+      if (typeof toast === 'function') {
+        const text=sched?.immediatePayment && kind==='executed'?
+          'Payment confirmed · '+sched.amount+' '+sched.token+' · Arc Mainnet':msg;
+        toast(text, type || 'info');
+      }
+    } catch(e){}
     try {
       if (typeof document !== 'undefined') {
         document.dispatchEvent(new CustomEvent('AGENT_SCHEDULE_EVENT', { detail: entry }));
@@ -503,7 +509,20 @@
     let terms;
     if (sched.intentId && sched.type==='payment' && transfers.length===1 && window.AgentFinance?.estimateTransfer) {
       try {
-        terms=await window.AgentFinance.estimateTransfer(provider,agentAddr,tokenInfo.address,
+        // Single Send has a reviewed ceiling. The simulation must use the
+        // same budget as the final recheck, even with little balance to spare.
+        if(immediate){
+          const it=window.AIWallet.immediateIntent(sched);
+          if(!it)return {ok:false,reason:'Payment changed'};
+          try{
+            const estimate=await window.AgentFinance.estimateTransfer(provider,agentAddr,tokenInfo.address,
+              transfers[0].to,_toRawAmount(total,token));
+            terms=window.AgentFinance.fitTransfer(estimate,it.gasCeiling);
+          }catch(e){
+            if(e.message!=='Gas estimation unavailable')throw e;
+            terms=(await window.AIWallet.recheckPayment(sched,true)).estimate;
+          }
+        }else terms=await window.AgentFinance.estimateTransfer(provider,agentAddr,tokenInfo.address,
           transfers[0].to,_toRawAmount(total,token));
         transfers[0].terms=terms;
       } catch(e) { return {ok:false,reason:e.message}; }
@@ -520,8 +539,12 @@
       }
     } catch(e){ return {ok:false,reason:"Native balance unavailable"}; }
 
-    var pre = wm.validatePreExecution(underlyingOp, E.toBeHex(maxFeeWei), E.toBeHex(terms?.limit ?? TX_GAS_LIMIT), agentAddr);
-    if (!pre || !pre.ok) return { ok: false, reason: (pre && pre.reason) || 'Pre-execution validation failed' };
+    // The immediate path validates the final fee in AIWallet.recheckPayment
+    // just before reserve. Scheduled execution retains its original check.
+    if (!immediate) {
+      var pre = wm.validatePreExecution(underlyingOp, E.toBeHex(maxFeeWei), E.toBeHex(terms?.limit ?? TX_GAS_LIMIT), agentAddr);
+      if (!pre || !pre.ok) return { ok: false, reason: (pre && pre.reason) || 'Pre-execution validation failed' };
+    }
 
     return { ok: true, auth: auth, transfers: transfers, token: token, tokenInfo: tokenInfo, total: total, underlyingOp: underlyingOp };
   }
