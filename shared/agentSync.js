@@ -224,11 +224,23 @@
     refreshing={ctx,promise};
     try{return await promise}finally{if(refreshing?.promise===promise)refreshing=null}
   }
-  async function manage(action,g,rules,origin){
+  async function manage(action,g,rules,origin,createId){
     const ctx=await ready();
     if(!ctx?.distributed)throw Error('Permission service unavailable');
     if(action==='revoke'&&!g?.remote)throw Error('Refresh permission records');
-    let id=g?.remote?g.id:'srv-'+uuid();
+    let id=g?.remote?g.id:createId||'srv-'+uuid();
+    // A lost acknowledgement must never create a second account cap. Only
+    // recover the exact original, unchanged create, after a fresh read.
+    if(createId&&action==='configure'&&!g){
+      const saved=ctx.grants.find(a=>a.id===id);
+      if(saved){
+        if(saved.status!=='active'||saved.revision!==1||saved.expiresAt<=Date.now()||
+          ['allowedOperations','allowedTokens','allowedNetworks','allowedRecipients','maxSpending',
+           'dailyLimit','maxPerTx','expiresAt','timeWindow','mode'].some(k=>JSON.stringify(saved[k])!==JSON.stringify(rules[k])))
+          throw Error('Permission changed. Check the account before continuing.');
+        return true;
+      }
+    }
     if(!g&&rules?.automationId?.startsWith('doc1.')){
       // One create key per reviewed scope, including across stale tabs.
       // A revoked/depleted grant is never reactivated by an old retry.
@@ -245,8 +257,9 @@
     // A pre-write read may still be in flight. Do not accept it as read-back.
     if(refreshing?.ctx===ctx)await refreshing.promise;
     if(!valid(ctx)||!await refresh())throw Error('Permission synchronization failed. Refresh permissions.');
-    if(action==='configure'&&rules?.automationId?.startsWith('doc1.')&&
-      !ctx.grants.some(a=>a.id===id&&a.automationId===rules.automationId&&a.revision===response.grant?.revision&&a.status==='active'))
+    if((createId||action==='configure'&&rules?.automationId?.startsWith('doc1.'))&&
+      !ctx.grants.some(a=>a.id===id&&(a.automationId||null)===(rules.automationId||null)&&
+        a.revision===response.grant?.revision&&a.status==='active'))
       throw Error('Permission synchronization failed. Refresh permissions.');
     return true;
   }

@@ -249,7 +249,10 @@ async function exercises(){
   await click(first,'execute');await ready(first);
   assert.match(await first.locator('details').textContent(),/0\.10052 USDC/);
   await click(first,'back');await click(first,'back');
-  assert.equal(await first.locator('tr').count(),4);
+  assert.equal(await first.locator('.aut-doc tr').count(),4);
+  assert.equal(await first.locator('tr').count(),9); // five original rows and four edited payments
+  assert.equal(await first.locator('.aut-rc').first().isVisible(),true);
+  assert.equal(await first.locator('.aut-document-actions').count(),1);
   assert.match(await first.innerText(),/4 payments/);
   await click(first,'review');await click(first,'discard');await click(first,'back');
   await talk(p,'Não execute, apenas me mostre o total.',/0\.10 USDC/);

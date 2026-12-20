@@ -151,6 +151,12 @@
   function syncOwner(reset) {
     const next = F?.scope() || '';
     if (!reset && owner === next) return;
+    if(owner!==next){
+      pendingGrant=null;
+      $id('aiw-grant-allocation')?.replaceChildren();
+      const status=$id('aiw-grant-status');
+      if(status)status.textContent='';
+    }
     owner = next;
     epoch++;
     validations.clear();
@@ -1554,54 +1560,140 @@
     const key = el.getAttribute('data-aiw-grant');
     grantSelection[key] = !grantSelection[key];
     el.classList.toggle('on', !!grantSelection[key]);
+    el.setAttribute('aria-pressed',String(!!grantSelection[key]));
+    $id('aiw-grant-allocation')?.replaceChildren();
   }
 
   function renderGrantOps() {
     const box = $id('aiw-grant-ops');
     if (!box) return;
     box.innerHTML = GRANT_OPS.map(function (o) {
-      return '<span class="stg-toggle ' + (grantSelection[o.key] ? 'on' : '') + '" data-aiw-grant="' + o.key + '" style="font-size:8.5px;padding:4px 8px" onclick="AIWallet.toggleGrantOp(this)">' + o.label + '</span>';
+      return '<button type="button" aria-pressed="'+!!grantSelection[o.key]+'" class="stg-toggle ' + (grantSelection[o.key] ? 'on' : '') + '" data-aiw-grant="' + o.key + '" style="font-size:8.5px;padding:4px 8px" onclick="AIWallet.toggleGrantOp(this)">' + o.label + '</button>';
     }).join('');
   }
 
-  function grantPermission() {
-    if (typeof AgentAuthorization === 'undefined') { notify('Permission engine unavailable', 'error'); return; }
-    if (emergencyStop) { notify('Emergency Stop active — lift it before granting permissions', 'error'); return; }
-    const num = function (id, def) { const v = parseFloat(($id(id) || {}).value); return isFinite(v) && v >= 0 ? v : def; };
-    let maxSpending,dailyLimit,maxTx;
-    try {
-      [maxSpending,dailyLimit,maxTx]=['max','daily','maxtx'].map(name=>{
+  const grantOperations = {
+    allowPayments:'payment', allowSwap:'swap', allowBridge:'bridge', allowCrosschain:'crosschain',
+    allowScheduled:'scheduled', allowRecurring:'recurring', allowTreasury:'treasury', allowVault:'vault'
+  };
+  let granting=false, pendingGrant;
+  function grantNotice(message,kind){
+    const label=$id('aiw-grant-status');
+    if(label)label.textContent=message;
+    notify(message,kind);
+  }
+  // Routes such as Swap still settle locally. Never give both authorities
+  // the full cap or silently decide how much each may use.
+  function allocateGrantCaps(account,local){
+    const box=$id('aiw-grant-allocation');
+    const caps=[['maxSpending','Total Cap'],['dailyLimit','Daily Limit']].filter(([k])=>account[k]);
+    if(!caps.length){box.replaceChildren();return;}
+    if(box.dataset.caps!==JSON.stringify(caps)||!box.childElementCount){
+      box.dataset.caps=JSON.stringify(caps);
+      box.innerHTML='<div>Choose the Circle payment share. The remainder goes to local operations. No limits are duplicated.</div>'+
+        caps.map(([key,label])=>'<label>Payment share of '+label+' <input class="cinput" type="number" step="any" min="0" style="width:90px" id="aiw-share-'+key+'"></label>').join(' ');
+    }
+    for(const [key,label] of caps){
+      const input=$id('aiw-share-'+key);
+      if(!input.value){input.focus();throw Error('Enter the payment share of the '+label+'.');}
+      const part=F.decimal(input.value,Math.max(...account.allowedTokens.map(t=>F.units[t])));
+      const rest=F.atomic(account[key],18)-F.atomic(part,18);
+      if(rest<=0n)throw Error('Leave a positive share of the '+label+' for local operations.');
+      local[key]=F.format(rest,18);
+      account[key]=part;
+      if(key==='maxSpending'&&account.maxPerTx&&[part,local[key]].some(cap=>F.atomic(cap,18)<F.atomic(account.maxPerTx,18)))
+        throw Error('Max Tx exceeds a share of Total Cap. Review the split or reduce Max Tx.');
+    }
+  }
+
+  async function grantPermission() {
+    if(granting)return;
+    if(typeof AgentAuthorization==='undefined')return grantNotice('Permission engine unavailable','error');
+    syncOwner();
+    const scope=owner,stamp=epoch,session=window.AuthManager?.getSessionToken?.();
+    const active=()=>current(stamp)&&session===window.AuthManager?.getSessionToken?.()&&!emergencyStop;
+    const button=$id('aiw-grant-submit');
+    granting=true;
+    if(button)button.disabled=true;
+    const label=$id('aiw-grant-status');
+    if(label)label.textContent='';
+    try{
+      if(emergencyStop)throw Error('Emergency Stop active — lift it before granting permissions');
+      const selection=()=>GRANT_OPS.filter(o=>grantSelection[o.key]).map(o=>grantOperations[o.key]);
+      const operations=selection();
+      if(!operations.length)throw Error('Select at least one operation.');
+      const tokens=limits.allowedTokens.slice();
+      if(!tokens.length)throw Error('Choose allowed tokens in Spending Limits.');
+      const digits=Math.max(...tokens.map(t=>F.units[t]));
+      const read=name=>{
         const field=$id('aiw-grant-'+name);
-        if(field?.validity?.badInput)throw Error('Invalid limit');
-        const val=F.decimal(field?.value||'0',18,true);
-        return val==='0'?null:val;
-      });
-    } catch(e){notify(e.message,'error');return;}
-    const hours = Math.max(1, num('aiw-grant-hours', 24));
-    const tokens = limits.allowedTokens.slice();
-    const opts = {
-      maxSpending: maxSpending || 0, maxPerTx:maxTx,
-      dailyLimit: dailyLimit || null,
-      durationMs: hours * 3600000,
-      allowedTokens: tokens.length ? tokens : ['USDC'],
-      allowedNetworks: ['Arc Mainnet'],
-      maxRiskLevel: settings.maxRisk,
-      timeWindow: (limits.hourStart > 0 || limits.hourEnd < 24) ? { start: limits.hourStart, end: limits.hourEnd } : null,
-      purpose: 'AI Smart Wallet grant (max tx ' + (maxTx || '—') + ')',
-      allowContracts: false
-    };
-    GRANT_OPS.forEach(function (o) { opts[o.key] = !!grantSelection[o.key]; });
-    try {
-      if(window.AgentSync?.remote()&&opts.allowPayments){
-        return window.AgentPayment.open('wallet','Review the Circle payment scope and limits before saving.');
+        if(!field||field.validity?.badInput)throw Error('Check the entered limits.');
+        const value=F.decimal(field.value||'0',digits,true);
+        return value==='0'?null:value;
+      };
+      const maxSpending=read('max'),dailyLimit=read('daily'),maxPerTx=read('maxtx');
+      if(maxSpending&&maxPerTx&&F.atomic(maxPerTx,18)>F.atomic(maxSpending,18))
+        throw Error('Max Tx exceeds Total Cap. Lower Max Tx or increase Total Cap.');
+      const hours=Number($id('aiw-grant-hours').value);
+      if(hours<1||!Number.isSafeInteger(hours*3600000)||hours*3600000+Date.now()>8640000000000000)
+        throw Error('Enter a valid duration of at least one hour.');
+      const snapshot=()=>JSON.stringify([selection(),limits,settings.maxRisk,
+        ...['max','daily','maxtx','hours'].map(k=>$id('aiw-grant-'+k).value)]);
+      const start=snapshot();
+      const payments=operations.includes('payment');
+      if(payments){
+        await window.AgentPayment.wallet(scope);
+        await window.AgentSync?.refresh();
+        if(window.AgentSync?.required?.()&&!window.AgentSync.remote())throw Error('Permission synchronization failed. Retry before saving.');
       }
-      const auth = AgentAuthorization.createAuthorization(opts);
-      if (maxTx && F.atomic(maxTx,18)<F.atomic(limits.perOpUsd,18)) limits.perOpUsd=maxTx;
-      lsSave(K.limits, limits);
-      pushHistory({ kind: 'security', status: 'auth_granted', reason: auth.id + ' · ' + hours + 'h' });
-      notify('Authorization ' + auth.id + ' granted until ' + new Date(auth.expiresAt).toLocaleString(), 'success');
-    } catch (e) { notify('Grant failed: ' + (e.message || e), 'error'); }
-    renderPermissions(); renderLimits(); renderHistory();
+      if(!active()||start!==snapshot())throw Error('Wallet or form changed. Review again.');
+      const distributed=payments&&window.AgentSync?.remote();
+      const rules={mode:'custom',maxSpending,dailyLimit,maxPerTx,allowedTokens:tokens,
+        allowedRecipients:['*'],allowedNetworks:['Arc Mainnet'],maxRiskLevel:settings.maxRisk,
+        timeWindow:limits.hourStart>0||limits.hourEnd<24?{start:limits.hourStart,end:limits.hourEnd}:null};
+      const accountOps=distributed?operations.filter(o=>['payment','scheduled','recurring'].includes(o)):[];
+      const localOps=operations.filter(o=>!accountOps.includes(o));
+      const account={...rules,allowedOperations:accountOps},local={...rules,allowedOperations:localOps};
+      if(distributed&&localOps.length)allocateGrantCaps(account,local);
+      else $id('aiw-grant-allocation').replaceChildren();
+      const describe=(label,g)=>label+' · '+g.allowedOperations.join(', ')+'\nTotal '+(g.maxSpending||'No cap')+
+        ' · Daily '+(g.dailyLimit||'No cap')+' · Max Tx '+(g.maxPerTx||'No cap');
+      const description=[distributed&&describe('Circle account',account),localOps.length&&describe('Local',local),
+        tokens.join(', ')+' · Arc Mainnet · Any recipient · '+hours+' hours',
+        rules.timeWindow&&rules.timeWindow.start+'–'+rules.timeWindow.end+' UTC',
+        'The permission ledger counts token units. Wallet policies still apply. No payment will be sent.'].filter(Boolean).join('\n');
+      if(!window.confirm('Grant to AI Wallet?\n'+description))return;
+      const fingerprint=JSON.stringify([scope,account,local,hours]);
+      if(!active()||snapshot()!==start)throw Error('Session or settings changed. Review again.');
+      const attempt=pendingGrant?.key===fingerprint?pendingGrant:
+        {key:fingerprint,id:'srv-'+crypto.randomUUID(),expiresAt:Date.now()+hours*3600000};
+      account.expiresAt=local.expiresAt=attempt.expiresAt;
+      if(localOps.length)AgentAuthorization.normalizedGrant(local);
+      const ids=[];
+      if(distributed){
+        pendingGrant=attempt;
+        await window.AgentSync.manage('configure',null,account,active,attempt.id);
+        if(!active())return;
+        ids.push(attempt.id);
+      }
+      if(localOps.length){
+        try{ids.push(AgentAuthorization.configure(local).id);}
+        catch(e){
+          if(!distributed)throw e;
+          throw Error('Circle payment permission saved. Local permission not saved. '+e.message);
+        }
+      }
+      pendingGrant=null;
+      pushHistory({kind:'security',status:'auth_granted',reason:ids.join(', ')+' · '+hours+'h'});
+      grantNotice('Permission saved for '+operations.join(', ')+'. No payment submitted.','success');
+      renderHistory();
+    }catch(e){
+      if(current(stamp))grantNotice(e.message||'Check account permissions before retrying.','error');
+    }finally{
+      granting=false;
+      if(button)button.disabled=false;
+      renderPermissions();
+    }
   }
 
   async function revokeAllPerms() {
@@ -3205,6 +3297,13 @@
       if (tab) tab.classList.toggle('active', t === name);
       if (panel) panel.classList.toggle('active', t === name);
     });
+    if(name==='permissions'){
+      renderPermissions();
+      const scope=F.scope();
+      window.AgentSync?.refresh().then(()=>{
+        if(scope===F.scope())renderPermissions();
+      }).catch(()=>{if(scope===F.scope())grantNotice('Could not refresh Circle permissions. Check the connection and retry.','error');});
+    }
     settings.lastTab = name;
     lsSave(K.settings, settings);
     if (name === 'overview' || name === 'mission') { refreshPortfolio(false); if (name === 'mission') renderMission(); }
@@ -3362,18 +3461,28 @@
         '<div><div class="st-lbl">Total Spend Cap</div><div class="st-val" style="font-size:15px">' + (separate?'By grant':fmtUsd(sum.totalSpendingLimit)) + '</div></div>' +
         '<div><div class="st-lbl">Daily Cap</div><div class="st-val" style="font-size:15px">' + (separate?'By grant':fmtUsd(sum.totalDailyLimit)) + '</div></div></div>';
       if (!active.length) {
-        html += '<div style="font-size:9px;color:var(--muted2)">No active authorizations. Grant permissions via Autonoma permission cards — this panel reuses the same engine (no duplicates).</div>';
+        html += '<div style="font-size:9px;color:var(--muted2)">No active authorizations. Use Grant Permission to review access.</div>';
       } else {
         active.forEach(function (a) {
+          const {reserved}=window.AgentPayment.remaining(a);
+          const state=window.AgentPayment.availability(a);
+          const source=a.remote?'Circle account':a.allowPayments&&window.AgentSync?.remote()?'Local · not valid for Circle account payments':'Local';
+          const restriction=a.automationId?(a.automationId.startsWith('doc1.')?'Document only · ':'Automation only · ')+a.automationId:'';
           html += '<div style="border:1px solid var(--border);border-radius:6px;padding:7px 9px;margin-bottom:5px;background:rgba(0,0,0,.15)">' +
-            '<div style="display:flex;align-items:center;gap:6px"><span style="font-size:9.5px;font-weight:600;color:var(--text)">' + esc(a.id) + '</span>' +
+            '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px"><span style="font-size:9.5px;font-weight:600;color:var(--text)">' + esc(a.id) + '</span>' +
             '<span style="font-size:8px;color:var(--muted2)">expires ' + esc(AgentAuthorization.fmtTimeLeft(a.expiresAt)) + '</span>' +
             '<button class="btn" style="margin-left:auto;font-size:8px;padding:2px 7px" onclick="AIWallet.revokeAuth(\'' + esc(a.id) + '\')">Revoke</button></div>' +
             '<div style="font-size:8.5px;color:var(--muted2);margin-top:3px">Ops: ' + esc(AgentAuthorization.fmtAllowedOps(a)) +
-            ' · Max ' + (a.maxSpending?esc(a.maxSpending):'No cap') + ' · Daily ' + (a.dailyLimit?esc(a.dailyLimit):'No cap') + ' (used ' + esc(a.dailyUsed || 0) + ')</div></div>';
+            ' · Max ' + (a.maxSpending?esc(a.maxSpending):'No cap') + ' · Daily ' + (a.dailyLimit?esc(a.dailyLimit):'No cap') + ' (used ' + esc(a.dailyUsed || 0) + ') · Max Tx '+esc(a.maxPerTx||'No cap')+'</div>'+
+            '<div style="font-size:9px">'+esc(source+(state?' · '+state:'')+' · '+a.allowedTokens.join(', ')+' · '+a.allowedNetworks.join(', '))+
+            (restriction?'<br>'+esc(restriction):'')+'<br>Recipients · '+esc(a.allowedRecipients.join(', '))+
+            (a.allowedContracts&&!a.allowedContracts.includes('*')?'<br>Contracts · '+esc(a.allowedContracts.join(', ')):'')+
+            (a.timeWindow?'<br>'+esc(a.timeWindow.start+'–'+a.timeWindow.end+' UTC'):'')+
+            '<br>Used '+esc(a.usedSpending||0)+' · Reserved '+esc(reserved)+' · Uses '+esc(a.useCount||0)+' / '+esc(a.maxUses||'Unlimited')+
+            '<br>Remaining · '+esc(window.AgentPayment.allowance(a))+'</div></div>';
         });
       }
-      box.innerHTML = html;
+      if(box.innerHTML!==html)box.innerHTML=html;
     } catch (e) {
       box.innerHTML = '<div style="font-size:9.5px;color:var(--red)">Permission engine error: ' + esc(e.message || e) + '</div>';
     }
@@ -3874,6 +3983,10 @@
   if (window.addEventListener) {
     window.addEventListener('autonoma:identity',()=>syncOwner(true));
     window.addEventListener('agent:identity',()=>syncOwner());
+    window.addEventListener('agent:permissions',()=>renderPermissions());
+    window.addEventListener('focus',()=>{
+      if($id('aiw-panel-permissions')?.classList.contains('active'))renderPermissions();
+    });
     window.addEventListener('circle:status',()=>{
       if ($id('page-aiwallet')?.classList?.contains('active')) {
         renderStatus(); renderWalletManager(); renderReceive(); renderMission();

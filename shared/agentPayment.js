@@ -20,6 +20,7 @@
   function park(panel){
     if(!panel)return;
     contexts.delete(panel);
+    if(panel.id==='wallet-permissions'&&byId('aiw-grant-card'))byId('aiw-grant-card').hidden=false;
     panel.replaceChildren();
     panel.onclick=panel.onchange=panel.onsubmit=null;
     if(panel.id!=='wallet-permissions')byId('aut-panel-home')?.append(panel);
@@ -93,19 +94,28 @@
     return addr;
   }
 
-  function allowance(a,lang='en'){
-    const pt=lang==='pt';
+  function remaining(a){
     const held=Object.values(a.holds||{});
     const pending=held.reduce((n,v)=>n+F.atomic(v.amount,18),0n);
     function left(limit,used){
-      if(!limit)return pt?'Sem teto':'No cap';
+      if(!limit)return null;
       const delta=F.atomic(limit,18)-F.atomic(used,18)-pending;
       return F.format(delta<0n?0n:delta,18);
     }
-    if(pt)return left(a.maxSpending,a.usedSpending)+' restante · '+left(a.dailyLimit,Date.now()-a.dailyReset>=86400000?0:a.dailyUsed)+
-      ' diário · '+(a.maxUses?Math.max(0,a.maxUses-a.useCount-held.length):'Sem limite de')+' operações · '+held.length+' pendentes';
-    return left(a.maxSpending,a.usedSpending)+' total · '+left(a.dailyLimit,Date.now()-a.dailyReset>=86400000?0:a.dailyUsed)+
-      ' daily · '+(a.maxUses?Math.max(0,a.maxUses-a.useCount-held.length):'Unlimited')+' transactions · '+held.length+' pending';
+    return {total:left(a.maxSpending,a.usedSpending),daily:left(a.dailyLimit,Date.now()-a.dailyReset>=86400000?0:a.dailyUsed),
+      uses:a.maxUses?Math.max(0,a.maxUses-a.useCount-held.length):null,reserved:F.format(pending,18),pending:held.length};
+  }
+  function availability(a){
+    const r=remaining(a);
+    if(r.total==='0'||r.uses===0)return r.pending?'Available allowance reserved':'Allowance used';
+    if(r.daily==='0')return 'Daily allowance unavailable';
+    return '';
+  }
+  function allowance(a,lang='en'){
+    const r=remaining(a);
+    if(lang==='pt')return (r.total??'Sem teto')+' restante · '+(r.daily??'Sem teto')+
+      ' diário · '+(r.uses??'Sem limite de')+' operações · '+r.pending+' pendentes';
+    return allowed(r.total)+' total · '+allowed(r.daily)+' daily · '+(r.uses??'Unlimited')+' transactions · '+r.pending+' pending';
   }
   function form(a,d,preset){
     const scoped=!!preset;
@@ -145,6 +155,7 @@
     park(panel);
     context.current=active;
     contexts.set(panel,context);
+    if(place==='wallet'&&byId('aiw-grant-card'))byId('aiw-grant-card').hidden=true;
     placeAfter(panel,origin?.anchor);
     const close=async(saved=false)=>{
       if(!mounted())return;
@@ -169,19 +180,20 @@
       const account=w.AgentSync?.remote();
       if(!synced||w.AgentSync?.required?.()&&!account)notice='Permission synchronization failed. Retry before saving a Circle permission.';
       const preset=doc&&w.AgentDocumentBatch.permission(doc.review);
-      const records=az.getAll();
+      const records=az.getOwned();
       const current=new Set(az.getActive().map(a=>a.id));
       panel.innerHTML='<b>Permission Center</b> '+action('close',ctx?'Resume draft':'Close')+
         field('Circle AI Smart Wallet · Arc Mainnet',address)+'<div data-result role="status">'+safe(notice)+'</div>'+
         '<div data-body>'+action('new','New permission',true)+records.map((a,i)=>{
-          const state=account&&!a.remote&&a.status==='active'&&a.allowPayments?'Local · review for account use':current.has(a.id)?'Authorized':a.status!=='active'?a.status:a.expiresAt<=Date.now()?'Expired':'Scope inactive';
+          const state=account&&!a.remote&&a.status==='active'&&a.allowPayments?'Local · review for account use':current.has(a.id)?availability(a)||'Authorized':a.status!=='active'?a.status:a.expiresAt<=Date.now()?'Expired':'Scope inactive';
           return '<div class="ap-record">'+field(state+' · '+(a.mode||'Legacy'),(a.allowedOperations?.length?a.allowedOperations.join(', '):az.fmtAllowedOps(a))+
             ' · '+a.allowedTokens.join(', ')+' · '+a.allowedNetworks.join(', '))+
+            (a.automationId?field(a.automationId.startsWith('doc1.')?'Document only':'Automation only',a.automationId):'')+
             field('Recipients',a.allowedRecipients.join(', '))+
             (a.bridgeDestinations?.length&&!a.bridgeDestinations.includes('*')?field('Destination network',a.bridgeDestinations.map(w.AutonomaConversation.chainName).join(', ')):'')+
             field('Remaining allowance',allowance(a))+
             field('Used / Total spending limit',String(a.usedSpending??'Unavailable')+' / '+allowed(a.maxSpending))+
-            field('Reserved',F.format(Object.values(a.holds||{}).reduce((n,v)=>n+F.atomic(v.amount,18),0n),18))+
+            field('Reserved',remaining(a).reserved)+
             field('Storage',a.remote?'Account coordinator':a.mode==='session'?'This tab':'Local permission')+
             field('Per transaction / Expiration',allowed(a.maxPerTx)+' / '+date(a.expiresAt))+
             (a.version===2 && ['active','expired'].includes(a.status)?action('edit'+i,state==='Expired'?'Renew authorization':'Edit permissions'):'')+
@@ -477,7 +489,7 @@
       };
     }
   }
-  w.AgentPayment={review,open,clear,track,status,allowance,inlineActive,dismissDocument,reveal};
+  w.AgentPayment={wallet,remaining,availability,review,open,clear,track,status,allowance,inlineActive,dismissDocument,reveal};
   function identity(){
     const entry=contexts.get(byId('aut-permissions'));
     const active=entry||draft;

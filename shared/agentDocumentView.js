@@ -71,7 +71,19 @@
     const original=()=>({scope:doc.scope,chatId:ctx.chatId,documentId:id,repeat:doc.repeat,name:'Circle payments',mode:'review',
       wall:'',zone:w.AutonomaConversation.timezone(),freq:'once',interval:'',max:'',end:'',reference:'',period:'',
       rows:doc.rows.map(r=>({name:r.name||r.note||'',addr:r.address,amount:r._amount,token:r._token,network:r._chain,selected:true}))});
-    const originalTitle=summary?.previousElementSibling,originalCard=summary.innerHTML;
+    // Keep the imported analysis mounted for the lifetime of its message.
+    // Detach stale controls instead of hiding the evidence behind the review.
+    const controls=summary.querySelector('.aut-document-actions');
+    const footer=controls?.parentElement;
+    const history=document.createElement('div');
+    history.className='aut-document-history';
+    host.before(history);
+    if(display.localFile?.name){
+      const file=document.createElement('div');
+      file.textContent=display.localFile.name;
+      file.style.overflowWrap='anywhere';
+      summary.before(file);
+    }
     let d=display.edits?structuredClone(display.edits):original(),version=0,review=null,busy=false,mode='summary',detail='',warning='';
     const valid=()=>host.isConnected&&ctx.current()&&doc.scope===F.scope()&&d.chatId===ctx.chatId&&d.documentId===id;
     if(display.scheduleResult||display.batchId)doc.locked=true;
@@ -176,8 +188,26 @@
       if(!valid())return;
       const restore=w.AgentChatView.hold(host.closest('#aut-messages'));
       const next=document.createElement('template');
-      if(summary)summary.hidden=mode!=='summary'||!!display.batchId||!!display.scheduleResult;
-      if(originalTitle)originalTitle.hidden=summary.hidden;
+      const initial=mode==='summary'&&!display.batchId&&!display.scheduleResult;
+      const edited=initial&&JSON.stringify(original().rows)!==JSON.stringify(d.rows);
+      if(controls){
+        if(!initial||edited)controls.remove();
+        else if(!controls.isConnected)footer.append(controls);
+      }
+      // Reconstruct only inert history from the existing scoped draft. Never
+      // serialize a permission decision, an executable button or a review seal.
+      const past=document.createElement('template'),done=display.scheduleResult;
+      if((mode!=='pick'||done)&&trail.some(s=>s.mode==='pick')){
+        past.innerHTML=R.card(R.head('calendar-event','Schedule Batch'),
+          R.row('Payments',d.rows.filter(r=>r.selected).length)+R.row('Network','Arc Mainnet'));
+      }
+      if(done){
+        const rows=d.rows.filter(r=>r.selected);
+        past.innerHTML+=R.card(R.head('calendar-event','Schedule Summary'),
+          R.row('Payments',rows.length)+R.row('Total',safe(fmt(F.totals(rows))))+
+          R.row('Scheduled for',local(done.at,done.zone),'blue'));
+      }
+      w.AgentChatView.patch(history,past.content);
       const reset=host.querySelector('.doc-lines')?.scrollTop||0;
       const message=warning?'<p role="status" aria-live="polite">'+safe(warning)+'</p>':'';
       if(display.batchId){
@@ -209,16 +239,13 @@
         }catch{next.innerHTML='<p>Batch unavailable for this account. Check Schedule before importing again.</p>'+button('schedules','View Schedule');}
       }else if(mode==='summary'&&!display.scheduleResult){
         next.innerHTML=message;
-        if(JSON.stringify(original().rows)!==JSON.stringify(d.rows)){
+        if(edited){
           try{
-            const card=document.createElement('template');
-            card.innerHTML=ctx.analysis(B.rowsOf(d.rows));
-            w.AgentChatView.patch(summary,card.content.firstElementChild);
+            next.innerHTML+=ctx.analysis(B.rowsOf(d.rows));
           }catch{
-            summary.hidden=true;
             next.innerHTML+=button('edit','Check edits')+button('discard','Discard edits');
           }
-        }else if(summary.innerHTML!==originalCard)summary.innerHTML=originalCard;
+        }
       }else if(mode==='cancelled'){
         next.innerHTML='<p>Draft cancelled. No payment submitted.</p>'+button('back','Back');
       }else if(mode==='other'){
@@ -443,7 +470,16 @@
     root.addEventListener('click',event=>{
       const node=event.target.closest('button[data-pay]');
       if(!node||!root.contains(node)||!event.isTrusted)return;
-      trigger(node.dataset.pay,node);
+      const before=host.dataset.step;
+      trigger(node.dataset.pay,node).then(()=>{
+        if(!selected()||before===host.dataset.step||w.AgentPayment?.inlineActive())return;
+        const target=mode==='summary'?summary:host;
+        const list=host.closest('#aut-messages');
+        if(!list)return;
+        const bounds=list.getBoundingClientRect(),r=target.getBoundingClientRect();
+        if(r.top<bounds.top||r.bottom>bounds.bottom)
+          list.scrollTop+=r.top-bounds.top-8;
+      });
     });
     async function talk(text){
       const s=text.trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
