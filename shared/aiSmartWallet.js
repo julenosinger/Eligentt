@@ -350,6 +350,77 @@
     return config.minReserve;
   }
 
+  // The UI and the executor may prefer different Arc providers. Never mix
+  // blocks or carry the wallet panel's cached amounts into a payment.
+  const balanceRetry='Unable to verify your wallet balance. Please try again.';
+  function readFailure(e) {
+    const info=e.info?.error||e.error||{};
+    const msg=[e.shortMessage,e.message,info.message].join(' ');
+    const status=e.status||e.response?.statusCode||e.response?.status;
+    const data=e.data||info.data;
+    if(e.reason||e.revert||data&&data!=='0x'||/execution reverted|revert(?:ed)?[: ]+with/i.test(info.message||''))
+      return 'Balance call reverted. Check the token contract.';
+    if([429,502,503,504].includes(Number(status))||[-32005,-32603].includes(info.code)||
+       ['TIMEOUT','BAD_DATA','NETWORK_ERROR','SERVER_ERROR'].includes(e.code)||
+       /missing revert data|invalid response|could not decode|timeout|timed out|network error|failed to fetch|fetch failed|rate limit|ECONN|disconnect|\b(429|50[234])\b/i.test(msg))
+      return balanceRetry;
+    return e.code==='CALL_EXCEPTION'||/revert/i.test(msg)?'Balance call reverted. Check the token contract.':'Balance read rejected. Check your provider.';
+  }
+  async function paymentBalance(addr,token,first=getProvider(),target=arcTokens()[token]) {
+    const stamp=epoch,scope=F.scope(),session=window.AuthManager?.getSessionToken?.();
+    const currentRead=()=>current(stamp)&&F.scope()===scope&&agentAddr()===addr&&addr&&
+      F.chain()===5042&&window.AuthManager?.getSessionToken?.()===session;
+    const expected=arcTokens()[token];
+    if(!expected||!target?.address||target.address.toLowerCase()!==expected.address.toLowerCase()||
+       !ethers.isAddress(target.address)||Number(target.decimals)!==F.units[token])
+      throw Error('Unexpected payment token contract');
+    const candidates=[first,getProvider(),window.AgentWalletManager?.getAgentProvider?.()];
+    if(!candidates[0]||!candidates.some(p=>p&&p!==first)){
+      try{if(typeof getCachedProvider==='function')candidates.push(getCachedProvider('/api/rpc/arc'));}catch{}
+    }
+    const sources=[...new Set(candidates.filter(Boolean))];
+    const read=async provider=>{
+      const chain=Number(provider.send?await provider.send('eth_chainId',[]):(await provider.getNetwork()).chainId);
+      if(!Number.isSafeInteger(chain)||chain<1)throw Error('Invalid response');
+      if(chain!==5042)throw Error('Provider network mismatch');
+      if(provider.getNetwork&&Number((await provider.getNetwork()).chainId)!==5042)throw Error('Provider network mismatch');
+      const blockTag=provider.getBlockNumber?await provider.getBlockNumber():'latest';
+      if(blockTag!=='latest'&&(!Number.isSafeInteger(blockTag)||blockTag<1))throw Error('Invalid response');
+      if(provider.getCode){
+        const code=await provider.getCode(target.address,blockTag);
+        if(code==='0x')throw Error('Payment token contract unavailable');
+        if(!/^0x([0-9a-f]{2})+$/i.test(code))throw Error('Invalid response');
+      }
+      const erc20=new ethers.Contract(target.address,ERC20_ABI,provider);
+      const raw=await erc20.balanceOf(addr,{blockTag});
+      const native=await provider.getBalance(addr,blockTag);
+      if([raw,native].some(n=>typeof n!=='bigint'||n<0n||n>=2n**256n))throw Error('Invalid response');
+      // capacity() uses the lower spendable USDC view after subtracting
+      // gas, the reserve and allocations. Do not add native + ERC-20.
+      return {raw,native,blockTag,provider};
+    };
+    for(let i=0;i<3&&sources.length;i++){
+      if(!currentRead())throw Error('Wallet changed');
+      let timer;
+      try {
+        const result=await Promise.race([read(sources[i%sources.length]),
+          new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Timeout')),4500);})]);
+        if(!currentRead())throw Error('Wallet changed');
+        return result;
+      }catch(e){
+        if(/^(Provider network mismatch|Payment token contract unavailable|Wallet changed)$/.test(e.message))throw e;
+        const reason=readFailure(e);
+        if(reason!==balanceRetry)throw Error(reason);
+        const headers=e.response?.headers||e.headers;
+        const retry=headers?.get?.('retry-after')??headers?.['retry-after']??headers?.['Retry-After'];
+        const delay=Math.max(200*2**i,Number.isFinite(+retry)?+retry*1000:Date.parse(retry)-Date.now()||0);
+        if(i===2||delay>4000)break;
+        await new Promise(resolve=>setTimeout(resolve,delay));
+      }finally{clearTimeout(timer);}
+    }
+    throw Error(balanceRetry);
+  }
+
   function reviewPayment(raw) {
     syncOwner();
     return validateIntent({...raw,manualConfirmation:true,id:'review',nonce:'review',deadline:Date.now()+settings.deadlineMinutes*60000,
@@ -408,6 +479,7 @@
         })});
         return r;
       }
+      if(r.balanceRetry)throw Error(balanceRetry);
       const retry=!q&&r.checks.some(c=>!c.passed&&/gas estimation unavailable|balance unavailable/i.test(c.reason));
       if(!r.permission?.valid||(!retry&&(!q?.overBudget||r.checks.some(c=>!c.passed&&c.name!=='Gas estimate'))))
         throw Error(r.checks.find(x=>!x.passed)?.reason||'Wallet or permission changed');
@@ -494,7 +566,7 @@
     /* 6. Spending limits (per-op / daily / monthly) */
     nextStage('Spending Limits', 'Checking per-op, daily, and monthly limits');
     const digits = F.units[it.token];
-    const single=it.manualConfirmation===true && it.op==='payment' && !it.startAt && it.freq==='once' && !it.documentScope;
+    const single=it.manualConfirmation===true && it.op==='payment' && (!it.startAt||it.calendar?.freq==='once') && it.freq==='once' && !it.documentScope;
     let amount, price;
     try {
       amount = F.atomic(F.decimal(it.amount, digits),digits);
@@ -526,7 +598,7 @@
           var av = (preview && AgentAuthorization.preview ? AgentAuthorization.preview : AgentAuthorization.validateExecution)({
             operation: authOp, amount: it.amount, asset: it.token,
             network: (net && net.label) || 'Arc Mainnet', contract: (preview && it.manualConfirmation && it.reviewedTarget) || arcTokens()[it.token]?.address || '', destination: it.to || '',
-            recipients:it.recipients,single,authId:it.authId,destinationChainId:it.destinationChainId,documentScope:preview&&it.documentScope,scheduled:!!it.startAt || (it.freq && it.freq!=='once')
+            recipients:it.recipients,single,startAt:it.startAt,authId:it.authId,destinationChainId:it.destinationChainId,documentScope:preview&&it.documentScope,scheduled:!!it.startAt || (it.freq && it.freq!=='once')
           });
           add('Permission Engine', !!(av && av.valid), (av && av.reason) || (av && av.valid ? 'Authorized' : 'Denied by authorization scope'));
           doneStage('Permission Engine', !!(av && av.valid), av && av.reason ? av.reason : '');
@@ -589,7 +661,15 @@
       needBal = true;
     }
     const addr = agentAddr();
-    const [raw, gas] = await Promise.all([needBal ? readAtoms(addr,it.token,force) : null,readAtoms(addr,'native',force)]);
+    let raw,gas,rpc;
+    if(single){
+      try{
+        ({raw,native:gas,provider:rpc}=await paymentBalance(addr,it.token));
+      }catch(e){
+        add('Balance',false,e.message);
+        return {valid:false,checks,permission:av||null,balanceRetry:e.message===balanceRetry};
+      }
+    }else [raw,gas]=await Promise.all([needBal ? readAtoms(addr,it.token,force) : null,readAtoms(addr,'native',force)]);
     if (!current(stamp) || addr !== agentAddr()) {
       add('Wallet',false,'Identity changed'); return {valid:false,checks};
     }
@@ -597,7 +677,7 @@
     const direct=OP_TO_SCHED[it.op]==='payment' && !it.recipients?.length;
     if (direct && raw!==null && (raw>=amount||single) && gas!==null) {
       try {
-        estimate=await F.estimateTransfer(getProvider(),addr,arcTokens()[it.token].address,it.to,amount);
+        estimate=await F.estimateTransfer(rpc||getProvider(),addr,arcTokens()[it.token].address,it.to,amount);
         if(single&&it.authId&&it.gasCeiling!=null)estimate=F.fitTransfer(estimate,it.gasCeiling);
         add('Gas estimate',it.gasCeiling==null || estimate.cost<=BigInt(it.gasCeiling),
           it.gasCeiling!=null && estimate.cost>BigInt(it.gasCeiling) ? 'Gas increased. Review the new estimate.' : F.format(estimate.cost,18)+' USDC');
@@ -1068,10 +1148,13 @@
     try {
       if (it.calendar && (!(Date.parse(it.startAt)>Date.now()) || it.startAt!==it.calendar.startAt || it.calendar.freq!==it.freq))
         throw Error('Verify schedule time');
+      if(it.manualConfirmation && it.startAt && (!it.calendar||it.executionMode!=='scheduled'||
+         it.op!=='payment'||it.freq!=='once'||!it.authId||res.permission?.auth?.id!==it.authId))
+        throw Error('Review scheduled payment permission');
       const schedType = OP_TO_SCHED[it.op] || 'payment';
       const sched = ScheduleEngine.create({
         id:'SCH-'+it.id, intentId:it.id, scope:owner, agentAddress:agentAddr(),
-        immediatePayment:it.manualConfirmation===true, authId:it.authId,
+        immediatePayment:it.manualConfirmation===true && !it.startAt, authId:it.authId,
         type: schedType,
         name: 'AIW · ' + (it.name || it.op) + ' · ' + it.id,
         token: it.token,
@@ -1097,7 +1180,7 @@
       pushHistory({ kind: 'execution', status: 'dispatched', intentId: it.id, schedId: sched.id, op: it.op, amount: it.amount, token: it.token, amountUsd: it.reviewedUsdAtoms?Number(F.format(BigInt(it.reviewedUsdAtoms),36)):(Number(it.amount) || 0) * usdRate(it.token) });
       notify('Intent ' + it.id + ' dispatched to Circle AI Smart Wallet executor', 'success');
       /* Trigger the existing scheduler tick for immediate pickup */
-      if(it.manualConfirmation && window.AgentScheduleExecutor?.runConfirmedPayment) {
+      if(it.manualConfirmation && !it.startAt && window.AgentScheduleExecutor?.runConfirmedPayment) {
         window.AgentScheduleExecutor.runConfirmedPayment(sched.id).catch(()=>{
           if(current(stamp))notify('Check transaction status before retrying','warning');
         });
@@ -4060,7 +4143,7 @@
     VERSION: VERSION,
     /* intent engine */
     submitIntent: submitIntent,
-    changeReserve, reviewPayment, immediateIntent, recheckPayment, paymentFee, renderPermissions,
+    changeReserve, paymentBalance, reviewPayment, immediateIntent, recheckPayment, paymentFee, renderPermissions,
     whenValidated,
     executeIntent: executeIntent,
     cancelIntent: cancelIntent,

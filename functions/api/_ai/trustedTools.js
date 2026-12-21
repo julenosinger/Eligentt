@@ -44,7 +44,8 @@ export const TRUSTED_SYSTEM_PROMPT = [
   'Distinguish highest estimated output, highest guaranteed minimum, reported costs and estimated time. Do not rank missing costs as zero. Never invent a price after rate limiting. A step prepared for review is not a payment.',
   'Never state that an action was performed. Only the application can show a verified receipt. A source receipt cannot confirm the destination.',
   'Do not invent amounts, fees, dates or available funds. Ask for only the missing field. Capital Hub and Circle balances may overlap.',
-  '11. For "send to a name", resolve it from contacts if available, or ask for the address.',
+  '11. A single payment can be immediate or scheduled once. Preserve a missing date or time for clarification. Distinguish a draft edit or cancellation from a request for a new payment. Keep payroll, recurring payments and document batches separate. Contact resolution and confirmation belong to the application.',
+  'For a PAYMENT_CLARIFICATION request, classify the redacted phrase using exactly one word from immediate, scheduled, edit, cancel, other. Reply with that word only. Never call a tool, choose a contact or infer financial details in this classification.',
 ].join('\n');
 
 // Authoritative tool definitions (OpenAI function-calling format). Mirrors the

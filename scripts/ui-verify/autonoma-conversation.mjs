@@ -43,6 +43,17 @@ try {
     AuthManager.isAuthenticated=()=>true;
     AuthManager.getProfile=()=>({id:fixture.id});
     AgentScheduleExecutor.stop();
+    // The live draft now opens a read-only preflight, including balanceOf.
+    const rpc={
+      send:async m=>{if(m==='eth_chainId')return '0x13b2';throw Error('Unexpected RPC method');},
+      getNetwork:async()=>({chainId:5042n}),
+      call:async tx=>ethers.toBeHex(tx.data.startsWith('0x70a08231')?20000000n:1n,32),
+      getBalance:async()=>20000000000000000000n,
+      estimateGas:async()=>50000n,getFeeData:async()=>({maxFeePerGas:2000000000n})
+    };
+    getCachedProvider=()=>rpc;
+    if(typeof RPCManager!=='undefined')RPCManager.getCurrentProvider=()=>rpc;
+    AgentWalletManager.getAgentProvider=()=>rpc;
     CircleAgent.peekAddress=CircleAgent.getCachedAddress=()=>'0x'+'4'.repeat(40);
     CircleAgent.getStatus=async()=>({ok:true,isPerUser:true,ready:true,chainId:5042,walletAddress:CircleAgent.peekAddress()});
     RecipientRegistry.refresh=()=>{};
@@ -112,7 +123,15 @@ try {
   await page.evaluate(()=>autonomaNewChat());
   await say('Send 10 USDC to João.',/Draft/);
   await say('Make it 15.',/15 USDC/);
-  await say('Schedule this payment for next Friday at 10.',/Authorize schedule/);
+  await say('Schedule this payment for next Friday at 10.',/Draft · Schedule/);
+  const grant=page.locator('#aut-messages > #aut-permissions');
+  await grant.getByRole('button',{name:'Authorize Payment',exact:true}).waitFor();
+  assert.match(await grant.innerText(),/Payment \+ Scheduled/);
+  assert.match(await grant.innerText(),/15 USDC/);
+  assert.ok((await grant.innerText()).includes('0x'+'1'.repeat(40)));
+  assert.equal(await controls.count(),0);
+  assert.equal(await page.locator('#aut-payment [data-action=confirm]').count(),0);
+  assert.equal(await page.evaluate(()=>fixture.submitted),0);
   await page.evaluate(()=>autonomaNewChat());
   const savedAt=await page.evaluate(()=>Date.now());
   await page.clock.setFixedTime(savedAt);

@@ -7634,6 +7634,7 @@ select.cinput option { background: #161a24; color: #dde2f0; }
 #aut-messages .aut-document-preview td:nth-child(4){white-space:nowrap}
 html:not([data-theme="light"]) #aut-messages #aut-permissions .btn.primary{color:var(--bg)}
 html:not([data-theme="light"]) #aut-messages #aut-payment .btn.primary{color:var(--bg)}
+#aut-messages #aut-payment .btn.primary{transition-property:box-shadow,transform}
 .aut-doc .doc-form,.aut-doc .doc-edit{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:8px;padding:8px 0}
 .aut-doc label{display:grid;gap:4px;min-width:0;color:var(--muted2);font-size:10px}
 .aut-doc input:not([type=checkbox]),.aut-doc select{min-width:0;width:100%;box-sizing:border-box;padding:6px;border-radius:6px;background:var(--card);color:var(--text);font:inherit;border:1px solid var(--border)}
@@ -8591,16 +8592,16 @@ html[data-theme="light"] #page-swap{--swp-sb-thumb:rgba(100,116,139,.35);--swp-s
 #aut-messages .aut-route-list{max-height:210px;overflow-y:auto;padding-left:23px;overscroll-behavior:contain}
 @media(max-width:430px){#aut-messages .aut-route{padding:8px}#aut-messages .aut-route button{flex:1 1 90px}}
 /* Only the actions in chat reviews. Keep the message and inline panels as the width boundary. */
-#aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.aut-act[data-pay]){
+#aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.das-btn[onclick^="autPickRecipient("],.aut-act[data-pay]){
   min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;justify-content:center
 }
 @media(max-width:768px){
-  #aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.aut-act[data-pay],.ap-panel .btn){min-height:44px}
+  #aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.das-btn[onclick^="autPickRecipient("],.aut-act[data-pay],.ap-panel .btn){min-height:44px}
 }
-html[data-theme="light"] #aut-messages :is(.aut-route .das-btn.review,[data-review] .das-btn.review,.aut-act[data-pay].primary){
+html[data-theme="light"] #aut-messages :is(.aut-route .das-btn.review,[data-review] .das-btn.review,.das-btn[onclick^="autPickRecipient("],.aut-act[data-pay].primary){
   color:var(--teal);background:var(--lt-selected-bg);border-color:var(--teal)
 }
-html[data-theme="light"] #aut-messages :is(.aut-route .das-btn.review,[data-review] .das-btn.review,.aut-act[data-pay].primary):hover{
+html[data-theme="light"] #aut-messages :is(.aut-route .das-btn.review,[data-review] .das-btn.review,.das-btn[onclick^="autPickRecipient("],.aut-act[data-pay].primary):hover{
   color:var(--card);background:var(--teal);box-shadow:none
 }
 html[data-theme="light"] #aut-messages :is(.aut-route .das-btn.confirm,.aut-act[data-pay].confirm){
@@ -8615,13 +8616,13 @@ html[data-theme="light"] #aut-messages :is(.aut-act[data-pay]:not(.primary,.conf
 html[data-theme="light"] #aut-messages :is(.aut-act[data-pay]:not(.primary,.confirm,.danger),.ap-panel .btn:not(.primary)):hover{
   color:var(--text);border-color:var(--teal);background:var(--lt-selected-bg)
 }
-html[data-theme="light"] #aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.aut-act[data-pay],.ap-panel .btn):focus-visible{
+html[data-theme="light"] #aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.das-btn[onclick^="autPickRecipient("],.aut-act[data-pay],.ap-panel .btn):focus-visible{
   outline:2px solid var(--blue);outline-offset:2px
 }
-html[data-theme="light"] #aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.aut-act[data-pay],.ap-panel .btn):enabled:active{
+html[data-theme="light"] #aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.das-btn[onclick^="autPickRecipient("],.aut-act[data-pay],.ap-panel .btn):enabled:active{
   transform:translateY(1px);box-shadow:inset 0 0 0 1px currentColor
 }
-html[data-theme="light"] #aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.aut-act[data-pay],.ap-panel .btn):disabled{
+html[data-theme="light"] #aut-messages :is(.aut-route .das-btn,[data-review] .das-btn,.das-btn[onclick^="autPickRecipient("],.aut-act[data-pay],.ap-panel .btn):disabled{
   opacity:1;background:var(--card2);color:var(--muted2);border-color:var(--muted);border-style:dashed;cursor:not-allowed;transform:none;box-shadow:none
 }
 </style>
@@ -34247,6 +34248,7 @@ function saveContact() {
   if (!addr || (!isAddr(addr) && !isEns(addr))) { toast('Invalid wallet address', 'error'); return; }
   const c = {
     id: 'C'+Date.now(),
+    ...(window.AuthManager?.isAuthenticated?.()?{ownerId:window.AuthManager.getProfile?.()?.id}:{}),
     name, addr,
     note: note||'',
     chainId,
@@ -34802,7 +34804,8 @@ function importContactCSV(input) {
       if (!addr || addr.toLowerCase() === 'address' || cols[0].toLowerCase() === 'name') return; // header row
       if (!(isAddr(addr) || isEns(addr)) || !name) { skipped++; return; }
       if (contacts.find(function(c){ return c.addr && c.addr.toLowerCase() === addr.toLowerCase(); })) { dupes++; return; }
-      contacts.push({id:'C'+Date.now()+n, name:name.trim(), addr:addr.trim(), note:note.trim(), chainId:chainId, favorite:false, lastUsed:new Date().toISOString()});
+      contacts.push({id:'C'+Date.now()+n,
+        ...(window.AuthManager?.isAuthenticated?.()?{ownerId:window.AuthManager.getProfile?.()?.id}:{}), name:name.trim(), addr:addr.trim(), note:note.trim(), chainId:chainId, favorite:false, lastUsed:new Date().toISOString()});
       n++;
     });
     Store.save('contacts', contacts); renderContacts();
@@ -40740,7 +40743,7 @@ function renderSchedules(){
   if(!tbody) return;
   renderScheduleExecutorStatus();
 
-  var all = ScheduleEngine.getAll();  var now = new Date();
+  var all = ScheduleEngine.getAll().filter(s=>!s.immediatePayment);  var now = new Date();
   var agentReady = schAgentStatus().ready;
   var active = all.filter(function(s){ return s.status === 'Active'; }).length;
   var duePending = all.filter(function(s){ return s.status === 'Active' && s.nextRun && new Date(s.nextRun) <= now; }).length;
@@ -61022,16 +61025,30 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     }catch{autUI('ai',R.intro('Check invalid, pending or unsupported rows in the original document before preparing a batch.'));}
   };
 
+  window.autPickRecipient=function(id,rev,number){
+    const d=autChats.find(c=>c.id===autCurId)?.draft;
+    if(d?.id===id&&d.rev===rev&&d.scope===AgentFinance.scope()&&!d.submitted&&d.recipient?.choices?.[number-1])
+      window.autonomaSendQuick('Option '+number);
+  };
   function autRefreshActions(chat){
     if(!chat || chat.id!==autCurId || autScope!==autStorageKey())return;
     autFlowCards(chat);
     autReceiptCards(chat);
     const d=chat.draft;
+    for(const option of document.querySelectorAll('#aut-messages button[onclick^="autPickRecipient("]')){
+      if(!d||chat.paused||d.submitted||!option.getAttribute('onclick').startsWith("autPickRecipient('"+d.id+"',"+d.rev+","))option.remove();
+    }
     const nodes=document.querySelectorAll('#aut-messages button[onclick^="autReviewDraft("]');
     let kept=false;
     for(const button of Array.from(nodes).reverse()){
       const code=button.getAttribute('onclick');
-      if(!kept && d && !chat.paused && code==="autReviewDraft('"+d.id+"',"+d.rev+")" && Conversation.reviewable(d,d.id,d.rev))kept=true;
+      if(!kept && d && !chat.paused && code==="autReviewDraft('"+d.id+"',"+d.rev+")" && Conversation.reviewable(d,d.id,d.rev)){
+        kept=true;
+        if(d.op==='payment'&&(d.calendar?.freq==='once'||d.paymentReview?.rev===d.rev||window.AgentPayment?.eligible(d))){
+          if(button.closest('.aut-msg')?.nextElementSibling?.id==='aut-payment')button.remove();
+          else button.textContent=d.calendar?'Review scheduled payment':'Review payment';
+        }
+      }
       else button.remove();
     }
     if(!d?.submitted || d.op!=='payment' || d.calendar)return;
@@ -61065,12 +61082,19 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
          !Conversation.reviewable(d,id,rev) || AIWallet.isEmergencyStopped())
         throw Error(status?.error==='invalid_session'?'Session expired. Sign in again.':
           AIWallet.isEmergencyStopped()?'Emergency stop active. Review your wallet settings.':'Verify your Circle wallet and source network.');
-      if(d.op==='payment' && !d.calendar){
+      if(d.op==='payment' && (!d.calendar||d.calendar.freq==='once')){
         const anchor=Array.from(document.querySelectorAll('#aut-messages button[onclick^="autReviewDraft("]'))
           .find(button=>button.getAttribute('onclick')==="autReviewDraft('"+d.id+"',"+d.rev+")")?.closest('.aut-msg');
         return await AgentPayment.review({d,anchor,scope:AgentFinance.scope(),
           current:()=>current() && !autTurn && Conversation.reviewable(d,id,rev),
           tracking:intent=>current()&&!autTurn&&d.id===id&&d.rev===rev&&d.submitted===intent,
+          observed:outcome=>{
+            const reply=chat.messages.findLast(m=>m.review===d.id&&m.rev===rev);
+            if(!reply||!current())return;
+            reply.observed=(reply.observed||[]).filter(x=>x.name!=='AIWallet.reviewPayment');
+            reply.observed.push({name:'AIWallet.reviewPayment',outcome});
+          },
+          cancel:()=>{if(current()&&!d.submitted)window.autonomaSendQuick(d.lang==='pt'?'Cancelar':'Cancel');},
           revalidate:()=>Conversation.revalidate(d),save:()=>{if(current()){autRefreshActions(chat);autSave();autRenderSidebar();}}},null,'',true);
       }
       const key='autonoma:'+d.id;
@@ -61146,6 +61170,11 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         const epoch=autEpoch;
         const local=(message?.observed||[]).map(o=>(message?.flowId?'Local step · ':'Called ')+o.name+' · '+o.outcome);
         const receipt=message?.receipt;
+        if(message?.review){
+          const it=AIWallet.getIntents().find(x=>x.callId==='autonoma:'+message.review&&x.scope===AgentFinance.scope());
+          const row=it?.schedId&&ScheduleEngine.getById(it.schedId);
+          if(row?.calendar&&row.intentId===it.id)local.push('Schedule · '+row.status+' · '+row.calendar.startAt);
+        }
         const operation=message?.flowId&&autChats.find(c=>c.id===autCurId)?.operations?.find(o=>o.id===message.flowId&&o.scope===AgentFinance.scope());
         if(operation)local.push(...AgentOrchestration.source(operation));
         else local.push(receipt?.confirmed&&/^0x[a-f0-9]{64}$/i.test(receipt.hash)?'Confirmed · Arc receipt '+receipt.hash:
@@ -61522,7 +61551,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         autUI('ai',r,turn.provider,Date.now(),turn.trace,reply); autRefreshActions(chat); autSave(); autRenderSidebar();
         // Read-only preflight. Only the confirmation button may submit an intent.
         const single=chat.draft;
-        if(reply.review&&!single.calendar&&window.AgentPayment?.eligible(single))
+        if(reply.review&&(single.calendar?.freq==='once'||window.AgentPayment?.eligible(single)))
           void window.autReviewDraft(single.id,single.rev);
       }catch(e){
         if(!turn.current()) return;
@@ -61956,6 +61985,16 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     c.replaceChildren();
     const chat=autChats.find(x=>x.id===autCurId);
     if(!chat||!chat.messages.length){c.appendChild(mkWelcome());return;}
+    // Restore only the editable draft when a reload interrupted preflight.
+    // Any persisted handoff remains under the original status/receipt path.
+    const d=chat.draft;
+    if(d?.op==='payment'&&d.scope===AgentFinance.scope()){
+      const it=AIWallet.getIntents().find(x=>x.scope===d.scope&&x.callId==='autonoma:'+d.id&&
+        x.to===d.recipient?.address&&x.amount===d.amount&&x.token===d.token&&x.startAt===(d.calendar?.startAt||null));
+      if(it?.schedId)d.submitted=it.id;
+      else if(it?.manualConfirmation&&d.submitted===it.id&&['interrupted','approved','rejected'].includes(it.status)&&
+        !ScheduleEngine.getAll().some(r=>r.intentId===it.id))delete d.submitted;
+    }
     for(const m of chat.messages)autRenderMessage(chat,m);
     autRefreshActions(chat);
     AgentChatView.follow(c,c.lastElementChild);
@@ -61966,6 +62005,8 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     }
     if(chat.draft?.submitted && chat.draft.op==='payment' && !chat.draft.calendar)
       window.AgentPayment?.track(chat.draft.submitted);
+    if(chat.draft?.submitted&&chat.draft.op==='payment'&&chat.draft.calendar?.freq==='once')
+      window.AgentPayment?.scheduled(chat.draft,[...c.querySelectorAll('[data-review]')].findLast(el=>el.dataset.review===chat.draft.id));
   }
   function mkWelcome() {
     const d=document.createElement('div');d.className='aut-welcome';d.id='aut-welcome';
@@ -63040,6 +63081,14 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         track:o=>autFlowUI(requestTurn.chat).track(o),
         archives:()=>requestTurn.current()&&autScope===autStorageKey()?autChats:[],
         mark:(name,outcome)=>autObservation(requestTurn,name,outcome),
+        async clarifyPayment(fragment){
+          const out=await AutonomaAi.chat(fragment,{history:[],signal:requestTurn.controller.signal});
+          if(!requestTurn.current()||!out?.completed)return;
+          if(out.trace)requestTurn.trace=out.trace;
+          requestTurn.provider=out.provider;
+          // A classification is never an invocation or permission.
+          return out.toolCalls?.length?undefined:out.text?.trim();
+        },
         discuss:()=>{requestTurn.discuss=true;},
         schedules:autScopedSchedules,
         market:async symbol=>{
