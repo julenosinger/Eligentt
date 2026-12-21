@@ -417,7 +417,7 @@
     const downstream=op==='swap' && /\b(depois|then|after)\b.*\b(send|envi\w+|mand\w+)\b/.test(s);
     if (downstream)d.thenSend=true;
     const targetText=one?when.s.replace(/\s+(?:immediately|agora|now|please|por favor)[!. ]*$/,'').trim():message;
-    const before=one&&targetText.match(/\b(?:pay|send|transfer|pague|paga|envie|mande|manda|transfira|transfere)\s+(?:o |a )?([a-z@][\w@ .'-]*?)(?=\s+\d|[.! ]*$)/i);
+    const before=one&&targetText.match(/\b(?:pay|send|transfer|pague|pagar?|envie|enviar?|mande|mandar?|transferir|transfira|transfere)\s+(?:o |a )?([a-z@][\w@ .'-]*?)(?=\s+\d|[.! ]*$)/i);
     const target=targetText.match(/(?:^|\s)(?:para|pro|pra|to|for)\s+(?:o |a )?([^,?!;\n]+?)(?=\s+(?:amanh[ãa]|tomorrow|[àa]s |at |na |on |todo |toda |every |em (?:USDC|EURC|cirBTC))|[.?!,;]*$)/i);
     if(choice)d.recipient={...choice};
     else if (addr.length===1) d.recipient=recipient(addr[0]);

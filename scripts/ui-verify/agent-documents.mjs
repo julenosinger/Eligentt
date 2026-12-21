@@ -801,6 +801,22 @@ async function scheduledSingle(){
     await talk(p,'Evnie 0,1 USDC para João amanhã às 16h.',/João Silva/);
     const names=p.locator('#aut-messages [onclick^="autPickRecipient"]');
     assert.equal(await names.count(),2);
+    await p.evaluate(()=>{if(document.documentElement.dataset.theme!=='light')toggleTheme();});
+    await p.waitForFunction(()=>document.documentElement.dataset.theme==='light');
+    await names.first().evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)));
+    const choices=await names.evaluateAll(buttons=>buttons.map(el=>{
+      const css=getComputedStyle(el);
+      const luminance=color=>{
+        // The light conversation bubble is white under the action.
+        const [red,green,blue,alpha=1]=color.match(/[\d.]+/g).map(Number);
+        const [r,g,b]=[red,green,blue].map(c=>1-alpha+alpha*c/255)
+          .map(c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
+        return .2126*r+.7152*g+.0722*b;
+      };
+      const a=luminance(css.color),b=luminance(css.backgroundColor);
+      return {height:el.getBoundingClientRect().height,contrast:(Math.max(a,b)+.05)/(Math.min(a,b)+.05)};
+    }));
+    assert.ok(choices.every(c=>c.height>=44&&c.contrast>=4.5),JSON.stringify(choices));
     await names.last().click();
     const card=p.locator('#aut-payment'),confirm=card.locator('[data-action="confirm"]');
     await confirm.waitFor();

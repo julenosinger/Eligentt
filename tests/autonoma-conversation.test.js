@@ -580,6 +580,26 @@ describe('Context changes during a payment',()=>{
 });
 
 describe('Individual payment slots in context',()=>{
+  it('keeps the named recipient while completing an informal scheduled payment in separate messages',async()=>{
+    vi.useFakeTimers({now});
+    for(const text of ['paga o João amanha as 8','quero pagar o João amanhã às 8','Pay João tomorrow at 8 AM']){
+      ctx.chat={};
+      await say(text);
+      const first=ctx.chat.draft;
+      expect(first).toMatchObject({recipient:{address:john.addr},calendar:{startAt:'2026-12-15T11:00:00.000Z'},missing:'token'});
+      expect(first.amount).toBeUndefined();
+      await say('USDC');
+      expect(ctx.chat.draft.missing).toBe('amount');
+      await say('0,02');
+      expect(ctx.chat.draft).toMatchObject({id:first.id,recipient:{address:john.addr},calendar:first.calendar,amount:'0.02',token:'USDC',missing:null});
+    }
+    const incomplete=parse('Marque um pagamento para daqui a duas semanas.');
+    expect(incomplete.calendar.date).toBe(Date.UTC(2026,11,28));
+    expect(incomplete.calendar.startAt).toBeUndefined();
+    expect(parse('Às 11h.',incomplete).calendar.startAt).toBe('2026-12-28T14:00:00.000Z');
+    expect(w.AIWallet.submitIntent).not.toHaveBeenCalled();
+  });
+
   it('retains only the requested changes through the owner’s full edit sequence',async()=>{
     await say('Pague 5 USDC para João amanhã às 14h.');
     const id=turn.draft.id;
