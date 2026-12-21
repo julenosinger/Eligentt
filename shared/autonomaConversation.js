@@ -168,15 +168,160 @@
     if(prose===s || !/\b(?:apelido|apelidei|nome|expressao|titulo|metafora|nickname|named|called|title|phrase|metaphor|explain|explique)\b/.test(prose))return false;
     return !/\b(?:send|pay|bridge|swap|schedule|transfer|envie|enviar|pague|pagamento|ponte|troque|agende|transferir|transfira|simule|quote|simulate)\b/.test(prose);
   }
+  // Limit edit distance to a single insertion, deletion, substitution or
+  // transposition. Never apply these suggestions to financial fields.
+  function near(a,b){
+    if(!a||!b||Math.abs(a.length-b.length)>1||Math.min(a.length,b.length)<3)return false;
+    let i=0;
+    while(i<a.length&&a[i]===b[i])i++;
+    if(a.length!==b.length)return a.slice(i+Number(a.length>b.length))===b.slice(i+Number(b.length>a.length));
+    return a.slice(i+1)===b.slice(i+1)||a[i]===b[i+1]&&a[i+1]===b[i]&&a.slice(i+2)===b.slice(i+2);
+  }
+  const verbs=['send','transfer','envie','enviar','mande','pague','pagar','transfira','transfere','pagamento','payment'];
+  function paymentWords(s){
+    // Only the verb slot is eligible. Contact names may also be common words.
+    const x=s.replace(/^((?:(?:please|can you|por favor|quero|preciso|faca um|fazer um|make a)\s+)*)([a-z]{4,14})(?=\s)/,
+      (all,prefix,word)=>{
+        if(verbs.includes(word)||/^(?:sent|lend|spend|read|end|senders|save|same|sends|find|trade|sender|time|need|show|when|onde|mude|troca|manda|para|agenda)$/.test(word))return all;
+        const options=verbs.filter(v=>near(word,v));
+        return options.length===1&&/\d|\b(usdc|eurc|cirbtc|para|to|pra|pro)\b/.test(s)?prefix+options[0]:all;
+      });
+    return x.replace(/\b(?:cinquenta centavos de|fifty cents of|half a|meio|meia|um|uma|one|dois|duas|two)\s+(?=usdc\b|eurc\b|cirbtc\b)/g,
+      m=>(/^(?:um|one)/.test(m)?'1':/^(?:dois|duas|two)/.test(m)?'2':'0.5')+' ');
+  }
+  const months=['janeiro','fevereiro','marco','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro',
+    'january','february','march','april','may','june','july','august','september','october','november','december'];
+  const weekdays=['domingo','segunda','terca','quarta','quinta','sexta','sabado','sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+  // Remove only recognized temporal spans before extracting the principal.
+  // A partial calendar always stays scheduled, even when a date is invalid.
+  function paymentTime(text,previous,now=Date.now(),zone=timezone()){
+    const out={...previous,freq:'once',zone};
+    let s=text,seen=false,dates=0,clocks=0,relative=false;
+    const local=localParts(now,zone),today=local-local%86400000,d=new Date(today);
+    let y=d.getUTCFullYear(),m=d.getUTCMonth();
+    const mark=()=>{seen=true;return ' ';};
+    const setDate=day=>{dates++;out.date=day;return mark();};
+    const exact=(year,month,day)=>{
+      const ms=Date.UTC(year,month,day);
+      if(day<1||month<0||month>11||new Date(ms).getUTCMonth()!==month)out.issue='date';
+      return setDate(ms);
+    };
+    const clock=(h,min,period)=>{
+      clocks++;
+      if(period){
+        if(h<1||h>12)out.issue='clock';
+        h=h%12+(/pm|tarde|noite/.test(period)?12:0);
+      }
+      if(h>23||min>59)out.issue='clock';
+      out.minute=60*h+min;
+      return mark();
+    };
+    delete out.issue;delete out.startAt;
+    s=s.replace(/\b(?:daqui(?: a)?|em|in)\s+(\d+|uma?|duas|dois|one|two|an?)\s*(minutos?|minutes?|mins?|horas?|hours?|h|dias?|days?|semanas?|weeks?)\b/g,
+      (_,n,u)=>{
+        n=Number(n)||(/duas|dois|two/.test(n)?2:/^0+$/.test(n)?0:1);
+        if(!Number.isSafeInteger(n)||n<1||n>100000){out.issue='date';return mark();}
+        if(/^(?:d|w|s)/.test(u))return setDate(today+86400000*n*(/^(w|s)/.test(u)?7:1));
+        const at=now+n*(u.startsWith('h')?3600000:60000),stamp=localParts(at,zone);
+        out.startAt=new Date(at).toISOString();relative=true;clocks++;
+        out.minute=stamp%86400000/60000;
+        return setDate(stamp-stamp%86400000);
+      });
+    s=s.replace(/\b(?:as |at |horario (?:para )?|time (?:to )?)?(\d{1,2})(?::|h)(\d{2})\s*(am|pm|da manha|da tarde|da noite)?\b/g,
+      (_,h,min,p)=>clock(+h,+min,p))
+      .replace(/\b(?:as |at |horario (?:para )?|time (?:to )?)?(\d{1,2})\s*(am|pm|da manha|da tarde|da noite|h(?:oras?)?)\b/g,(_,h,p)=>clock(+h,0,p.startsWith('h')?'':p))
+      .replace(/\b(?:as|at|horario para|time to)\s+(\d{1,2})\b/g,(_,h)=>clock(+h,0))
+      .replace(/\b(?:meio[- ]dia|noon|midnight|meia[- ]noite)\b/g,v=>clock(/noon|dia/.test(v)?12:0,0));
+    s=s.replace(/\b(?:proximo mes|next month)\b/g,()=>{m=(m+1)%12;if(!m)y++;out.month=m;out.year=y;return mark();});
+    if(previous?.month!=null&&!seen){m=previous.month;y=previous.year;}
+    s=s.replace(/\b(\d{4})-(\d\d)-(\d\d)\b/g,(_,y,m,d)=>exact(+y,m-1,+d))
+      .replace(/\b(\d\d?)\/(\d\d?)\/(\d{4})\b/g,(_,a,b,year)=>{
+        if(a<=12&&b<=12&&a!==b)out.issue='date';
+        return exact(+year,(a>12?b:a)-1,+(a>12?a:b));
+      })
+      .replace(/\b(?:depois de amanha|(?:the )?day after tomorrow|amanha|tomorrow|hoje|today)\b/g,
+        v=>setDate(today+86400000*(/depois|after/.test(v)?2:/hoje|today/.test(v)?0:1)))
+      .replace(/\b(?:primeiro|ultimo|first|last) (?:dia|day)(?: (?:do|deste|of this|of the))?(?: (?:mes|month))?\b/g,v=>setDate(monthDate(y,m,/ultimo|last/.test(v)?'last':1)))
+      .replace(new RegExp('\\b(?:dia )?(\\d{1,2})(?: de | )('+months.join('|')+')(?: (?:de )?(\\d{4}))?\\b','g'),
+        (_,day,month,year)=>exact(+(year||y),months.indexOf(month)%12,+day))
+      .replace(new RegExp('\\b('+months.join('|')+') (\\d{1,2})(?:st|nd|rd|th)?(?:,? (\\d{4}))?\\b','g'),
+        (_,month,day,year)=>exact(+(year||y),months.indexOf(month)%12,+day))
+      .replace(/\bdia (\d{1,2})\b/g,(_,day)=>exact(y,m,+day))
+      .replace(new RegExp('\\b(?:proxima |proximo |next )?('+weekdays.join('|')+')(?:-feira)?\\b','g'),
+        (_,day)=>setDate(today+86400000*((weekdays.indexOf(day)%7-d.getUTCDay()+7)%7||7)));
+    s=s.replace(new RegExp('\\b(?:em |in )?('+months.join('|')+')(?: (?:de )?(\\d{4}))?\\b','g'),(_,month,year)=>{
+      out.month=months.indexOf(month)%12;out.year=+(year||y);
+      delete out.date;return mark();
+    });
+    if(!dates&&out.month!=null&&previous?.date!=null&&seen)exact(out.year,out.month,new Date(previous.date).getUTCDate());
+    s=s.replace(/\b(?:ontem|yesterday)\b/g,()=>setDate(today-86400000));
+    s=s.replace(/\b(?:proxim[ao] (?:fim de semana|final de semana|semana|ano|dia util)|next (?:weekend|week|year)|dia util|business day|mais tarde|later|tonight|amanha cedo|de manha|morning|afternoon|evening|cedo|a tarde|a noite|daqui (?:a )?alguns minutos|in a few minutes|depois|fim do dia|end of day)\b/g,v=>{
+      if(/semana|week|ano|year|util|business/.test(v))delete out.date;
+      else delete out.minute;
+      return mark();
+    });
+    if(/\b(?:agenda[r]?|agende|agendado|schedule|marque|horario|daqui|as \d|at \d|dia \d|(?:in|em) \d+ (?:months?|meses|years?|anos))\b/.test(s))seen=true;
+    // Time markers not resolved above prohibit falling through to immediate.
+    if(/\b(?:tonite|afternoon|amanha|amanhan|amanh|tomm?or+o?w|later|end of|depois|amanhecer|noite|tarde|manha|midday|proxim[ao]|next|futuro|future|weekday|weekend|mes que vem|semana que vem|mais tarde|soon|yesterday)\b|\b\d{1,2}[\/:]\d{1,2}\b/.test(s)){
+      out.issue='date';seen=true;
+    }
+    if(!seen)return {s};
+    if(!dates&&!out.date&&clocks&&out.month==null&&!/\b(?:semana|week|weekend|ano|year|util|business)\b/.test(text))out.date=today;
+    if(dates>1||clocks>1||previous?.zone&&previous.zone!==zone||/\b(?:utc|gmt|est|pst|edt|pdt|brasilia)\b|[a-z]+\/[a-z_]+/i.test(text))out.issue='date';
+    if(out.issue==='date')s=s.replace(/\b(?:utc|gmt|est|pst|edt|pdt|brasilia)\b|[a-z]+\/[a-z_]+/gi,' ');
+    if(!relative&&!out.issue&&out.date!=null&&out.minute!=null){
+      try{out.startAt=atZone(out.date+out.minute*60000,zone);}
+      catch{out.issue='clock';}
+    }
+    if(out.date<today||out.startAt&&Date.parse(out.startAt)<=now)out.issue='past';
+    if(out.issue){delete out.startAt;if(out.issue==='clock')delete out.minute;else delete out.date;}
+    s=s.replace(/\s+/g,' ').trim().replace(/(?:^| )(?:(?:de|em|na|no|pro|para|pra|for|on|at|in|ou|or|do|of|the|as) ?)+[.,! ]*$/,'').trim();
+    return {s,calendar:out};
+  }
+
+  // The original local directory predates account tags. Never carry
+  // untagged suggestions across an identity change in this application.
+  let legacyReader;
+  function matchContact(input,list){
+    const key=fold(input).replace(/[.!?,;]+$/,'').replace(/^@/,'');
+    const exact=new Map(),possible=new Map();
+    const uid=w.AuthManager?.getProfile?.()?.id;
+    if(!uid||w.AuthManager?.isAuthenticated?.()===false)return {query:input};
+    legacyReader??=uid;
+    for(const c of list){
+      const owner=c.userId??c.ownerId??c.accountId??legacyReader;
+      const address=c.addr||c.address;
+      if((owner!=null&&owner!==uid)||!validAddress(address)||!key)continue;
+      const labels=[c.name,c.id,c.alias,c.nickname,c.company,c.businessName,...(Array.isArray(c.aliases)?c.aliases:[])].filter(Boolean)
+        .map(x=>fold(x).replace(/^@/,''));
+      if(c.name)labels.push(fold(c.name).split(/\s/)[0]);
+      const item={name:c.name||input,address,chain:c.chainId,contactId:c.id};
+      if(labels.includes(key))exact.set(address.toLowerCase(),item);
+      else if(labels.some(x=>near(key,x)))possible.set(address.toLowerCase(),item);
+    }
+    if(exact.size===1)return [...exact.values()][0];
+    const choices=[...(exact.size?exact:possible).values()].slice(0,8);
+    return {query:input,ambiguous:exact.size>1,choices};
+  }
+
   function interpret(message,last,ctx={}) {
     if(quotedDiscussion(message))return null;
-    const s=normalized(message),lang=detect(s,last?.lang);
+    let s=normalized(message);
+    const lang=detect(s,last?.lang);
     if (last && last.scope!==(ctx.scope || F.scope()))last=null;
     if (/\b(?:usdt|dai|btc|wbtc|sol|doge|bnb|xrp|avax|brl|usd|eur)\b/i.test(s) && !/cotacao|preco|price/.test(s))throw Error('asset');
     if (/\b(?:withdraw|retirar|mint|burn|stake|unstake|borrow|emprestar|approve|aprovar)\b/.test(s))return null;
-    const explicit=/\b(send|sent to|(?:prepare|start|make|fazer|faca|preparar) (?:um |a )?(?:pagamento|payment)|enviar?|envie|envia|manda[r]?|mande|pagar?|pague|pay|transferir|transfer|transfira|s[e3]nd|envair|eniva)\b/.test(s);
-    const correction=/^(?:troque para|switch to|na verdade|nao[, ]|agora|actually|no[, ]|instead|make it|change|altera|altere|aumente|reduza|corrija|troca para|use |mude|replace|update|same|em vez)/.test(s);
-    const schedule=/\b(hoje|today|agenda[r]?|agende|schedule|recurring|recorrente|mensal|monthly|tomorrow|amanha|every|tod[ao]s?|proxima|next (?:monday|friday)|ultimo dia|last day|horario|as \d+|at \d+|durante \w+ meses|for \w+ months)\b/.test(s);
+    const editRecipient=last?.op==='payment'&&s.match(/^(?:troca|troque|substitua|replace)\s+(?:o |a )?(.+?)\s+(?:pel[ao]|por|with)\s+(.+?)[.!]*$/);
+    if(editRecipient){
+      if(!['destinatario','recipient',fold(last.recipient?.name),fold(last.recipient?.name).split(' ')[0]].includes(editRecipient[1]))throw Error('recipient');
+      s='muda para '+editRecipient[2];
+    }
+    if(last?.op==='payment'&&last.missing==='time'&&/^\d{1,2}[.! ]*$/.test(s)&&last.calendar?.date!=null)s='at '+s;
+    if(last?.op==='payment')s=s.replace(/^(?:troca|troque|mude|muda) (o horario|o destinatario)/,'altere $1');
+    if(!/\b(?:swap|bridge|crosschain|troca|troque|ponte|multisend|batch|payroll|invoice|fatura)\b/.test(s))s=paymentWords(s);
+    const explicit=/\b(send|sent to|(?:prepare|start|make|fazer|faca|preparar|marque) (?:um |a )?(?:pagamento|payment)|enviar?|envie|envia|manda[r]?|mande|pagar?|pague|pay|transferir|transfer|transfira|transfere|s[e3]nd|envair|eniva)\b/.test(s);
+    const correction=/^(?:muda|coloca|coloque|usa |troque para|switch to|na verdade|nao[, ]|agora|actually|no[, ]|instead|make it|change|altera|altere|aumente|reduza|corrija|troca para|use |mude|replace|update|same|em vez)/.test(s);
+    let schedule=/\b(hoje|today|agenda[r]?|agende|schedule|recurring|recorrente|mensal|monthly|tomorrow|amanha|every|tod[ao]s?|proxima|next (?:monday|friday)|ultimo dia|last day|horario|as \d+|at \d+|durante \w+ meses|for \w+ months)\b/.test(s);
     const swap=!(last?.op==='payment' && /^(?:troque|troca|mude|change|switch) (?:o ativo |the asset )?(?:para|to) (?:usdc|eurc|cirbtc)[.! ]*$/.test(s)) && /\b(?:swap|swpa|troc(?:a[r]?|ar|ar?ia)|troque|converter|converta|convert|exchange)\b/.test(s) && !(last && /^agora troca para/.test(s));
     const networks=networkList(s);
     const bridge=/\b(bridge|ponte|cross.chain|brid[g]?e|brigde)\b/.test(s) || (explicit && (networks.length>=2 ||
@@ -185,17 +330,36 @@
     const sameTarget=/same recipient|mesmo destinatario/.test(s);
     const repeat=/same amount|mesmo valor|same recipient|mesmo destinatario|outr[oa] rota|another route|different route|repita|repeat/.test(s);
     const asked=/\?|^(quanto|qual|what|which|how|simule|simulate|quote|cote)\b/.test(s);
-    if (/\b(?:cancel(?:ar|e)?|desistir|descarte|discard|never mind)\b/.test(s) && !/proxima ocorrencia|next occurrence/.test(s))
+    if (/\b(?:cancel(?:ar|e|a)?|desistir|descarte|discard|never mind)\b/.test(s) && !/proxima ocorrencia|next occurrence/.test(s))
       return last ? {cancel:true,lang} : null;
     // Preserve specialized flows (including cross-chain payroll, x402, bank,
     // templates, billing and bulk) rather than guessing an individual transfer.
     if (/\b(invoice|fatura|x402|bank|banco|lote|batch|payroll|folha|multisend|multi.send|template|modelo|payment link|link de pagamento|swap[s]|trocas|cada funcionario)\b/.test(s))return null;
     const addr=message.match(/0x[a-f0-9]{40}\b/ig)||[];
     if(addr.length>1)return null;
-    const withoutTime=s.replace(/\b\d{4}-\d\d-\d\d\b|(?:as |at |horario para )?\d{1,2}:\d{2}|\b(?:as|at|todo dia|durante|por (?=\d+ meses)|for (?=\d+ months)) \d+(?:h(?:oras?)?)?\b|0x[\w]+/g,' ');
+    if(addr.length&&!validAddress(addr[0]))throw Error('recipient');
+    if(last?.submitted&&!explicit&&!repeat&&(correction||schedule))throw Error('submitted');
+    const one=!swap&&!bridge&&(!last||last.op==='payment'||explicit)&&
+      (explicit||schedule||last||/^(?:marque|agende)\b/.test(s))&&
+      !/\b(?:every|tod[ao]s?|cada|diari[ao]|monthly|daily|weekly|semanal|mensal|recorrente|recurring|durante|for \w+ months)\b/.test(s)&&
+      (!last?.calendar||last.calendar.freq==='once'||explicit);
+    const nowRequest=one&&/\b(?:imediatamente|immediately|right now|(?:pay|pagar|send|enviar) (?:agora|now)|(?:agora|now)[.! ]*$)/.test(s);
+    const previous=explicit&&!correction&&!repeat&&/\d/.test(s.replace(/0x\w+/g,''))&&!/^(?:schedule this|agende ess)/.test(s)?null:last?.calendar;
+    const when=one?paymentTime(s,previous,ctx.now,ctx.zone):{s};
+    if(one&&when.calendar&&previous?.issue==='past'&&when.calendar.startAt&&when.calendar.date===previous.date&&
+       !/\b(?:today|hoje)\b/.test(s))throw Error('time');
+    if(nowRequest&&when.calendar)throw Error('time');
+    if(when.calendar)schedule=true;
+    const choose=last?.recipient?.choices?.length&&s.match(/^(?:opcao |option |#)?([1-8])[.!]?$/);
+    const choice=choose&&last.recipient.choices[Number(choose[1])-1];
+    if(choose&&!choice)throw Error('recipient');
+    const withoutTime=choice?'':when.s.replace(/\b\d{4}-\d\d-\d\d\b|(?:as |at |horario para )?\d{1,2}:\d{2}|\b(?:as|at|todo dia|durante|por (?=\d+ meses)|for (?=\d+ months)) \d+(?:h(?:oras?)?)?\b|0x[\w]+/g,' ');
     const pct=withoutTime.match(/(\d+(?:[.,]\d+)?)\s*%/);
     const {names,amounts}=F.parts(withoutTime);
-    const changeOnly=last && (/metade (?:desse|deste) valor|half (?:of )?(?:that|this) amount/.test(s) || /\b(?:em portugues|in english|em ingles|in portuguese)\b/.test(s) || networks.length || correction || schedule || repeat || another || asked || addr.length || names.length ||
+    if(one&&amounts.some(a=>/^[1-9]\d{0,2}[.,]\d{3}$/.test(a)))throw Error('ambiguous');
+    if(one&&last?.token&&!names.length&&/\b\d+(?:[.,]\d+)?\s+[a-z]{3,7}\b(?!\s*(?:$|[.!?]))/.test(withoutTime)&&
+       /\b\d+(?:[.,]\d+)?\s+(?!para\b|pra\b|pro\b|to\b|for\b|from\b|com\b|por\b|the\b)[a-z]{3,7}\s+(?:to|para|pra|pro)\b/.test(withoutTime))throw Error('asset');
+    const changeOnly=last && (choice || nowRequest || /metade (?:desse|deste) valor|half (?:of )?(?:that|this) amount/.test(s) || /\b(?:em portugues|in english|em ingles|in portuguese)\b/.test(s) || networks.length || correction || schedule || repeat || another || asked || addr.length || names.length ||
       amounts.length || /^(?:para |to |for |destino |da |on |no |na |from |sim$|yes$)/.test(s) ||
       (last.missing==='recipient' && s.split(' ').length<=4));
     if(!explicit && !swap && !bridge && !schedule && !changeOnly) return null;
@@ -204,10 +368,11 @@
     const asSource=/\b(?:from|da|de|using|use|usar)\s+(?:(?:a |the )?(?:minha |my )?)?(?:carteira (?:pessoal|evm)|(?:personal|evm) wallet)\b/.test(s);
     const op=swap?'swap':bridge || (last?.op==='bridge' && another)?'bridge':explicit?'payment':last?.op || 'payment';
     const fresh=!last || (last.op!==op && !repeat) ||
-      (last.submitted && !repeat) || (explicit && !correction && !repeat && !schedule && !asked && (amounts.length || names.length));
+      (last.submitted && !repeat) || (explicit && !correction && !repeat && (!schedule||one) && !asked && (amounts.length || names.length));
     const d={...(fresh?{}:last),op,lang,scope:ctx.scope || F.scope(),id:fresh?crypto.randomUUID():last.id,
       rev:(fresh?0:last.rev)+1,source:fresh?(ctx.chain || F.chain()):last.source};
     delete d.missing;delete d.quote;delete d.submitted;
+    delete d.paymentReview;delete d.lastCheck;delete d.pendingGrant;
     d.simulation=/\b(?:simule|simulate|simulation|simulacao|simular|only a quote|apenas cotacao)\b/.test(s) || (d.simulation && !explicit);
     if(last?.submitted && repeat){d.id=crypto.randomUUID();d.rev=1;}
     if (asTarget && (asSource || addr.length || op!=='payment'))throw Error('recipient');
@@ -251,14 +416,21 @@
     if (op==='bridge' && /minha propria|my own|mesma carteira|same wallet/.test(s)){delete d.recipient;delete d.needsTarget;}
     const downstream=op==='swap' && /\b(depois|then|after)\b.*\b(send|envi\w+|mand\w+)\b/.test(s);
     if (downstream)d.thenSend=true;
-    const target=message.match(/(?:^|\s)(?:para|pro|pra|to|for)\s+(?:o |a )?([^,?!;\n]+?)(?=\s+(?:amanh[ãa]|tomorrow|[àa]s |at |na |on |todo |toda |every |em (?:USDC|EURC|cirBTC))|[.?!,;]*$)/i);
-    if (addr.length===1) d.recipient=recipient(addr[0]);
+    const targetText=one?when.s.replace(/\s+(?:immediately|agora|now|please|por favor)[!. ]*$/,'').trim():message;
+    const before=one&&targetText.match(/\b(?:pay|send|transfer|pague|paga|envie|mande|manda|transfira|transfere)\s+(?:o |a )?([a-z@][\w@ .'-]*?)(?=\s+\d|[.! ]*$)/i);
+    const target=targetText.match(/(?:^|\s)(?:para|pro|pra|to|for)\s+(?:o |a )?([^,?!;\n]+?)(?=\s+(?:amanh[ãa]|tomorrow|[àa]s |at |na |on |todo |toda |every |em (?:USDC|EURC|cirBTC))|[.?!,;]*$)/i);
+    if(choice)d.recipient={...choice};
+    else if (addr.length===1) d.recipient=recipient(addr[0]);
     else if(/0x[a-z0-9]*/i.test(message))throw Error('recipient');
     else if ((op==='payment' || d.thenSend) && !another && !asTarget && !sameTarget) {
       const after=downstream && message.match(/(?:enviar|mandar|send)\b.*?\b(?:para|to)\s+(.+?)\.?$/i);
-      const name=after?.[1] || target?.[1] || (last?.missing==='recipient' && !amounts.length && !names.length && !schedule && !asked && !explicit && !correction ? message : '');
-      if (name && !/^\d|^(usdc|eurc|cirbtc|eth|arc|base|ethereum|polygon|optimism|amanha|tomorrow|next |proxima |my own|mim\b)/.test(fold(name)))d.recipient=recipient(name,ctx.contacts||contacts());
+      const name=after?.[1] || target?.[1] || before?.[1] || (last?.missing==='recipient' && !amounts.length && !names.length && !schedule && !asked && !explicit && !correction ? message : '');
+      if (name && /[a-z0-9]/.test(fold(name)) && !/^\d|^(usdc|eurc|cirbtc|eth|arc|base|ethereum|polygon|optimism|amanha|tomorrow|next |proxima |my own|mim\b|agora\b|now\b|para\b|to\b|the same|o mesmo|it\b|my\b|this\b|esse\b|in\b|me\b)/.test(fold(name))){
+        const book=ctx.contacts||contacts();
+        d.recipient=one?matchContact(name,book):recipient(name,book);
+      }
     }
+    if(one&&/^(?:(?:altere|muda|troque) (?:o )?destinatario|(?:use|usa) esse endereco|change (?:the )?recipient)[.! ]*$/.test(s))delete d.recipient;
     if(another)d.needsTarget=true;
     if(d.recipient?.address)d.needsTarget=false;
     if(d.recipient?.chain){
@@ -266,7 +438,10 @@
       const expected=d.destination||d.source;
       if(Number(id)!==expected && id!==fold(chainName(expected)) && id!==fold(chainName(expected))+' mainnet')throw Error('network');
     }
-    if(schedule && op==='payment')d.calendar=calendar(s,d.calendar,ctx.now,ctx.zone);
+    if(nowRequest){d.previousTime=d.calendar;delete d.calendar;}
+    else if(when.calendar){
+      d.calendar=/deixa agendado/.test(s)&&d.previousTime?d.previousTime:when.calendar;
+    }else if(schedule && op==='payment')d.calendar=calendar(s,d.calendar,ctx.now,ctx.zone);
     if(/outr[ao] rota|another route|different route/.test(s))d.route=(d.route||0)+1;
     else if(names.length||amounts.length||networks.length)d.route=0;
     d.missing=!d.token?'token':(!d.amount&&!d.percent)?'amount':op==='swap'&&!d.output?'output':
@@ -583,13 +758,19 @@
     if(who?.personal)rows.push(t('Origem Circle','Circle source')+' · '+(validAddress(agent())?agent():t('Verifique a sessão','Verify session')),
       who.address?t('Destino pessoal','Personal destination'):t('Conecte a carteira pessoal de destino.','Connect the destination wallet.'));
     if(who?.address)rows.push([who.name,who.address].filter(Boolean).join(' · '));
-    if (who?.ambiguous)rows.push(t('Vários contatos com esse nome. Informe o endereço.','Multiple contacts match. Enter the address.'));
+    if(who?.ambiguous)rows.push(t('Encontrei vários destinatários. Escolha um deles.','I found multiple matching recipients.'));
+    else if(who?.choices?.length)rows.push(t('Você quis dizer','Did you mean')+' '+who.choices[0].name+'?');
     else if(who?.query)rows.push(t('Contato não localizado.','Contact not found.'));
     if(c){
       rows.push(({once:t('Uma vez','Once'),monthly:t('Mensal','Monthly'),weekly:t('Semanal','Weekly'),daily:t('Diário','Daily')})[c.freq]);
       if(c.startAt)rows.push(timeLabel(c,d.lang),c.months?c.months+t(' meses',' months'):'',t('Requer o executor ativo no navegador.','Requires the browser executor to be active.'));
     }
-    if(d.missing && !who?.ambiguous)rows.push(d.op==='payment' && d.missing==='token'?
+    if(d.missing==='time'){
+      rows.push(c.issue==='past'?t('O horário já passou. Qual é a nova data?','This time has passed. Which date should I use?'):
+        c.issue?t('Confira a data, a hora e o fuso.','Check the date, time and time zone.'):
+        c.date!=null?t('Qual o horário do pagamento?','What time would you like to schedule this payment?'):
+        c.minute!=null?t('Em qual data?','Which date should I use?'):t(...missing.time));
+    }else if(d.missing && !who?.choices?.length&&!who?.ambiguous)rows.push(d.op==='payment' && d.missing==='token'?
       t('Qual ativo deseja enviar?','Which asset would you like to send?'):t(...missing[d.missing]));
     if (d.available) rows.push(d.wallet==='personal'?t('Saldo da carteira','Wallet balance')+' · '+d.available+' '+d.token:t('Disponível após reservas','Available after reserves')+' · '+d.available+' '+d.token);
     if (d.op==='bridge' && !d.needsTarget && !who && validAddress(d.wallet==='personal'?personal():agent()))
@@ -604,7 +785,8 @@
         (q.seconds?q.seconds+' s · ':'')+t('Válida até ','Valid until ')+new Date(q.expiresAt).toLocaleTimeString(d.lang==='pt'?'pt-BR':'en-US'),
         t('Referência. Confirme a rota e o mínimo no módulo antes de executar.','Indicative. Check the route and minimum in the module before execution.'));
     }
-    let controls='';
+    let controls=who?.choices?.length?who.choices.map((r,i)=>btn("autPickRecipient('"+d.id+"',"+d.rev+","+(i+1)+")",
+      (i+1)+'. '+r.name+' · '+r.address.slice(0,6)+'…'+r.address.slice(-4))).join(''):who?.query?open('recipients','Recipients'):'';
     if(!d.missing && !d.simulation){
       const independent=!symbols.includes(d.token) || d.wallet==='personal' || d.source!==5042 || d.source!==F.chain();
       if(d.op!=='payment'|| independent){
@@ -637,7 +819,8 @@
     }
     if(d.recipient?.personal && (!validAddress(personal()) || d.recipient.address.toLowerCase()!==personal().toLowerCase()))throw Error('recipient');
     if(d.recipient?.name) {
-      const saved=recipient(d.recipient.name,contacts());
+      const saved=d.op==='payment'?matchContact(d.recipient.contactId||d.recipient.name,contacts()):recipient(d.recipient.name,contacts());
+      if(d.op==='payment'&&(saved.name!==d.recipient.name||saved.chain!==d.recipient.chain||saved.contactId!==d.recipient.contactId))throw Error('recipient');
       if(saved.address?.toLowerCase()!==d.recipient.address.toLowerCase())throw Error('recipient');
     }
     if(d.percent) {
@@ -824,6 +1007,30 @@
     return current()?parts.join(''):notReady(t);
   }
 
+  // Ask the configured interpreter about ambiguous phrasing only. No address
+  // book, values, past transcript, model-authored terms or write tool is used.
+  async function clarifyPayment(s,prior,ctx,t){
+    if(!ctx.clarifyPayment||s.length>240||/[?\n;]|(?:swap|bridge|batch|folha|lote|invoice|fatura|payroll|recurr|cross.chain|x402|saldo|balance|history|historico|explain|explique)/.test(s)||
+       !/\b(?:usdc|eurc|cirbtc)\b/.test(s)||!/\d/.test(s))return null;
+    let redacted=s;
+    for(const c of contacts()){
+      for(const label of [c.name,c.alias,c.nickname,c.company,c.businessName,...(Array.isArray(c.aliases)?c.aliases:[])]){
+        if(!label)continue;
+        for(const word of fold(label).split(/\s+/))if(word.length>1)redacted=redacted.replaceAll(word,'[recipient]');
+      }
+    }
+    const text=redacted.replace(/0x[a-z0-9]+/gi,'[address]').replace(/\d[\d.,]*/g,'[number]')
+      .replace(/\b(?:usdc|eurc|cirbtc)\b/g,'[asset]').replace(/\b(?:to|for|pra|para|pro|with|com) .*/,v=>v.split(' ')[0]+' [recipient]');
+    const kind=prior?.op==='payment'&&!prior.submitted?(prior.calendar?'scheduled':'immediate'):'none';
+    const label=await ctx.clarifyPayment('PAYMENT_CLARIFICATION. Draft '+kind+'. Phrase '+text).catch(()=>null);
+    if(!ctx.current())return null;
+    if(label==='scheduled')return intro(t('Para qual data e horário deseja agendar o pagamento?', 'Which date and time should the payment be scheduled for?'));
+    if(label==='edit'&&kind!=='none')return intro(t('Qual campo do pagamento deseja alterar?', 'Which payment detail would you like to change?'));
+    if(label==='cancel'&&kind!=='none')return intro(t('Deseja cancelar o rascunho? Digite “cancelar” para descartá-lo.', 'Cancel this draft? Type “cancel” to discard it.'));
+    if(label==='immediate')return intro(t('Quer pagar agora? Informe o pedido com “pague”, valor, ativo e destinatário.', 'Send now? Include “send”, amount, token and recipient.'));
+    return intro(t('É um pagamento imediato ou agendado?', 'Is this an immediate or scheduled payment?'));
+  }
+
   async function respond(message,ctx) {
     const s=normalized(message);
     const chat=ctx.chat,scope=F.scope();
@@ -839,13 +1046,21 @@
     try {
       const archive=w.AgentMemory?.archive?.(message,ctx.archives?.()||[],lang);
       if(archive)return intro(...archive);
-      if(w.AgentOrchestration){
+      if(prior?.op==='payment'&&!prior.submitted&&chat.operations?.some(o=>!o.submitted&&o.id===chat.operationId)&&
+         /^(?:change|mude|muda|troque|altere|cancel\w*|coloca|na verdade|actually)\b/.test(s)&&
+         !/\b(payment|pagamento|swap|bridge|lote|batch)\b/.test(s))
+        return intro(t('Qual operação você quer alterar?', 'Which operation would you like to change?'));
+      if(/\bpix\b/.test(s)&&/\b(fazer|pagar|mandar|enviar|send|pay)\b/.test(s))
+        return intro(t('O envio aqui é pela blockchain, sem Pix bancário. Quer enviar USDC pela Arc?','This is a blockchain transfer. Would you like to send USDC on Arc?'));
+      const editing=prior?.op==='payment'&&!prior.submitted&&/^(?:troca|troque|muda|coloca|altere|change the recipient|cancel[ae]?\b|usa minha circle|quero pagar agora|nao, deixa agendado)/.test(s)&&
+        !/\b(?:swap|bridge|por (?:eurc|usdc|cirbtc)|para (?:eurc|usdc|cirbtc) na)\b/.test(s);
+      if(w.AgentOrchestration&&!editing){
         const result=await w.AgentOrchestration.respond(message,s,{chat,scope,t,current,bounded,prior,mark:ctx.mark,track:ctx.track,discuss:ctx.discuss,
           intro:(...lines)=>intro(...lines.map(escape))});
         if(!current())return notReady(t);
         if(result!==undefined)return result;
       }
-      if(w.AgentIntelligence){
+      if(w.AgentIntelligence&&!editing){
         const result=await w.AgentIntelligence.respond(message,s,{
           chat,t,intro,open,prior,current,bounded,scope,quote,render,owner:agent,personal,
           loadHistory:()=>recent(true,true),zone:timezone,registry:typeof CHAIN_REGISTRY!=='undefined'?CHAIN_REGISTRY:w.CHAIN_REGISTRY,
@@ -922,7 +1137,7 @@
       const answer=await financialInquiry(s,prior,t,ctx,current);
       if(answer)return current()?answer:notReady(t);
       if (!current())return notReady(t);
-      const info=await inquiry(s,prior,t,ctx,current);
+      const info=!editing&&await inquiry(s,prior,t,ctx,current);
       if(info)return info;
       if(/^(?:ol[aá]|oi|hello|hi|hey|o que voce consegue fazer|what can you do)\b/.test(s))return null;
       const split=splitPayment(s);
@@ -984,7 +1199,7 @@
       if(/^(?:explique|explain|how (can|do|to)|como (faco|posso)|what is|o que e)\b/.test(s))return null;
       if(/^(?:simule|simular|simulate|simulation|simulacao)\b/.test(s) && !/swap|bridge|troque|envie|send|transfer|pay/.test(s))
         return intro(t('Informe operação, valor e ativo para simular.','Specify the operation, amount and asset to simulate.'));
-      if((/\?|^(?:why|quais|porque|por que|qual|how|can you|where|is it|who|quando|onde|tell me)\b/.test(s)) &&
+      if(!/^can you (?:please )?(?:send|transfer|pay) .+\b(?:to|for)\b/.test(s)&&(/\?|^(?:why|quais|porque|por que|qual|how|can you|where|is it|who|quando|onde|tell me)\b/.test(s)) &&
         !/\b(?:simul\w+|quote|cote|route|rota|slippage)\b/.test(s))return null;
       if(/^(?:tell me|explain|what|how|discuss|why|como|o que|qual|quais|explique|descreva|por que|porque|me explique|gostaria de entender)\b/.test(s) &&
          !/\b(simule|quote|cote|rota|route)\b/.test(s))return null;
@@ -995,7 +1210,7 @@
           ...message.split(/\b(?:e depois|depois disso|em seguida|and then|then)\b/i).map((x,i)=>(i+1)+'. '+x.trim()));
       const d=interpret(message,prior,{scope});
       if(d)d.lang=lang;
-      if(!d)return null;
+      if(!d)return await clarifyPayment(s,prior,ctx,t);
       if(d.cancel) {
         if(prior?.submitted)return intro(t('A solicitação já foi encaminhada. Consulte o estado antes de cancelar.','Already submitted. Review its status before cancelling.'))+open('aiwallet','AI Smart Wallet');
         delete chat.draft;
@@ -1025,6 +1240,7 @@
       delete chat.management;
       delete chat.documentId;delete chat.reviewRows;delete chat.documentRows;delete chat.split;
       chat.draft=d;
+      if(d.op==='payment'&&d.recipient?.name)ctx.mark?.('RecipientRegistry','Local contact matched for review');
       return render(d);
     } catch(error) {
       if(prior && chat.draft===prior && !prior.submitted && !s.includes('?') && current())prior.rev++;
@@ -1035,6 +1251,9 @@
           t('Especifique quem recebe a diferença antes da revisão.','Specify who receives the remainder before review.'));
       }
       if(error.message==='split')return intro(t('A divisão não é exata. Informe os valores por pessoa.','Uneven split. Specify each amount.'));
+      if(error.message==='submitted')return intro(t('Essa solicitação já foi encaminhada. Consulte seu estado.','Already submitted. Check the existing request.'));
+      if(error.message==='ambiguous')return intro(t('Confirme o valor sem separador de milhar.','Confirm the amount without a thousands separator.'));
+      if(error.message==='recipient')return intro(t('Confira o contato ou informe o endereço completo.','Check the contact or enter the full address.'));
       if(error.message==='asset')return intro(t('Confirme o ativo suportado. Nada foi enviado.','Check the supported asset. Nothing sent.'));
       if(error.message==='time')return intro(t('Confira a data futura, a hora e o fuso.','Check the future date, time and time zone.'));
       if(error.message==='network')return intro(t('Selecione a rede de origem correta no aplicativo.','Select the correct source network in the application.'));

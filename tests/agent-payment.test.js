@@ -268,6 +268,13 @@ describe('Circle execution boundary · no live requests or signatures',()=>{
     expect(b.w.immediateIntent({...pay,id:'fake',immediatePayment:true})).toBeNull();
     await expect(b.w.recheckPayment({immediatePayment:true})).rejects.toThrow(/changed/);
   });
+  it('keeps distinct on-chain hashes pending but accepts a confirmed receipt after a pending lookup key',()=>{
+    const {s}=fixture('1');
+    const done={status:'executed',confirmed:true,txHash:hash};
+    expect(s.AgentPayment.status(done,{txHash:'pending:order'})).toMatchObject({confirmed:true,hash});
+    expect(s.AgentPayment.status(done,{txHash:'0x'+'a'.repeat(64)})).toMatchObject({confirmed:false,state:'Pending verification'});
+    expect(s.AgentPayment.status({...done,confirmed:false},{txHash:'pending:order'}).confirmed).toBe(false);
+  });
   it.each(['pending:demo','0xabc',hash,undefined])('does not treat %s alone as a receipt',candidate=>{
     const b=fixture();
     expect(b.s.AgentPayment.status({status:'executing',txHash:candidate},{status:'submitted'}).confirmed).toBe(false);
@@ -482,5 +489,61 @@ describe('Single Send · execution boundaries and grant displays',()=>{
     expect(b.az.getAuthSummary()).toMatchObject({count:1,spendingLabel:'By grant',dailyLabel:'By grant'});
     b.configure({mode:'once',allowedTokens:['cirBTC'],maxSpending:'0.00000001'});
     expect(b.az.getAuthSummary()).toMatchObject({count:2,spendingLabel:'By grant',dailyLabel:'By grant'});
+  });
+});
+
+describe('Arc payment balance reads at confirmation',()=>{
+  it('recovers missing balanceOf data on a separately verified provider and never submits in review',async()=>{
+    const b=fixture('3.120649'); b.configure();
+    b.provider.getBlockNumber=async()=>98;
+    b.provider.getCode=vi.fn(async()=>'0x6001');
+    const bad={...b.provider, getBalance:async()=>{throw Object.assign(Error('missing revert data'),{code:'CALL_EXCEPTION',data:null})}};
+    const r=await b.w.paymentBalance(b.s.agent,'USDC',bad);
+    expect(r).toMatchObject({raw:3120649n,native:3120649000000000000n,blockTag:98});
+    expect(b.provider.getCode).toHaveBeenCalledWith('0x3600000000000000000000000000000000000000',98);
+    expect(b.records).toEqual([]);
+    expect(b.s.SecureSignerProvider.broadcast).not.toHaveBeenCalled();
+  });
+  it('does not retry a genuine revert, wrong contract, wrong network or missing bytecode',async()=>{
+    const b=fixture();
+    const read=provider=>b.w.paymentBalance(b.s.agent,'USDC',provider);
+    for(const [mutation,message] of [
+      [{getBalance:async()=>{throw Object.assign(Error('execution reverted'),{code:'CALL_EXCEPTION',data:'0x1234'})}},/revert/i],
+      [{getCode:async()=>'0x'},/contract/i],
+      [{send:async()=>'0x1'},/network/i]
+    ])await expect(read({...b.provider,...mutation})).rejects.toThrow(message);
+    await expect(b.w.paymentBalance(b.s.agent,'USDC',b.provider,{address:addr(8),decimals:6})).rejects.toThrow(/contract/i);
+    expect(b.provider.getBalance).not.toHaveBeenCalled();
+  });
+});
+
+describe('Balance recovery boundaries and authorization at due time',()=>{
+  it('backs off on throttling, gateway and malformed responses without repeating a financial action',async()=>{
+    vi.useFakeTimers();
+    try{
+      for(const status of [429,502,503,504,'BAD_DATA','TIMEOUT']){
+        const b=fixture();
+        const first={...b.provider,getBalance:vi.fn(async()=>{throw Object.assign(Error('read failed'),{
+          code:status,response:{statusCode:status,headers:{'retry-after':'1'}}});})};
+        const read=b.w.paymentBalance(b.s.agent,'USDC',first);
+        await vi.advanceTimersByTimeAsync(999);
+        expect(b.provider.getBalance).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect((await read).raw).toBe(50000n);
+        expect(first.getBalance).toHaveBeenCalledOnce();
+        expect(b.s.SecureSignerProvider.broadcast).not.toHaveBeenCalled();
+      }
+    }finally{vi.useRealTimers();}
+  });
+  it('requires scheduled coverage through the specified instant without extending a grant',()=>{
+    const b=fixture(),due=b.clock.ms+900000;
+    const check=()=>b.validate({single:true,scheduled:true,startAt:new Date(due).toISOString()});
+    b.configure({expiresAt:due+7200000});
+    b.configure({allowedOperations:['payment','scheduled'],expiresAt:due});
+    expect(check().valid).toBe(false);
+    const selected=b.configure({allowedOperations:['payment','scheduled'],expiresAt:due+1});
+    expect(check().auth.id).toBe(selected.id);
+    expect(b.records).toHaveLength(0);
+    expect(b.az.getOwned().every(g=>g.useCount===0)).toBe(true);
   });
 });

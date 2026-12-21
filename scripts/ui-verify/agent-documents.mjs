@@ -396,7 +396,9 @@ async function compatibility(){
   assert.match(await old.innerText(),/Cancelled remaining/);
   const original=await records(p);
   await talk(p,'pague 0,02 USDC para '+addresses[1],/Rascunho · Pagamento/);
-  await p.getByRole('button',{name:'Authorize via AI Smart Wallet'}).waitFor();
+  await p.locator('#aut-payment [data-action="confirm"]').waitFor();
+  assert.equal(await p.getByRole('button',{name:'Authorize via AI Smart Wallet'}).count(),0);
+  assert.equal(await p.evaluate(()=>sends.length),0);
   assert.deepEqual(await records(p),original);
   await p.evaluate(()=>autonomaNewChat());
   const x=await upload(p);
@@ -668,7 +670,7 @@ async function permissionBoundaries(){
 async function singleSend(){
   const literal='0x01dE545e8Fea5EcAAb78eC2C09E6D98117f7687d';
   const command=(value='0,02',to=literal)=>'send '+value+' usdc to '+to;
-  const draft=async(p,text,to)=>{
+  const draft=async(p,text,to,authorized=false)=>{
     await talk(p,text,/Draft · Payment|Rascunho · Pagamento/);
     const reply=p.locator('#aut-messages .aut-msg.ai:not(#aut-typing)').last();
     const body=await reply.innerText();
@@ -676,6 +678,12 @@ async function singleSend(){
     assert.doesNotMatch(body,/batch|multisend|scheduled?|add recipient|edit payments|choose.*wallet|platform fee/i);
     assert.equal(await reply.locator('.aut-route,[data-pay]').count(),0);
     const button=reply.getByRole('button',{name:'Authorize via AI Smart Wallet',exact:true});
+    if(authorized){
+      await p.locator('#aut-messages #aut-payment [data-action=confirm]').waitFor();
+      assert.equal(await button.count(),0,'no redundant authorization request');
+      assert.equal(await p.locator('#aut-messages #aut-permissions').count(),0);
+      return;
+    }
     await button.waitFor();
     return button;
   };
@@ -736,8 +744,8 @@ async function singleSend(){
         },{state,addr:addresses[0]});
         if(state==='expired')await at(p,base+3601000);
       }
-      const start=await draft(p,command('0,02',addresses[0]),addresses[0]);
-      await start.click();
+      const start=await draft(p,command('0,02',addresses[0]),addresses[0],state==='valid');
+      if(state!=='valid')await start.click();
       const review=p.locator('#aut-payment');
       await review.locator('[data-action="permissions"]').waitFor();
       const send=review.locator('[data-action="confirm"]');
@@ -783,10 +791,54 @@ async function singleSend(){
   }
 }
 
+async function scheduledSingle(){
+  const p=await setup(390);
+  try{
+    await p.evaluate(addresses=>{
+      contacts=['João Silva','João Santos'].map((name,i)=>({name,id:'test'+i,addr:addresses[i],chainId:5042}));
+      RecipientRegistry.refresh();
+    },addresses);
+    await talk(p,'Evnie 0,1 USDC para João amanhã às 16h.',/João Silva/);
+    const names=p.locator('#aut-messages [onclick^="autPickRecipient"]');
+    assert.equal(await names.count(),2);
+    await names.last().click();
+    const card=p.locator('#aut-payment'),confirm=card.locator('[data-action="confirm"]');
+    await confirm.waitFor();
+    assert.equal(await names.count(),0);
+    assert.equal(await confirm.innerText(),'Confirm & Schedule');
+    assert.ok((await card.innerText()).includes(addresses[1]));
+    await talk(p,'Muda para daqui a 15 minutos.',/0.1 USDC/);
+    await confirm.waitFor();
+    assert.deepEqual(await records(p),[]);
+    await confirm.evaluate(el=>{for(let i=0;i<100;i++)el.click();});
+    const view=card.locator('[data-action="view"]');
+    await view.waitFor();
+    const rows=await records(p),due=base+900000;
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].address,addresses[1]);
+    assert.equal(rows[0].amount,'0.1');
+    assert.equal(Date.parse(rows[0].nextRun),due);
+    assert.equal(rows[0].status,'Active');
+    assert.ok(!rows[0].immediatePayment&&!rows[0].documentPayment&&!rows[0].batch);
+    await view.click();
+    await p.locator('#page-schedule.active #sch-tbody tr').first().waitFor();
+    await p.evaluate(()=>{AgentScheduleExecutor.setAutoEnabled(true);AgentScheduleExecutor.stop();});
+    const tick=()=>p.evaluate(()=>AgentScheduleExecutor.tickNow());
+    const stats=()=>p.evaluate(()=>[sends.length,AgentAuthorization.getAll()[0].useCount]);
+    await at(p,due-1);await tick();
+    assert.deepEqual(await stats(),[0,0]);
+    await at(p,due);await tick();await tick();
+    assert.deepEqual(await stats(),[1,1]);
+    assert.equal((await records(p))[0].status,'Completed');
+    console.log('Single scheduled payment, two contacts, edited date, 100 clicks, one execution at due time');
+  }finally{await p.close();}
+}
+
 
 let page;
 try{
   await singleSend();
+  await scheduledSingle();
   await permissionBoundaries();
   for(const width of (process.env.DOC_QUICK?[1280]:[320,360,390,430,768,1024,1440,1920])){
     page=await setup(width);

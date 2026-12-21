@@ -370,6 +370,15 @@
       if(a.validFrom>now){
         results.push({auth:a,valid:false,reason:'Permission not yet active.'});continue;
       }
+      if(opts.single&&opts.scheduled){
+        const due=Date.parse(opts.startAt),hour=new Date(due).getUTCHours();
+        if(!(due>now&&due<a.expiresAt)){
+          results.push({auth:a,valid:false,reason:'Permission expires before the scheduled payment.'});continue;
+        }
+        if(!a.allowScheduled||a.timeWindow&&(hour<a.timeWindow.start||hour>=a.timeWindow.end)){
+          results.push({auth:a,valid:false,reason:'Schedule not covered at the requested time.'});continue;
+        }
+      }
       if(opts.single&&a.automationId){
         results.push({auth:a,valid:false,reason:'Permission restricted to an automation.'});continue;
       }

@@ -578,3 +578,161 @@ describe('Context changes during a payment',()=>{
     expect(result.code).toBe(code);expect(JSON.stringify(result)).not.toContain('private');
   });
 });
+
+describe('Individual payment slots in context',()=>{
+  it('retains only the requested changes through the owner’s full edit sequence',async()=>{
+    await say('Pague 5 USDC para João amanhã às 14h.');
+    const id=turn.draft.id;
+    await say('Na verdade coloca 8.');
+    expect(turn.draft).toMatchObject({id,amount:'8',recipient:{address:john.addr},calendar:{minute:840}});
+    await say('Muda para sexta às 16h.');
+    expect(new Date(turn.draft.calendar.date).getUTCDay()).toBe(5);
+    await say('Troca o João pela Maria.');
+    await say('Coloca 0,5 USDC.');
+    expect(turn.draft).toMatchObject({id,amount:'0.5',token:'USDC',calendar:{minute:960},recipient:{address:maria.addr},missing:null});
+    await say('Cancela.');
+    expect(turn.draft).toBeUndefined();
+    expect(w.AIWallet.submitIntent).not.toHaveBeenCalled();
+  });
+  it('keeps clock, month and address digits out of the amount and resolves UTC',()=>{
+    for(const text of ['Pague 0.1 USDC para '+john.addr+' no dia 15 de janeiro de 2027 às 17h30.',
+      'Send 0.1 USDC to João on January 15, 2027 at 5:30 PM.']){
+      expect(parse(text)).toMatchObject({amount:'0.1',calendar:{startAt:'2027-01-15T20:30:00.000Z',freq:'once'},recipient:{address:john.addr}});
+    }
+    const pending=parse('Pague 5 USDC para João amanhã.');
+    expect(pending.missing).toBe('time');
+    expect(parse('Às 14h.',pending)).toMatchObject({id:pending.id,amount:'5',calendar:{startAt:'2026-12-15T17:00:00.000Z'}});
+  });
+});
+
+describe('PT / EN payment intent matrix',()=>{
+  it('resolves independently phrased payments against the registry and does not infer missing fields',async()=>{
+    const cases=new Set();
+    const people=[{...john,name:'João Silva',id:'C1',nickname:'JJ'},maria,
+      {name:'Mary Williams',addr:addr(6)},{name:'Bruno Reis',addr:addr(7)},{name:'Alfa',company:'Fornecedor Alfa',addr:addr(8)}];
+    w.RecipientRegistry.list=()=>people;
+    const amounts=[['0,01','0.01'],['0.02','0.02'],['0,1','0.1'],['0.05','0.05'],['1','1'],['1,50','1.5'],
+      ['10.25','10.25'],['1.000,50','1000.5'],['1,000.50','1000.5'],['meio','0.5'],['um','1'],['dois','2'],
+      ['cinquenta centavos de','0.5'],['half a','0.5'],['one','1'],['two','2']];
+    const patterns=[
+      ['send # usdc to João',1],['ssend # USDC to Mary',6],['sennd # usdc to JJ',1],['sende # usdc to Bruno',7],
+      ['envie # USDC para Maria',2],['evnie # USDC para João Silva',1],['mande # USDC para Bruno',7],
+      ['manda # usdc pro Bruno',7],['pague # USDC para o fornecedor Alfa',8],['paghe # USDC para Maria',2],
+      ['faça um pagameto de # USDC para João',1],['tranfsira # usdc para Bruno',7],['trasnfere # usdc pra Maria',2],
+      ['quero mandar # usdc para João',1],['preciso pagar # USDC para Maria',2],['can you send # USDC to Mary',6],
+      ['please transfer # USDC to Maria',2],['pay Mary # USDC',6],['send Bruno # USDC',7],['envie # USDC para '+addr(2),2]];
+    const failures=[];
+    for(const [pattern,who] of patterns)for(const [input,exact] of amounts){
+      const msg=pattern.replace('#',input);
+      ctx.chat={};cases.add(msg);
+      const reply=await say(msg);
+      const d=ctx.chat.draft;
+      if(!(d?.op==='payment'&&d.token==='USDC'&&d.amount===exact&&d.recipient?.address===addr(who)&&!d.calendar&&!d.missing&&reply.includes('autReviewDraft')))
+        failures.push([msg,d?.amount,d?.recipient?.query,d?.missing]);
+    }
+    expect(cases.size).toBe(320);
+    expect(failures).toEqual([]);
+    expect(w.AIWallet.submitIntent).not.toHaveBeenCalled();
+  });
+  it('identifies exact dates, relative spans, gaps and ambiguity without inferring immediate execution',()=>{
+    const p='Pague 0,02 USDC para João ';
+    const scheduled=[
+      ['daqui a 15 minutos','2026-12-14T14:15'],['daqui a 30 minutos','2026-12-14T14:30'],
+      ['daqui uma hora','2026-12-14T15:00'],['daqui a duas horas','2026-12-14T16:00'],
+      ['em 30 min','2026-12-14T14:30'],['daqui 1h','2026-12-14T15:00'],['in 45 minutes','2026-12-14T14:45'],
+      ['hoje 18:30','2026-12-14T21:30'],['às 18:45 de hoje','2026-12-14T21:45'],
+      ['amanha as 8','2026-12-15T11:00'],['depois de amanhã às 20h','2026-12-16T23:00'],
+      ['na próxima sexta-feira às 9h','2026-12-18T12:00'],['next Friday at 2 PM','2026-12-18T17:00'],
+      ['tomorrow at 9 AM','2026-12-15T12:00'],['next Monday at noon','2026-12-21T15:00'],
+      ['dia 20 as 15','2026-12-20T18:00'],['no dia 25 de dezembro às 10h30','2026-12-25T13:30'],
+      ['dia 15 de janeiro de 2027 às 17h','2027-01-15T20:00'],['no último dia deste mês às 16h','2026-12-31T19:00'],
+      ['no primeiro dia do próximo mês às 8 da manhã','2027-01-01T11:00'],
+      ['pro proximo mes dia 10 as 9','2027-01-10T12:00'],['2028-02-29 at 23:20','2028-03-01T02:20'],
+      ['on January 1, 2027 at 12 AM','2027-01-01T03:00'],['in two weeks at 4 PM','2026-12-28T19:00']];
+    for(const [text,utc] of scheduled){
+      const draft=parse(p+text);
+      expect(draft,text).toMatchObject({op:'payment',amount:'0.02',recipient:{address:john.addr},missing:null,
+        calendar:{startAt:utc+':00.000Z',zone,freq:'once'}});
+    }
+    for(const text of ['daqui a alguns minutos','2027-02-29 at 11','ontem às 8','hoje 10:59','às 9h','tomorrow at 26:00',
+      'terça ou sexta às 14h','no próximo final de semana','no próximo dia útil','amanhã de manhã','à noite',
+      'next week','next month','on 01/02/2027 at 2 PM','2026-01-01','tomorrow at 8 or at 9','amanhã às 8 EST']){
+      const d=parse(p+text);
+      expect(d.missing,text).toBe('time');
+      expect(d.calendar?.startAt,text).toBeUndefined();
+      expect(C.reviewable(d,d.id,d.rev)).toBe(false);
+    }
+    for(const time of ['2027-11-07 at 01:30','2027-03-14 at 02:30']){
+      const d=C.interpret(p+time,null,{now,zone:'America/New_York'});
+      expect(d.missing).toBe('time');
+    }
+  });
+  it('never auto-selects a suggestion or another account, and checks contacts at confirmation',async()=>{
+    vi.useFakeTimers({now});
+    let list=[{name:'John Smith',addr:addr(2),id:'a'},{name:'John Jones',addr:addr(3),id:'b'},
+      {name:'John Another',addr:addr(4),id:'c',accountId:'foreign'}];
+    w.RecipientRegistry.list=()=>list;
+    const multi=parse('Pay John 5 USDC next Friday at 2 PM');
+    expect(multi.recipient.choices.map(r=>r.name)).toEqual(['John Smith','John Jones']);
+    expect(multi.missing).toBe('recipient');
+    const d=parse('Option 2',multi);
+    expect(d).toMatchObject({recipient:{address:addr(3)},calendar:multi.calendar,amount:'5'});
+    await C.revalidate(d);
+    const suggest=parse('send 0.03 USDC to Jonh Smith');
+    expect(suggest.recipient.choices).toHaveLength(1);
+    expect(suggest.recipient.address).toBeUndefined();
+    for(const text of ['Jonh Smith','John Another','Missing Vendor'])expect(parse('send 1 USDC to '+text).missing).toBe('recipient');
+    list[1].addr=addr(8);
+    await expect(C.revalidate(d)).rejects.toThrow('recipient');
+    list=[];
+    await expect(C.revalidate(d)).rejects.toThrow('recipient');
+    for(const bad of ['0x1234',addr(1)+'f',addr(0)])expect(()=>parse('send 1 USDC to '+bad)).toThrow();
+    for(const bad of ['0.0000001','1,000','0','-1'])expect(()=>parse('send '+bad+' USDC to João')).toThrow();
+  });
+});
+
+describe('One-time payment follow-up boundaries',()=>{
+  it('retains fields after an incomplete date, explicitly switches execution time and edits a single field',()=>{
+    const start=parse('Pague 5 USDC para João amanhã.');
+    expect(start.missing).toBe('time');
+    const d=parse('Às 14h.',start);
+    expect(d).toMatchObject({id:start.id,amount:'5',token:'USDC',recipient:{address:john.addr},calendar:{startAt:'2026-12-15T17:00:00.000Z'}});
+    for(const [phrase,expected] of [
+      ['Na verdade é hoje.',{calendar:{startAt:'2026-12-14T17:00:00.000Z'}}],
+      ['Troca o horário para 18h.',{calendar:{startAt:'2026-12-15T21:00:00.000Z'}}],
+      ['Coloca para daqui a uma hora.',{calendar:{startAt:'2026-12-14T15:00:00.000Z'}}],
+      ['Muda para EURC.',{token:'EURC'}],['Usa minha Circle Wallet.',{wallet:'circle'}],
+      ['Use esse endereço.',{missing:'recipient'}],['Troca o destinatário.',{missing:'recipient'}],
+      ['Altere para o próximo mês.',{calendar:{startAt:'2027-01-15T17:00:00.000Z'}}],
+      ['Change the amount to 2.',{amount:'2'}],['Make it tomorrow.',{calendar:d.calendar}],
+      ['Change the recipient to Maria.',{recipient:{address:maria.addr}}]
+    ]){
+      const v=parse(phrase,d);
+      expect(v,phrase).toMatchObject({id:d.id,rev:d.rev+1,token:'USDC',amount:'5',...expected});
+      if(!expected.calendar)expect(v.calendar,phrase).toEqual(d.calendar);
+      if(!expected.missing&&!expected.recipient)expect(v.recipient,phrase).toEqual(d.recipient);
+    }
+    const instant=parse('Quero pagar agora.',d);
+    expect(instant.calendar).toBeUndefined();
+    expect(parse('Não, deixa agendado.',instant)).toMatchObject({id:d.id,calendar:d.calendar});
+    expect(parse('Cancel this payment.',d)).toMatchObject({cancel:true});
+  });
+  it('cannot reuse suggestions or unscoped contacts from an earlier identity',()=>{
+    expect(parse('send 1 USDC to João').recipient.address).toBe(john.addr);
+    auth={id:'account-B'};
+    expect(parse('send 1 USDC to João').missing).toBe('recipient');
+    w.RecipientRegistry.list=()=>[{...maria,ownerId:auth.id}];
+    expect(parse('send 1 USDC to Maria').recipient.address).toBe(maria.addr);
+  });
+  it('limits uncertain provider output to a clarification and ignores stale completions',async()=>{
+    const message='I owe João 0.1234 USDC';
+    ctx.clarifyPayment=vi.fn(async()=> 'scheduled');
+    expect(await say(message)).toMatch(/date and time|data e hor/i);
+    expect(ctx.clarifyPayment.mock.calls[0][0]).not.toMatch(/joao|joão|0\.1234|maria/i);
+    ctx.clarifyPayment=async()=>{throw Error('offline');};
+    expect(await say(message)).toMatch(/immediate or scheduled|imediato ou agendado/i);
+    ctx.clarifyPayment=async()=>{ctx.current=()=>false;return 'immediate';};
+    expect(await say(message)).toBeNull();
+    expect(turn.draft).toBeUndefined();
+  });
+});

@@ -431,7 +431,7 @@
     var tokenInfo = _tokenInfo(token);
     if (!tokenInfo || !_isAddr(tokenInfo.address)) return { ok: false, reason: 'Unknown token ' + token };
 
-    if (typeof provider?.send === 'function' && window.AgentFinance &&
+    if (!immediate && typeof provider?.send === 'function' && window.AgentFinance &&
         Number(await provider.send('eth_chainId',[])) !== ARC_CHAIN_ID) return {ok:false,reason:'Provider network mismatch'};
     var transfers = [];
     var total = 0;
@@ -489,23 +489,31 @@
       }
     } catch(e){}
 
-    var net;
-    try { net = await _getNetworkWithRetry(provider); } catch(e){ return { ok: false, reason: 'RPC unavailable: ' + (e.message || 'network error'), transient: true }; }
-    if (net && Number(net.chainId) !== ARC_CHAIN_ID) {
-      return { ok: false, reason: 'Wrong chain: expected Arc Mainnet (' + ARC_CHAIN_ID + '), got ' + Number(net.chainId) };
-    }
-
-    if (sched.type === 'payment' || sched.type === 'multisend' || sched.type === 'swap') {
+    let snapshot;
+    if(immediate){
       try {
-        var erc20 = new E.Contract(tokenInfo.address, ['function balanceOf(address) view returns (uint256)'], provider);
-        var bal = await erc20.balanceOf(agentAddr);
-        var balanceText = E.formatUnits(bal, tokenInfo.decimals);
-        if (bal < _toRawAmount(total,token)) {
-          return { ok: false, reason: 'Circle AI Smart Wallet balance ' + balanceText + ' ' + token + ' < required ' + total + ' ÔÇö fund the Circle AI Smart Wallet' };
-        }
-      } catch(e){ return { ok: false, reason: 'Balance check failed: ' + (e.message || 'read error').substring(0, 80) }; }
-    }
+        snapshot=await window.AIWallet.paymentBalance(agentAddr,token,provider,tokenInfo);
+        if(snapshot.raw<_toRawAmount(total,token))return {ok:false,reason:'Insufficient wallet balance'};
+      }catch(e){return {ok:false,reason:e.message,balanceRead:true};}
+    }else{
+      var net;
+      try { net = await _getNetworkWithRetry(provider); } catch(e){ return { ok: false, reason: 'RPC unavailable: ' + (e.message || 'network error'), transient: true }; }
+      if (net && Number(net.chainId) !== ARC_CHAIN_ID) {
+        return { ok: false, reason: 'Wrong chain: expected Arc Mainnet (' + ARC_CHAIN_ID + '), got ' + Number(net.chainId) };
+      }
 
+      if (sched.type === 'payment' || sched.type === 'multisend' || sched.type === 'swap') {
+        try {
+          var erc20 = new E.Contract(tokenInfo.address, ['function balanceOf(address) view returns (uint256)'], provider);
+          var bal = await erc20.balanceOf(agentAddr);
+          var balanceText = E.formatUnits(bal, tokenInfo.decimals);
+          if (bal < _toRawAmount(total,token)) {
+            return { ok: false, reason: 'Circle AI Smart Wallet balance ' + balanceText + ' ' + token + ' < required ' + total + ' ÔÇö fund the Circle AI Smart Wallet' };
+          }
+        } catch(e){ return { ok: false, reason: 'Balance check failed: ' + (e.message || 'read error').substring(0, 80) }; }
+      }
+
+    }
     let terms;
     if (sched.intentId && sched.type==='payment' && transfers.length===1 && window.AgentFinance?.estimateTransfer) {
       try {
@@ -515,7 +523,7 @@
           const it=window.AIWallet.immediateIntent(sched);
           if(!it)return {ok:false,reason:'Payment changed'};
           try{
-            const estimate=await window.AgentFinance.estimateTransfer(provider,agentAddr,tokenInfo.address,
+            const estimate=await window.AgentFinance.estimateTransfer(snapshot.provider,agentAddr,tokenInfo.address,
               transfers[0].to,_toRawAmount(total,token));
             terms=window.AgentFinance.fitTransfer(estimate,it.gasCeiling);
           }catch(e){
@@ -530,7 +538,7 @@
     var maxFeeWei = terms?.price ?? E.parseUnits(MAX_FEE_GWEI, 'gwei');
     var txCount = Math.max(1, transfers.length);
     try {
-      var native = await provider.getBalance(agentAddr);
+      var native = snapshot?.native ?? await provider.getBalance(agentAddr);
       var gasBudget = terms?.cost ?? maxFeeWei * BigInt(TX_GAS_LIMIT) * BigInt(txCount);
       const reserve = sched.intentId && window.AIWallet ? window.AgentFinance.atomic(AIWallet._getGasCfg().minReserve,18) : 0n;
       const draw = token === 'USDC' ? _toRawAmount(total,token)*10n**12n : 0n;
@@ -546,7 +554,7 @@
       if (!pre || !pre.ok) return { ok: false, reason: (pre && pre.reason) || 'Pre-execution validation failed' };
     }
 
-    return { ok: true, auth: auth, transfers: transfers, token: token, tokenInfo: tokenInfo, total: total, underlyingOp: underlyingOp };
+    return { ok: true, auth: auth, transfers: transfers, token: token, tokenInfo: tokenInfo, total: total, underlyingOp: underlyingOp, readProvider:snapshot?.provider };
   }
 
   /* ÔöÇÔöÇ Simulation: real eth_call for every transfer before broadcast ÔöÇÔöÇ */
@@ -960,12 +968,50 @@
     return _runSchedule(sched);
   }
 
-  async function _runSchedule(sched){
+  // Phase before any hold or submission. Only a click can resume this
+  // occurrence. Timers and stale tabs cannot replay it.
+  function waitBalance(key,reason){
+    ledger[key]={status:'balance_pending',reason,ts:Date.now()};
+    _saveLedger();
+    return {status:'balance_pending',reason};
+  }
+  async function resumePayment(id,cancel=false){
+    const row=_engine()?.getById(id);
+    if(!row?.immediatePayment||!window.AIWallet.immediateIntent(row))return;
+    const run=()=>{
+      const key=_execKey(row);
+      _ledgerRefresh();
+      if(_inFlight[key]||ledger[key]?.status!=='balance_pending'||!window.AIWallet.immediateIntent(row)||
+        !isEligible(_engine().getById(id))||_isEmergencyStopped())return;
+      if(!cancel)return _runSchedule(row,true);
+      ledger[key]={status:'cancelled',reason:'Cancelled before submission',ts:Date.now()};
+      _saveLedger();
+      window.AIWallet.cancelIntent(row.intentId);
+    };
+    return window.navigator?.locks?navigator.locks.request('aiw-permission:'+row.scope,run):run();
+  }
+  // Only the individually reviewed order can cross the asynchronous
+  // authorization boundary. Document and recurring execution stay separate.
+  function scheduledPaymentCurrent(sched,v){
+    const row=_engine()?.getById(sched.id);
+    if(!row||row.status!=='Active'||row.scope!==window.AgentFinance.scope()||row.agentAddress!==_agentIdentityAddr()||
+      row.intentId!==sched.intentId||row.authId!==v.auth.id||row.address!==v.transfers[0].to||
+      row.amount!==v.total||row.token!==v.token||row.network!==sched.network||
+      row.nextRun!==sched.nextRun||!(Date.parse(row.nextRun)<=Date.now())||_isEmergencyStopped())return false;
+    const check=_authz().validateExecution({operation:'payment',scheduled:true,authId:row.authId,
+      network:'Arc Mainnet',amount:row.amount,asset:row.token,contract:v.tokenInfo.address,destination:row.address});
+    return check.valid&&check.auth?.id===row.authId;
+  }
+  async function _runSchedule(sched,retryBalance=false){
     if (sched.scope && sched.scope !== window.AgentFinance?.scope()) return {ok:false,reason:'Wallet changed'};
     var key = _execKey(sched);
     if (_inFlight[key]) return { status: 'in_flight' };
     _ledgerRefresh();
     var prior = ledger[key];
+    if(sched.immediatePayment&&prior?.status==='balance_pending'){
+      if(!retryBalance)return {status:prior.status};
+      prior=null;
+    }
     if (prior && prior.status === 'awaiting_auth') {
       if (!sched.immediatePayment && !hasScheduledAuth()) return { status: 'awaiting_auth' };
     } else if (prior && prior.status === 'submitted') {
@@ -1090,6 +1136,13 @@
 
       var v = await _validateIntent(sched, provider, agentAddr);
       if (!v.ok) {
+        if(sched.immediatePayment&&v.balanceRead){
+          if(v.reason.startsWith('Unable to verify'))return waitBalance(key,v.reason);
+          ledger[key]={status:'blocked',reason:v.reason,ts:Date.now()};
+          _saveLedger();
+          _advanceSchedule(sched,v.reason,'failed',null,{token:sched.token,amount:sched.amount});
+          return {status:'blocked',reason:v.reason};
+        }
         if (v.needsAuthorization) {
           var firstNotice = !prior || prior.status !== 'awaiting_auth';
           ledger[key] = { status: 'awaiting_auth', reason: v.reason, ts: Date.now(), attempts: attempts };
@@ -1121,6 +1174,7 @@
         return await _delegateExecution(sched, key, v, startTime);
       }
 
+      if(sched.immediatePayment&&v.readProvider)provider=v.readProvider;
       var sim = await _simulateTransfers(provider, agentAddr, v.tokenInfo, v.transfers);
       if (!sim.ok) {
         ledger[key] = { status: 'retry_pending', reason: sim.reason, ts: Date.now(), attempts: attempts, lastAttempt: Date.now() };
@@ -1146,13 +1200,18 @@
         return msRes;
       }
 
+      // A retryable read is still preflight. Open the individual queue
+      // item only once the ledger has a durable submission marker.
       var task = null;
-      try {
-        if (typeof ExecutionQueue !== 'undefined') {
-          task = ExecutionQueue.enqueue({ type: 'scheduled', operation: 'scheduled:' + sched.type, amount: v.total, asset: v.token, destination: v.transfers.length === 1 ? v.transfers[0].to : v.transfers.length + ' recipients' });
-          ExecutionQueue.updateStatus(task.id, 'running');
-        }
-      } catch(e){}
+      function openTask(){
+        try {
+          if (typeof ExecutionQueue !== 'undefined') {
+            task = ExecutionQueue.enqueue({ type: 'scheduled', operation: 'scheduled:' + sched.type, amount: v.total, asset: v.token, destination: v.transfers.length === 1 ? v.transfers[0].to : v.transfers.length + ' recipients' });
+            ExecutionQueue.updateStatus(task.id, 'running');
+          }
+        } catch(e){}
+      }
+      if(!sched.immediatePayment)openTask();
 
       ledger[key] = { status: 'executing', ts: Date.now(), attempts: attempts };
       _saveLedger();
@@ -1194,6 +1253,7 @@
               destination:v.transfers[i].to,contract:v.tokenInfo.address,network:'Arc Mainnet'});
           }catch(e){
             if(sched.scope !== window.AgentFinance?.scope())return {status:'interrupted'};
+            if(e.message.startsWith('Unable to verify your wallet balance'))return waitBalance(key,e.message);
             ledger[key]={status:'blocked',reason:e.message,ts:Date.now()};
             _saveLedger();
             _advanceSchedule(sched,e.message,'failed',null,{token:v.token,amount:v.total});
@@ -1213,6 +1273,7 @@
         }
         if (eng0 && typeof eng0.updateExecutionClaim === 'function') eng0.updateExecutionClaim(key, 'agent_schedule_executor', { status: 'execution_unknown', nonce: prep.nonce });
 
+        if(sched.immediatePayment)openTask();
         // 3. Sign + broadcast. On throw the outcome is AMBIGUOUS — reconcile, never blind-retry.
         var txHash;
         try {
@@ -1223,7 +1284,9 @@
           txHash = await _signAndSend(signer, provider, prep.rawTx, {
             scope: sched.scope,
             checkPermission:sched.immediatePayment ? ()=>!!window.AIWallet.immediateIntent(sched) &&
-              !_isEmergencyStopped() && _authz().checkHold(v.auth.id,key) : undefined,
+              !_isEmergencyStopped() && _authz().checkHold(v.auth.id,key) :
+              sched.intentId&&sched.createdBy==='aiwallet'&&sched.authId&&sched.type==='payment'&&
+              sched.calendar?.freq==='once'&&v.transfers.length===1 ? ()=>scheduledPaymentCurrent(sched,v) : undefined,
             operation: 'payment',
             executionId: key,
             amount: String(v.transfers[i].amount),
@@ -1993,7 +2056,7 @@
     getDueSchedules: getDueSchedules,
     isEligible: isEligible,
     hasScheduledAuth: hasScheduledAuth,
-    getExecutionLog: getExecutionLog,
+    resumePayment, getExecutionLog: getExecutionLog,
     getNotifications: getNotifications,
     setAutoEnabled: setAutoEnabled,
     isAutoEnabled: isAutoEnabled,

@@ -12,7 +12,8 @@
   const allowed=value=>value??'No cap';
   const reason=r=>r?.checks?.filter(c=>!c.passed).map(c=>c.name+' · '+c.reason).join(' / ')||r?.reason;
   let draft=null, ticket=0, monitor=null;
-  const isCurrent=context=>context===draft && context?.current() && context.scope===F.scope();
+  const isCurrent=context=>context===draft && context?.current() && context.scope===F.scope() &&
+    context.session===w.AuthManager?.getSessionToken?.();
   // Nodes live in the conversation only while in use. The controller owns
   // the callback for this particular render. Nothing executable is serialized.
   const contexts=new WeakMap();
@@ -117,13 +118,16 @@
       ' diário · '+(r.uses??'Sem limite de')+' operações · '+r.pending+' pendentes';
     return allowed(r.total)+' total · '+allowed(r.daily)+' daily · '+(r.uses??'Unlimited')+' transactions · '+r.pending+' pending';
   }
+  function scheduleUntil(d){
+    return Date.parse(d.calendar.startAt)+3600000;
+  }
   function form(a,d,preset){
     const scoped=!!preset;
     const values=a||preset;
     const selected=(name,items,list)=>'<fieldset><legend>'+name+'</legend>'+items.map(x=>
       '<label><input name="'+name+'" type="checkbox" value="'+x+'" '+(list.includes(x)?'checked':'')+'> '+x+'</label>').join(' ')+'</fieldset>';
     const input=(name,title,value='',type='text')=>'<label>'+title+'<input class="cinput" name="'+name+'" type="'+type+'" value="'+safe(value)+'"></label>';
-    const until=new Date(a?.expiresAt>Date.now()?a.expiresAt:preset?.expiresAt>Date.now()?preset.expiresAt:Date.now()+86400000);
+    const until=new Date(a?.expiresAt>Date.now()?a.expiresAt:preset?.expiresAt>Date.now()?preset.expiresAt:d?.calendar?scheduleUntil(d):Date.now()+86400000);
     const time=new Date(+until-until.getTimezoneOffset()*60000).toISOString().slice(0,16);
     const tokens=values?.allowedTokens||[d?.token||'USDC'];
     return '<form><b>'+(a?'Review permission':'New permission')+'</b><div class="ap-grid">'+
@@ -133,7 +137,7 @@
       input('maxPerTx','Maximum per transaction',values?values.maxPerTx:d?.amount)+input('maxUses','Maximum transactions',values?.mode==='once'?'':values?.maxUses,'number')+
       input('maxSpending','Total spending limit',values?values.maxSpending||'':d?.amount)+input('dailyLimit','Daily spending limit',a?.dailyLimit)+'</div>'+
       '<p>Limits use token units shared across selected assets. Blank means no cap. One-time permits allow one transaction. Wallet policies still apply.</p>'+
-      selected('Tokens',['USDC','EURC','cirBTC'],tokens)+selected('Operations',ops,values?.allowedOperations||['payment'])+
+      selected('Tokens',['USDC','EURC','cirBTC'],tokens)+selected('Operations',ops,values?.allowedOperations||(d?.calendar?['payment','scheduled']:['payment']))+
       input('networks','Allowed source networks · comma-separated',values?.allowedNetworks.join(', ')||'Arc Mainnet')+
       input('recipients',scoped?'Recipients · reviewed document':'Recipients · comma-separated addresses or * for any',values?.allowedRecipients.join(', ')||d?.recipient?.address)+
       (w.AgentSync?.remote()?'<p>Circle payments use account limits. Other operations retain their local permissions.</p>':'')+
@@ -196,7 +200,8 @@
         '<b>Payment Authorization</b><div data-result role="status">'+safe(notice)+'</div><div data-body>'+
         '<div class="ap-grid">'+field('Source','Circle AI Smart Wallet · '+address)+field('Network','Arc Mainnet')+
         field('Amount',ctx.d.amount+' '+ctx.d.token)+field('Recipient',ctx.d.recipient.address)+
-        field('Permission','One-time payment')+field('Maximum amount',ctx.d.amount+' '+ctx.d.token)+field('Transactions','1')+'</div>'+
+        field('Permission',ctx.d.calendar?'Payment + Scheduled · One transaction':'One-time payment')+
+        (ctx.d.calendar?field('Permission expires',date(scheduleUntil(ctx.d)))+field('Scheduled for',timing(ctx.d.calendar)):'')+field('Maximum amount',ctx.d.amount+' '+ctx.d.token)+field('Transactions','1')+'</div>'+
         action('authorize','Authorize Payment',true)+action('close','Cancel')+action('new','Advanced options')+'</div>':
         '<b>Permission Center</b> '+action('close','Close')+
         field('Circle AI Smart Wallet · Arc Mainnet',address)+'<div data-result role="status">'+safe(notice)+'</div>'+
@@ -261,7 +266,8 @@
         if(cmd==='authorize'&&ctx){
           const d=ctx.d;
           return save({mode:'once',maxUses:1,allowedRecipients:[d.recipient.address],allowedNetworks:['Arc Mainnet'],
-            allowedTokens:[d.token],allowedOperations:['payment'],maxSpending:d.amount,maxPerTx:d.amount,dailyLimit:null});
+            allowedTokens:[d.token],allowedOperations:d.calendar?['payment','scheduled']:['payment'],
+            ...(d.calendar?{expiresAt:scheduleUntil(d)}:{}),maxSpending:d.amount,maxPerTx:d.amount,dailyLimit:null});
         }
         if(cmd.startsWith('revoke')){
           const a=records[Number(cmd.slice(6))];
@@ -308,6 +314,8 @@
               delete d.pendingGrant;
               return false;
             }
+            if(d.calendar&&(!rules.allowedOperations.includes('scheduled')||!(rules.expiresAt>Date.parse(d.calendar.startAt))))
+              throw Error('Include Scheduled and choose an expiration after the scheduled time.');
             if(!rules.allowedOperations.includes('payment')||!rules.allowedTokens.includes(d.token)||
               !rules.allowedNetworks.includes('Arc Mainnet')||!rules.allowedRecipients.some(a=>a==='*'||a.toLowerCase()===d.recipient.address.toLowerCase()))
               throw Error('Include this payment, asset, network and recipient.');
@@ -392,11 +400,13 @@
   }
 
   function status(it,entry){
+    if(!entry&&it?.schedId)entry=w.AgentScheduleExecutor?.getExecutionLog?.(Infinity).find(v=>v.scheduleId===it.schedId);
     const hash=[it?.txHash,entry?.txHash].find(x=>/^0x[a-f0-9]{64}$/i.test(x));
-    const conflict=hash&&entry?.txHash&&hash.toLowerCase()!==String(entry.txHash).toLowerCase();
+    // A pending:<occurrence> lookup key is never a transaction hash.
+    const conflict=hash&&entry?.txHash&&!String(entry.txHash).startsWith('pending:')&&hash.toLowerCase()!==String(entry.txHash).toLowerCase();
     if(conflict)return {state:'Pending verification',confirmed:false};
     const confirmed=it?.status==='executed' && it.confirmed===true && hash===it.txHash && !!hash;
-    const state=confirmed?'Confirmed':it?.status==='expired'?'Expired':it?.status==='cancelled'?'Cancelled':
+    const state=confirmed?'Confirmed':entry?.status==='cancelled'?'Cancelled':entry?.status==='balance_pending'?'Balance verification pending':it?.status==='expired'?'Expired':it?.status==='cancelled'?'Cancelled':
       ['failed','reverted','rejected'].includes(it?.status)||['blocked','failed'].includes(entry?.status)?'Failed':
       hash?'Submitted · Pending confirmation':entry?.status==='execution_unknown'||entry?.status==='submitted'?
       'Pending confirmation · Submission not yet verified':entry?.status==='awaiting_auth'?'Authorization required':
@@ -459,9 +469,10 @@
       const entry=it?.schedId && w.AgentScheduleExecutor?.getExecutionLog(Infinity).find(v=>v.scheduleId===it.schedId);
       const {state,hash,confirmed}=status(it,entry);
       const detail=it?.status==='executed'?'':entry?.reason||reason(it)||'';
+      const waiting=entry?.status==='balance_pending'&&!confirmed;
       const content=field('Execution status',state)+(it?field(it.amount+' '+it.token+' · Arc Mainnet',it.to):'')+
         safe(detail)+(hash?'<a target="_blank" rel="noopener noreferrer" href="https://explorer.arc.io/tx/'+hash+'">View on Explorer</a>':'')+
-        (!confirmed?action('refresh','Check transaction status'):'')+action('wallet','AI Smart Wallet')+action('close','Close');
+        (waiting?action('retry','Retry',true)+action('cancel','Cancel'):!confirmed&&state!=='Cancelled'?action('refresh','Check transaction status'):'')+action('wallet','AI Smart Wallet')+action('close','Close');
       const next=document.createElement('template');
       next.innerHTML=content;
       if(panel.innerHTML!==next.innerHTML){
@@ -478,6 +489,15 @@
       }
       panel.onclick=async e=>{
         const cmd=e.target.dataset.action;
+        if(waiting&&!checking&&(cmd==='retry'||cmd==='cancel')){
+          if(scope!==F.scope()||panel.dataset.intent!==id)return;
+          checking=true;
+          clearTimeout(monitor);
+          panel.textContent='Checking payment status…';
+          try{await w.AgentScheduleExecutor.resumePayment(it.schedId,cmd==='cancel');}
+          catch{if(scope===F.scope()&&panel.dataset.intent===id)panel.textContent='Check the current wallet status.';}
+          finally{checking=false;if(scope===F.scope()&&panel.dataset.intent===id)refresh();}
+        }
         if(cmd==='refresh' && !checking){
           checking=true;
           e.target.disabled=true;
@@ -496,6 +516,31 @@
     refresh();if(panel.closest('#aut-messages'))reveal(panel);
   }
 
+  function timing(c){
+    const at=new Date(c.startAt);
+    return at.toLocaleDateString('en-US',{year:'numeric',month:'long',day:'numeric',timeZone:c.zone})+' · '+
+      at.toLocaleTimeString('en-GB',{timeZone:c.zone,hour:'2-digit',minute:'2-digit',...(at.getUTCSeconds()?{second:'2-digit'}:{})})+' · '+c.zone;
+  }
+  function scheduled(d,anchor){
+    const it=w.AIWallet.getIntents().find(it=>it.id===d.submitted&&it.scope===F.scope());
+    const record=it?.schedId&&ScheduleEngine.getById(it.schedId);
+    if(!record||!d.calendar||record.scope!==F.scope()||record.intentId!==it.id||record.authId!==it.authId||record.immediatePayment||
+       record.address!==d.recipient.address||record.token!==d.token||record.amount!==d.amount||
+       record.calendar?.startAt!==d.calendar.startAt||record.freq!=='once')return false;
+    const panel=byId('aut-payment');
+    placeAfter(panel,anchor);
+    panel.innerHTML='<b>Payment Scheduled</b>'+field('Recipient',d.recipient.name||d.recipient.address)+
+      field('Amount',d.amount+' '+d.token)+field('Scheduled for',timing(record.calendar))+
+      field('Schedule status',record.status)+action('view','View Schedule',true);
+    panel.onclick=e=>{
+      if(e.target.dataset.action!=='view'||record.scope!==F.scope())return;
+      w.showPage('schedule');w.schSetFilter('all');
+      const row=byId('sch-menu-'+record.id)?.closest('tr');
+      if(row){row.tabIndex=-1;row.focus({preventScroll:true});row.scrollIntoView({block:'center'});}
+    };
+    reveal(panel);
+    return true;
+  }
   function summary(d,r,address){
     const a=r.permission?.valid?r.permission.auth:null,allow=a&&r.permission.allowance,b=r.funds,g=r.estimate;
     const digits=F.units[d.token], fmt=n=>F.format(n,digits)+' '+d.token, gas=n=>F.format(n,18)+' USDC';
@@ -514,21 +559,25 @@
         if(native>0n)missing.push(gas(native));
       }
     }
-    return '<b>Review · '+(ready?'Authorized':r.permission?.valid?'Check payment':'Authorization required')+'</b>'+
-      '<div class="ap-grid">'+field('Source wallet · Circle',address)+field('Destination',d.recipient.address)+
-      field('Network / Execution mode','Arc Mainnet · 5042 / Immediate')+field('Amount',fmt(value))+
+    return '<b>'+(d.calendar?'Scheduled Payment':'Payment')+' Review · '+(ready?'Authorized':r.permission?.valid?'Check payment':'Authorization required')+'</b>'+
+      '<div class="ap-grid">'+field('From','Circle AI Smart Wallet')+(d.recipient.name?field('Recipient',d.recipient.name):'')+field('Destination',d.recipient.address)+
+      field('Network / Execution mode','Arc Mainnet · 5042 / '+(d.calendar?'One-time':'Immediate'))+field('Amount',fmt(value))+
+      (d.calendar?field('Scheduled for',timing(d.calendar)):'')+
+      field('Estimated gas',g&&gas(g.estimated))+field('Network fee budget',g&&gas(g.cost))+
+      field('Estimated total incl. margin',cost)+field('Available to send · maximum before limits',b&&g&&fmt(b.available))+
+      (missing.length?field('Additional balance needed',missing.join(' + ')):'')+'</div>'+
+      (d.calendar?'<p>Keep this browser online, signed in and auto-execution enabled. Balance, fees and permission are checked again when due. No funds are reserved now.</p>':'')+
+      '<details'+(!ready?' open':'')+'><summary>View details</summary><div class="ap-grid">'+field('Source wallet · Circle',address)+
       field('Total balance',b&&fmt(b.raw))+field('Operational balance',b&&fmt(b.raw-b.allocated>=0n?b.raw-b.allocated:0n))+
       field('Reserved balance',b&&fmt(b.allocated)+' + '+gas(b.reserve)+' floor')+
-      field('Estimated gas',g&&gas(g.estimated))+field('Network fee budget',g&&gas(g.cost))+
-      field('Applicable fees','Direct transfer · network only')+field('Estimated total incl. margin',cost)+
-      field('Available to send · maximum before limits',b&&g&&fmt(b.available))+
-      (missing.length?field('Additional balance needed',missing.join(' + ')):'')+
+      field('Applicable fees','Direct transfer · network only')+
       field('Remaining available',b&&g&&b.available>=value?fmt(b.available-value):null)+
       (a?field('Available allowance',allow && allowance(a))+field('Scope',(a.allowedOperations?.length?a.allowedOperations.join(', '):w.AgentAuthorization.fmtAllowedOps(a))+' · '+a.allowedTokens.join(', '))+
-      field('Expiration',date(a.expiresAt)):'')+'</div>'+
+      field('Expiration',date(a.expiresAt)):'')+'</div></details>'+
       field('Execution status',!a&&r.permission?.auth?.automationId?'No applicable individual payment permission.':reason(r)||'Review · Not submitted')+
-      (ready?action('confirm','Confirm & Execute',true):'')+(!r.permission?.valid||ready?action('permissions',ready?'Review permission':'Authorization options'):'')+
-      action('refresh','Refresh balance')+action('reserve','Adjust gas reserve')+action('close','Close review')+
+      (ready?action('confirm',d.calendar?'Confirm & Schedule':'Confirm & Execute',true):'')+(!r.permission?.valid||ready?action('permissions',ready?'Review permission':'Authorization options'):'')+
+      (d.calendar?action('date','Edit date'):'')+action('amount','Edit amount')+action('recipient','Change recipient')+
+      action('refresh','Refresh balance')+action('reserve','Adjust gas reserve')+action('close',r.permission?.valid?'Cancel':'Close review')+
       '<div data-reserve hidden><label>Additional USDC to keep after gas · blank for automatic<input class="cinput" inputmode="decimal" value="'+
       safe(w.AIWallet._getGasCfg().customReserve?F.format(b?.reserve??F.atomic(w.AIWallet._getGasCfg().minReserve,18),18):'')+'"></label>'+
       action('save','Save reserve')+'</div><div data-error role="alert"></div>';
@@ -549,8 +598,10 @@
     placeAfter(panel,ctx.anchor);
     delete panel.dataset.intent;
     panel.onclick=null;
+    const reading=byId('aut-messages'),scrollTop=reading?.scrollTop;
     panel.textContent=confirm?'Processing · Verifying permission and network costs…':'Review · Checking your Circle wallet and fees…';
-    const opts={token:d.token,amount:d.amount,to:d.recipient.address,manualConfirmation:true};
+    const opts={token:d.token,amount:d.amount,to:d.recipient.address,manualConfirmation:true,
+      ...(d.calendar?{startAt:d.calendar.startAt,calendar:d.calendar}:{})};
     try{
       const address=await wallet(ctx.scope);
       await ctx.revalidate();
@@ -559,19 +610,22 @@
         throw Error('Permission synchronization failed. Retry before continuing.');
       if(!current())return;
       if(confirm){ctx.grant=confirm.authId;ctx.previous=confirm.gasCeiling;}
-      const check=await w.AIWallet.reviewPayment({...opts,authId:ctx.grant,gasCeiling:ctx.previous});
+      const check=await w.AIWallet.reviewPayment({...opts,authId:ctx.grant,gasCeiling:d.calendar?undefined:ctx.previous});
+      if(!current())return;
+      await ctx.revalidate();
       if(!current())return;
       if(check.permission?.valid){
         ctx.grant=check.permission.auth.id;
         d.paymentReview={rev:d.rev,grant:ctx.grant,previous:ctx.previous};
       }
       d.lastCheck=reason(check)||null;
+      ctx.observed?.(check.valid?'Reviewed':check.balanceRetry?'Balance unavailable':'Review needed');
       ctx.save();
       if(confirm && check.valid && check.estimate && check.permission?.valid && confirm.authId===check.permission.auth.id){
         const key='autonoma:'+d.id;
         const existing=w.AIWallet.getIntents().find(it=>it.callId===key);
-        const retryLocal=existing?.status==='rejected' && !existing.schedId;
-        const id=w.AIWallet.submitIntent({...opts,...confirm,op:'payment',executionMode:'instant',network:'Arc_Mainnet',
+        const retryLocal=['rejected','interrupted'].includes(existing?.status) && !existing.schedId;
+        const id=w.AIWallet.submitIntent({...opts,...confirm,op:'payment',executionMode:d.calendar?'scheduled':'instant',network:'Arc_Mainnet',
           freq:'once',source:'autonoma',idempotencyKey:key});
         if(!id)throw Error('Check for an existing request in AI Smart Wallet before retrying.');
         // Persist the accepted request before awaiting validation. A tab
@@ -580,7 +634,7 @@
         ctx.save();
         const validated=await w.AIWallet.whenValidated(id);
         if(!current())return;
-        if((validated?.status==='approved' || retryLocal && validated?.status==='rejected') &&
+        if((validated?.status==='approved' || retryLocal && ['rejected','interrupted'].includes(validated?.status)) &&
             !validated.schedId && validated.authId===confirm.authId && validated.gasCeiling===confirm.gasCeiling)
           await w.AIWallet.executeIntent(id);
         if(!current())return;
@@ -590,23 +644,38 @@
           return review(ctx,null,d.lastCheck||'Permission changed. Review the transaction.');
         }
         ctx.save();
+        if(d.calendar){
+          // A competing tab may still be finishing this exact handoff.
+          // Wait for its persisted record without submitting again.
+          if(!scheduled(d,ctx.anchor)){
+            ctx.awaitingSchedule=id;
+            panel.textContent='Check Schedule and Smart Wallet for the existing request. No payment confirmed.';
+          }
+          return;
+        }
         track(id);
         return;
       }
-      const rpc=check.checks.some(c=>!c.passed&&(
+      const rpc=check.balanceRetry||check.checks.some(c=>!c.passed&&(
         c.name==='Gas estimate'&&/unavailable/i.test(c.reason)||/balance unavailable/i.test(c.reason)));
-      const updated=check.estimate?.overBudget&&check.permission?.valid&&check.checks.every(c=>c.passed||c.name==='Gas estimate');
+      const updated=!d.calendar&&check.estimate?.overBudget&&check.permission?.valid&&check.checks.every(c=>c.passed||c.name==='Gas estimate');
       const pinned=ctx.grant&&!check.permission?.valid;
       panel.innerHTML=(notice?'<p role="status">'+safe(notice)+'</p>':'')+
-        (rpc?field('Payment review',retryFee)+action('refresh','Retry')+action('close','Cancel'):
+        (rpc?field('Payment review',check.balanceRetry?'Unable to verify your wallet balance. Please try again.':retryFee)+action('refresh','Retry')+action('close','Cancel'):
          updated?feeCard(d,ctx.previous,check.estimate.cost):summary(d,check,address)+
            (pinned?action('choose','Review other eligible permissions'):''));
 
-      reveal(panel);
+      if(!reading||Math.abs(reading.scrollTop-scrollTop)<24||reading.scrollHeight-reading.scrollTop-reading.clientHeight<64)reveal(panel);
       panel.onclick=e=>{
         if(!current())return;
         const cmd=e.target.dataset.action;
-        if(cmd==='close')clear();
+        if(cmd==='close'){clear();if(rpc||check.permission?.valid)ctx.cancel?.();return;}
+        if(['date','amount','recipient'].includes(cmd)){
+          const input=byId('aut-input');
+          input.value=({amount:'Change the amount to ',recipient:'Change the recipient to ',date:'Schedule this payment for '})[cmd];
+          input.focus({preventScroll:true});
+          return;
+        }
         if(cmd==='choose'&&pinned){delete ctx.grant;return review(ctx,null,'Check the newly selected permission.');}
         if(cmd==='confirm' && (check.valid||updated) && check.estimate && check.permission?.valid)
           review(ctx,{authId:check.permission.auth.id,gasCeiling:!updated&&ctx.previous||String(check.estimate.cost)});
@@ -642,14 +711,14 @@
     }
   }
   function eligible(d){
-    if(d?.op!=='payment'||!d.recipient?.address||d.source!==5042||d.calendar||d.submitted||d.simulation||d.wallet==='personal')return false;
+    if(d?.op!=='payment'||!d.recipient?.address||d.source!==5042||d.calendar&&d.calendar.freq!=='once'||d.submitted||d.simulation||d.wallet==='personal')return false;
     try{
-      return !!w.AgentAuthorization?.preview({single:true,operation:'payment',amount:d.amount,
+      return !!w.AgentAuthorization?.preview({single:true,scheduled:!!d.calendar,startAt:d.calendar?.startAt,operation:'payment',amount:d.amount,
         asset:d.token,network:'Arc Mainnet',destination:d.recipient.address,
         contract:w.CHAIN_REGISTRY?.[d.source]?.tokens?.[d.token]?.address}).valid;
     }catch{return false;} // A partial draft still needs the original manual review.
   }
-  w.AgentPayment={eligible,wallet,remaining,availability,review,open,clear,track,requestFee,status,allowance,inlineActive,dismissDocument,reveal};
+  w.AgentPayment={eligible,scheduled,wallet,remaining,availability,review,open,clear,track,requestFee,status,allowance,inlineActive,dismissDocument,reveal};
   function identity(){
     const entry=contexts.get(byId('aut-permissions'));
     const active=entry||draft;
@@ -659,5 +728,10 @@
   }
   w.addEventListener('autonoma:identity',identity);
   w.addEventListener('agent:identity',identity);
-  w.addEventListener('storage',e=>{if(e.key?.includes('agent_auth')&&draft&&!inlineActive())clear();});
+  w.addEventListener('storage',e=>{
+    if(e.key?.includes('agent_auth')&&draft&&!inlineActive())clear();
+    const ctx=draft,id=ctx?.awaitingSchedule;
+    if(id&&ctx.scope===F.scope()&&ctx.session===w.AuthManager?.getSessionToken?.()&&
+       ctx.d.submitted===id&&ctx.tracking?.(id)&&scheduled(ctx.d,ctx.anchor))delete ctx.awaitingSchedule;
+  });
 })(window);
