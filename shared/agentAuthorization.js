@@ -341,6 +341,28 @@
     invalidateExpired();
     return evaluate(opts,candidates(opts));
   }
+  // Final schedule checks cannot rely on a storage event arriving first.
+  function occurrencePending(key){
+    const local=JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
+    return holds.has(key)||!Array.isArray(local)||local.concat(projected()).some(g=>
+      Object.hasOwn(g.holds||{},key)||Object.hasOwn(g.settled||{},key));
+  }
+  // At broadcast, count other reservations, but never charge this exact
+  // occurrence twice against the remaining allowance or transaction count.
+  function scheduledHold(opts,key){
+    const local=JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
+    const grant=local.find(g=>g.id===opts.authId),hold=grant?.holds?.[key];
+    if(!hold||hold.operation!=='payment'||hold.amount!==opts.amount)return {valid:false};
+    const pending={...grant.holds};
+    delete pending[key];
+    return evaluate(opts,[{...grant,holds:pending}]);
+  }
+  function scheduleCheck(opts){
+    const list=delegated()||window.AgentSync?.required?.()?candidates(opts):
+      JSON.parse(localStorage.getItem(scopedKey(AUTH_KEY))||'[]');
+    if(occurrencePending(opts.occurrence))throw Error('Check pending payment status.');
+    return evaluate(opts,list.map(g=>({...g})));
+  }
   function preview(opts){
     return evaluate(opts,candidates(opts).map(a=>({...a})));
   }
@@ -689,7 +711,7 @@
 
   window.AgentAuthorization = {
     createAuthorization:createAuthorization,
-    reviewedPermission,project,configure,normalizedGrant,preview,reserve,settle,checkHold,
+    reviewedPermission,project,configure,normalizedGrant,preview,occurrencePending,scheduleCheck,scheduledHold,reserve,settle,checkHold,
     revokeAuthorization:revokeAuthorization,
     revokeAll:revokeAll,
     validateExecution:validateExecution,

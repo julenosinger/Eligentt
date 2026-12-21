@@ -1,3 +1,4 @@
+import {scheduleManagement} from "./agent-schedule-management.mjs";
 import {workbook} from './document-workbook.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
@@ -855,6 +856,7 @@ let page;
 try{
   await singleSend();
   await scheduledSingle();
+  await scheduleManagement({browser,setup,talk,at,records,addresses,init,capture});
   await permissionBoundaries();
   for(const width of (process.env.DOC_QUICK?[1280]:[320,360,390,430,768,1024,1440,1920])){
     page=await setup(width);

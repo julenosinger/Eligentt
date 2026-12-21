@@ -45,6 +45,7 @@ export const TRUSTED_SYSTEM_PROMPT = [
   'Never state that an action was performed. Only the application can show a verified receipt. A source receipt cannot confirm the destination.',
   'Do not invent amounts, fees, dates or available funds. Ask for only the missing field. Capital Hub and Circle balances may overlap.',
   '11. A single payment can be immediate or scheduled once. Preserve a missing date or time for clarification. Distinguish a draft edit or cancellation from a request for a new payment. Keep payroll, recurring payments and document batches separate. Contact resolution and confirmation belong to the application.',
+  'For SCHEDULE_CLARIFICATION return one intent label only: list, details, history, edit, pause, resume, cancel, now, other. Never choose a record, supply financial terms, claim a change or call a tool in classification. Existing schedules can be managed only through an explicit in-app review.',
   'For a PAYMENT_CLARIFICATION request, classify the redacted phrase using exactly one word from immediate, scheduled, edit, cancel, other. Reply with that word only. Never call a tool, choose a contact or infer financial details in this classification.',
 ].join('\n');
 
@@ -97,7 +98,7 @@ export const TRUSTED_TOOLS = Object.freeze([
     type: 'function',
     function: {
       name: 'schedules',
-      description: 'List the user\'s scheduled and recurring payments.',
+      description: 'Read scheduled payments by id, recipient, amount, date, time or status. Show upcoming totals by asset, most recent, history or failure. The application can propose amount, time, date, zone or recipient edits, postponement, earlier execution, pause, resume and cancellation. This read tool cannot confirm or apply changes.',
       parameters: { type: 'object', properties: {} },
     },
   },

@@ -1039,6 +1039,12 @@
     if (!ctx.current())return null;
     const lang=detect(s,chat.lang),t=translate(lang);
     ctx.lang=chat.lang=lang;
+    // A submitted draft is not editable. Resolve a separate management
+    // request against persisted schedules before attempting draft correction.
+    if(w.AgentScheduleManagement&&!quotedDiscussion(message)){
+      const response=await w.AgentScheduleManagement.respond(message,ctx,prior,t);
+      if(response||!ctx.current()||scope!==F.scope())return response;
+    }
     const recalled=w.AgentMemory?.recall(message,chat,lang);
     if(recalled)return intro(recalled);
     if(quotedDiscussion(message)){ctx.discuss?.();return null;}
@@ -1270,6 +1276,6 @@
       return html && ctx.current() && scope===F.scope()?html:notReady(t);
     }catch{return notReady(t);}
   }
-  w.AutonomaConversation=Object.freeze({networkList,quotedDiscussion,toolRead,language,detect,translate,interpret,timezone,atZone,localParts,calendar,nextOccurrence,recipient,
+  w.AutonomaConversation=Object.freeze({paymentTime,contacts,matchContact,months,weekdays,networkList,quotedDiscussion,toolRead,language,detect,translate,interpret,timezone,atZone,localParts,calendar,nextOccurrence,recipient,
     percent,parseRows,splitPayment,chainName,rowsCard,quote,render,respond,reviewable,revalidate,readBalances,activity});
 })(window);
