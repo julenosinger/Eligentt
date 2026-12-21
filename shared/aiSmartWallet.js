@@ -429,6 +429,38 @@
 
   // An explicit, already dispatched one-off payment uses ScheduleEngine as
   // transport. A timer, a recurring plan or an arbitrary schedule cannot opt in.
+  // ScheduleEngine owns the current terms after dispatch. A single write to
+  // that row commits both the revision and the audit trail. Rebuild the
+  // wallet projection after a lost acknowledgement or an interrupted write.
+  function scheduleIntent(s,repair=false){
+    if(!s||s.scope!==owner||owner!==F.scope()||s.agentAddress!==agentAddr()||
+       s.walletAddress?.toLowerCase()!==JSON.parse(F.identity())[2]||s.network!=='Arc_Mainnet')return null;
+    if(s.recipients?.length!==1||s.recipients[0].addr!==s.address||s.recipients[0].amount!==s.amount||
+       !s.advancedAt&&['Active','Paused'].includes(s.status)&&s.nextRun!==s.calendar?.startAt)return null;
+    const it=persisted(s.intentId);
+    if(!it||it.schedId!==s.id||it.scope!==owner||it.op!=='payment'||!it.manualConfirmation||
+       it.freq!=='once'||it.token!==s.token||it.network!==s.network||it.txHash||it.confirmed||
+       it.status!=='executing'||!lsLoad(K.usedNonces,{})[it.nonce])return null;
+    const v=s.scheduleHistory?.at(-1);
+    if(v&&v.version>(it.scheduleVersion||1)){
+      if(!repair||v.version>s.scheduleVersion||v.after.amount!==s.amount||v.after.address!==s.address||
+         v.after.startAt!==s.calendar?.startAt||v.after.authId!==s.authId)return null;
+      Object.assign(it,{amount:s.amount,to:s.address,authId:s.authId,scheduleVersion:v.version,
+        startAt:s.calendar.startAt,calendar:s.calendar,reviewedUsdAtoms:s.reviewedUsdAtoms||it.reviewedUsdAtoms});
+      if(s.status==='Cancelled')it.status='cancelled';
+      if(s.advancedAt)Object.assign(it,{scheduledCreatedAt:it.createdAt,executionMode:'instant',startAt:null,calendar:null,
+        createdAt:s.advancedAt,deadline:s.advancedAt+it.ttlMs,gasCeiling:s.gasCeiling});
+      const local=findIntent(it.id);
+      if(!local)return null;
+      Object.assign(local,it);
+      if(!saveIntents(local))return null;
+      return scheduleIntent(s);
+    }
+    if(v&&it.scheduleVersion!==v.version||it.authId!==s.authId||it.to!==s.address||it.amount!==s.amount||
+       (s.advancedAt?it.executionMode!=='instant':it.executionMode!=='scheduled'||it.startAt!==s.calendar.startAt))return null;
+    return it;
+  }
+
   function immediateIntent(s) {
     if(!s || !s.intentId || s.createdBy!=='aiwallet' || s.scope!==F.scope() ||
        s.type!=='payment'||s.freq!=='once'||s.recipients?.length!==1)return null;
@@ -1178,7 +1210,7 @@
       lsSave(K.usedNonces, usedNonces);
       saveIntents(it); renderExecutions();
       pushHistory({ kind: 'execution', status: 'dispatched', intentId: it.id, schedId: sched.id, op: it.op, amount: it.amount, token: it.token, amountUsd: it.reviewedUsdAtoms?Number(F.format(BigInt(it.reviewedUsdAtoms),36)):(Number(it.amount) || 0) * usdRate(it.token) });
-      notify('Intent ' + it.id + ' dispatched to Circle AI Smart Wallet executor', 'success');
+      if(!it.manualConfirmation||!it.startAt)notify('Intent ' + it.id + ' dispatched to Circle AI Smart Wallet executor', 'success');
       /* Trigger the existing scheduler tick for immediate pickup */
       if(it.manualConfirmation && !it.startAt && window.AgentScheduleExecutor?.runConfirmedPayment) {
         window.AgentScheduleExecutor.runConfirmedPayment(sched.id).catch(()=>{
@@ -1215,6 +1247,8 @@
     if (it.status === 'executed') return;
     const scheduled = existingSchedule(it);
     if (scheduled) {
+      if(ScheduleEngine.individual?.(scheduled)&&!scheduled.immediatePayment)
+        return window.autScheduleAction(scheduled.id,'cancel');
       it.schedId = scheduled.id;
       ScheduleEngine.update(it.schedId,{status:'Paused'});
       it.status = 'reconciliation_pending';
@@ -1227,6 +1261,7 @@
   function onScheduleUpdated(detail) {
     if (!detail || !detail.item) return;
     const s = detail.item;
+    if(s.scheduleHistory?.length)scheduleIntent(s,true);
     const it = intents.find(function (x) { return x.schedId === s.id; });
     if (it && ['executing','reconciliation_pending'].includes(it.status) && it.scope === owner) {
       const latestHist = s.executionHistory?.[0];
@@ -4143,7 +4178,7 @@
     VERSION: VERSION,
     /* intent engine */
     submitIntent: submitIntent,
-    changeReserve, paymentBalance, reviewPayment, immediateIntent, recheckPayment, paymentFee, renderPermissions,
+    changeReserve, paymentBalance, reviewPayment, scheduleIntent, immediateIntent, recheckPayment, paymentFee, renderPermissions,
     whenValidated,
     executeIntent: executeIntent,
     cancelIntent: cancelIntent,

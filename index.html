@@ -155,6 +155,7 @@
 <script src="/shared/agentChatView.js"></script>
 <script src="/shared/agentSync.js"></script>
 <script src="/shared/agentPayment.js"></script>
+<script src="/shared/agentScheduleManagement.js"></script>
 <script src="/shared/agentDocumentBatch.js"></script>
 <script src="/shared/agentDocumentView.js"></script>
 <style>
@@ -166,6 +167,15 @@
 #aiw-grant-extra .stg-toggle{gap:8px}
 #aiw-grant-context,#aiw-grant-status{overflow-wrap:anywhere}
 .ap-panel:empty{display:none}
+#aut-payment .sch-compare{display:grid;grid-template-columns:minmax(0,.83fr) repeat(2,minmax(0,1fr));gap:8px;padding:10px 0;line-height:1.45}
+#aut-payment .sch-compare strong{border-bottom:2px solid var(--teal)}
+#aut-payment .sch-review .btn{min-height:44px;color:var(--text);background:var(--card);border:1px solid var(--border2)}
+#aut-payment .sch-review .primary{background:var(--teal);color:#041821}
+html[data-theme="light"] #aut-messages #aut-payment .sch-review .btn.primary{color:#fff}
+#aut-payment .sch-review summary{cursor:pointer;padding:6px 0}
+#aut-payment .sch-review .sch-pick{width:100%;text-align:left;padding:8px}
+#aut-payment .sch-review details{padding:4px 0}
+#aut-payment .sch-review button:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
 #aut-messages>.ap-panel{flex:none;max-height:none;overflow:visible;width:min(682px,calc(100% - 38px));margin-left:38px}
 #aut-messages>.ap-panel input[type=checkbox]{appearance:auto;width:13px;height:13px;vertical-align:middle}
 @media(max-width:768px){#aut-messages>.ap-panel{margin-left:0;width:100%}}
@@ -39597,9 +39607,16 @@ const ScheduleEngine = (() => {
   let _claimChannel = null;
   let _claimInstanceId = 'inst_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
 
+  // Only one-time Circle orders with an original calendar use this revision.
+  // Legacy rows enter at revision 1 without any migration or write on read.
+  function individual(s) {
+    return !!(s?.intentId && s.scope && s.id==='SCH-'+s.intentId && s.createdBy==='aiwallet' &&
+      s.type==='payment' && s.freq==='once' && s.calendar?.freq==='once' &&
+      !s.documentPayment && !s.batch && !s.documentScope && s.executor!=='evm');
+  }
   function _persist(changed,removed) {
     // An unrelated edit in an older tab must never roll back a submitted row.
-    const protectedState=s=>s?.documentPayment||s?.batch;
+    const protectedState=s=>s?.documentPayment||s?.batch||(individual(s)?{version:s.scheduleVersion||1}:null);
     const disk = protectedState(changed)||removed ? JSON.parse(localStorage.getItem('arcpay_schedules')||'[]') : Store.load('schedules',[]);
     if(!Array.isArray(disk))throw Error('Check stored schedules before continuing.');
     const others = disk.filter(s=>!visible(s));
@@ -39608,7 +39625,7 @@ const ScheduleEngine = (() => {
       const prior=live.find(s=>s.id===changed.id);
       if((protectedState(prior)?.version||0)+1!==protectedState(changed).version){
         reload();
-        throw Error('Batch changed. Refresh status.');
+        throw Error(individual(changed)?'Schedule changed. Review again.':'Batch changed. Refresh status.');
       }
     }
     for(const row of live){
@@ -39626,7 +39643,13 @@ const ScheduleEngine = (() => {
       const s=_schedules[i];
       if(s.documentPayment&&s.id!==changed?.id&&!live.some(r=>r.id===s.id))_schedules.splice(i,1);
     }
-    try{Store.save('schedules', _schedules.concat(others));}
+    try{
+      Store.save('schedules', _schedules.concat(others));
+      if(individual(changed)){
+        const saved=JSON.parse(localStorage.getItem('arcpay_schedules')||'[]').find(r=>r.id===changed.id&&r.scope===changed.scope);
+        if(!saved||JSON.stringify(saved)!==JSON.stringify(changed))throw Error('Check schedule storage.');
+      }
+    }
     catch(e){reload();throw e;}
   }
 
@@ -39697,7 +39720,19 @@ const ScheduleEngine = (() => {
       if(Object.keys(changes).some(k=>!['status','agentExecution'].includes(k)))return null;
       _schedules[idx].documentPayment.version++;
     }
-    Object.assign(_schedules[idx], changes);
+    if(individual(_schedules[idx])){
+      const prior=_schedules[idx];
+      if(changes.scheduleVersion==null){
+        // Timer results and the independent auto-execution switch also
+        // invalidate an outstanding review. A bare terms update is unsafe.
+        const outcome=Array.isArray(changes.executionHistory)&&changes.executionHistory[0]?.occurrence===id+'|once';
+        const toggle=Object.keys(changes).length===1&&typeof changes.agentExecution==='boolean';
+        if(!outcome&&!toggle)return null;
+        changes={...changes,scheduleVersion:(prior.scheduleVersion||1)+1};
+      }
+      if(changes.scheduleVersion!==(prior.scheduleVersion||1)+1)throw Error('Schedule changed. Review again.');
+      _schedules[idx]={...prior,...changes};
+    }else Object.assign(_schedules[idx], changes);
     _persist(_schedules[idx]);
     _emit('UPDATED', { id: id, changes: changes, item: _schedules[idx] });
     return _schedules[idx];
@@ -39707,7 +39742,7 @@ const ScheduleEngine = (() => {
     var idx = getAll().findIndex(function(s) { return s.id === id; });
     if (idx < 0) return null;
     var sched = _schedules[idx];
-    if(sched.batch)return null;
+    if(sched.batch||individual(sched))return null;
     if(sched.documentPayment&&sched.documentPayment.items.some(AgentDocumentBatch.uncertain))return null;
     _schedules.splice(idx, 1);
     _persist(null,sched.documentPayment?sched:null);
@@ -39740,7 +39775,7 @@ const ScheduleEngine = (() => {
         return { acquired: false, reason: (c.owner === _claimInstanceId) ? 'held_self' : 'held_other', claim: c };
       }
       // Lease expired: never re-broadcast an occurrence that was already submitted.
-      if (c.txHash || c.status === 'submitted' || c.status === 'reconciling') {
+      if (c.txHash || c.status === 'submitted' || c.status === 'reconciling' || c.status === 'execution_unknown') {
         return { acquired: false, reason: 'submitted', claim: c };
       }
     }
@@ -39761,6 +39796,8 @@ const ScheduleEngine = (() => {
     };
     _execClaims[key] = claim;
     _claimsSave();
+    if(individual(getById(claim.scheduleId))&&_claimsLoad()[key]?.owner!==_claimInstanceId)
+      return {acquired:false,reason:'storage_unavailable'};
     _claimsBroadcast({ type: 'claimed', key: key, claim: claim });
     return { acquired: true, claim: claim, reason: null };
   }
@@ -39848,7 +39885,7 @@ const ScheduleEngine = (() => {
     if (changed) _persist();
   })();
 
-  return { create: create, getAll: getAll, getById: getById, update: update, remove: remove, on: on, reload: reload, claimExecution: claimExecution, renewExecutionClaim: renewExecutionClaim, updateExecutionClaim: updateExecutionClaim, releaseExecutionClaim: releaseExecutionClaim, isExecutionClaimed: isExecutionClaimed };
+  return { individual, create: create, getAll: getAll, getById: getById, update: update, remove: remove, on: on, reload: reload, claimExecution: claimExecution, renewExecutionClaim: renewExecutionClaim, updateExecutionClaim: updateExecutionClaim, releaseExecutionClaim: releaseExecutionClaim, isExecutionClaimed: isExecutionClaimed };
 })();
 
 // Legacy alias — keep global `schedules` pointing to engine data for backward compat
@@ -40294,6 +40331,7 @@ function scheduleNextDate(freq, from){
 
 // ── Execute Now (manual trigger) ──────────────────────────
 async function scheduleRun(id){
+  if(ScheduleEngine.individual(ScheduleEngine.getById(id)))return window.autScheduleAction(id,'now');
   if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var sch = ScheduleEngine.getById(id);
   if(!sch) return;
@@ -40424,6 +40462,7 @@ async function scheduleRun(id){
 // building (USDC_ABI + getChainById) and the shared ScheduleEngine execution
 // claim. NEVER uses the Agent/Circle signer and NEVER runs on the auto tick.
 async function scheduleRunEvm(id){
+  if(ScheduleEngine.individual(ScheduleEngine.getById(id)))return window.autScheduleAction(id,'now');
   if(ScheduleEngine.getById(id)?.documentPayment)return scheduleRun(id);
   if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var sched = ScheduleEngine.getById(id);
@@ -40578,6 +40617,7 @@ function schCompleteRun(txHash){
 
 // ── Execute Now (manual trigger) ──────────────────────────
 function schedulePause(id){
+  if(ScheduleEngine.individual(ScheduleEngine.getById(id)))return window.autScheduleAction(id,'toggle');
   if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var s = ScheduleEngine.getById(id);
   if(!s) return;
@@ -40609,6 +40649,7 @@ function scheduleToggleAgent(id){
 }
 
 function scheduleDelete(id){
+  if(ScheduleEngine.individual(ScheduleEngine.getById(id)))return window.autScheduleAction(id,'cancel');
   if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var s = ScheduleEngine.remove(id);
   if(!s)return toast('Check Schedule and reconcile pending transfers before removing.','warning');
@@ -40622,7 +40663,7 @@ function scheduleDuplicate(id) {
   if(ScheduleEngine.getById(id)?.batch)return window.autOpenDocumentBatch(id);
   var s = ScheduleEngine.getById(id);
   if (!s) { toast('Schedule not found', 'error'); return; }
-  if(s.documentPayment){
+  if(s.documentPayment||ScheduleEngine.individual(s)){
     // A copy needs fresh consent. Never clone a grant, receipt or operation key.
     scheduleCreateNew();
     for(const [k,v] of Object.entries({name:s.name+' (copy)',amount:s.amount,address:s.address,
@@ -40743,7 +40784,7 @@ function renderSchedules(){
   if(!tbody) return;
   renderScheduleExecutorStatus();
 
-  var all = ScheduleEngine.getAll().filter(s=>!s.immediatePayment);  var now = new Date();
+  var all = ScheduleEngine.getAll().filter(s=>!s.immediatePayment||s.advancedAt);  var now = new Date();
   var agentReady = schAgentStatus().ready;
   var active = all.filter(function(s){ return s.status === 'Active'; }).length;
   var duePending = all.filter(function(s){ return s.status === 'Active' && s.nextRun && new Date(s.nextRun) <= now; }).length;
@@ -41038,6 +41079,7 @@ function _sddRenderHistory(s){
 }
 
 function _sddRenderEdit(s){
+  if(ScheduleEngine.individual(s))window.autScheduleDrawer={id:s.id,version:s.scheduleVersion||1};
   var body = document.getElementById('sdd-body');
   if(!body) return;
 
@@ -41138,6 +41180,13 @@ function schSaveDrawer(id){
 
   var changes = { name: name, amount: amount, freq: freq, nextRun: nextRun };
   if(addrEl) changes.address = addr;
+  if(ScheduleEngine.individual(s)){
+    if(freq!=='once')return toast('Use a new schedule for recurring payments.','warning');
+    const drawer=window.autScheduleDrawer;
+    if(drawer?.id!==id||drawer.version!==(s.scheduleVersion||1))return toast('Schedule changed. Reopen the editor.','warning');
+    schCloseDrawer();
+    return window.autScheduleAction(id,'edit',{name,address:addr,amount:amountEl?.value.trim()||s.amount,nextRun},drawer.version);
+  }
   // Keep status — never change it from Edit
   ScheduleEngine.update(id, changes);
   renderSchedules();
@@ -41181,6 +41230,7 @@ function _sddRenderFooter(s){
 
 // C: inline delete confirmation
 function schConfirmDelete(id){
+  if(ScheduleEngine.individual(ScheduleEngine.getById(id))){schCloseDrawer();return scheduleDelete(id);}
   var footer = document.getElementById('sdd-footer');
   if(!footer) return;
   footer.innerHTML =
@@ -60805,6 +60855,35 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
     }
   }
 
+  // Chat and Schedule use the same review, with no new conversation or order.
+  function scheduleUI(chat){
+    const scope=autScope,epoch=autEpoch;
+    return {
+      current:()=>autCurrent(epoch)&&autScope===scope&&autCurId===chat.id&&!chat.paused&&!autTurn&&autChats.includes(chat),
+      save:()=>autSave(),
+      reply(content,name,outcome){
+        const m={role:'ai',content:R.intro(esc(content)),ts:Date.now(),observed:[{name,outcome}]};
+        chat.messages.push(m);
+        autUI('ai',m.content,null,m.ts,null,m);
+        autSave();autRenderSidebar();
+      }
+    };
+  }
+  window.autScheduledRecord=function(record,anchor){
+    const chat=autChats.find(c=>c.id===autCurId);
+    if(!chat||chat.draft?.submitted!==record.intentId||autTurn)return false;
+    return AgentScheduleManagement.created(chat,record,scheduleUI(chat),anchor);
+  };
+  window.autScheduleAction=function(id,cmd,patch,version){
+    const source=ScheduleEngine.getById(id);
+    if(!source||source.scope!==AgentFinance.scope())return;
+    const seen=version||source.scheduleVersion||1;
+    showPage('autonoma');autonomaInit();
+    if(!autCurId)autonomaNewChat();
+    const chat=autChats.find(c=>c.id===autCurId);
+    if(!chat||autTurn||reviewing||chat.paused)return toast('Finish the current review first.','warning');
+    AgentScheduleManagement.fromSchedule(chat,id,cmd,patch,seen,scheduleUI(chat));
+  };
   window.autChangeSchedule=async function(id,i){
     const chat=autChats.find(c=>c.id===autCurId),action=chat?.management;
     const current=()=>chat && chat.id===autCurId && autScope===autStorageKey() && chat.management===action;
@@ -61549,6 +61628,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
           chat.meta.op=chat.draft.calendar?'schedule':chat.draft.op;
         }
         autUI('ai',r,turn.provider,Date.now(),turn.trace,reply); autRefreshActions(chat); autSave(); autRenderSidebar();
+        if(chat.scheduleReview)AgentScheduleManagement.render(chat,scheduleUI(chat));
         // Read-only preflight. Only the confirmation button may submit an intent.
         const single=chat.draft;
         if(reply.review&&(single.calendar?.freq==='once'||window.AgentPayment?.eligible(single)))
@@ -62003,6 +62083,7 @@ window.AUTONOMA_AGENT_BRAIN_ENABLED = true;
         (o.submitted||['Awaiting authorization','Awaiting signature'].includes(o.state))&&!autChecks.has(o.id))
         autFlowUI(chat).track(o);
     }
+    if(chat.scheduleReview){AgentScheduleManagement.render(chat,scheduleUI(chat),true);return;}
     if(chat.draft?.submitted && chat.draft.op==='payment' && !chat.draft.calendar)
       window.AgentPayment?.track(chat.draft.submitted);
     if(chat.draft?.submitted&&chat.draft.op==='payment'&&chat.draft.calendar?.freq==='once')

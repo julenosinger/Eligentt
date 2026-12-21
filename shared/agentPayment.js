@@ -175,6 +175,7 @@
       if(!resume)return;
       if(ctx){
         if(saved){delete ctx.grant;delete ctx.d.pendingGrant;}
+        if(ctx.resumeSchedule)return ctx.resumeSchedule(saved);
         return review(ctx,null,saved?'Permission saved. No payment submitted.':'');
       }
       if(route&&saved)return origin.resume();
@@ -334,7 +335,7 @@
               b=>b.toString(16).padStart(2,'0')).join('');
             if(!active())throw Error('Return to the original review.');
             if(d.pendingGrant&&d.pendingGrant.rev===d.rev&&d.pendingGrant.stamp!==stamp&&
-              !w.confirm('The previous permission request changed. Review Active Grants before creating another. Continue with the selected scope?'))
+              (ctx.resumeSchedule||!w.confirm('The previous permission request changed. Review Active Grants before creating another. Continue with the selected scope?')))
               throw Error('Permission unchanged.');
             if(d.pendingGrant?.stamp!==stamp)d.pendingGrant={stamp,rev:d.rev,id:'srv-'+stamp.slice(0,36),until:rules.expiresAt||Date.now()+86400000};
             creation=d.pendingGrant.id;
@@ -524,6 +525,7 @@
   function scheduled(d,anchor){
     const it=w.AIWallet.getIntents().find(it=>it.id===d.submitted&&it.scope===F.scope());
     const record=it?.schedId&&ScheduleEngine.getById(it.schedId);
+    if(record&&record.scope===F.scope()&&record.intentId===it.id&&ScheduleEngine.individual?.(record)&&w.autScheduledRecord?.(record,anchor))return true;
     if(!record||!d.calendar||record.scope!==F.scope()||record.intentId!==it.id||record.authId!==it.authId||record.immediatePayment||
        record.address!==d.recipient.address||record.token!==d.token||record.amount!==d.amount||
        record.calendar?.startAt!==d.calendar.startAt||record.freq!=='once')return false;
@@ -718,7 +720,12 @@
         contract:w.CHAIN_REGISTRY?.[d.source]?.tokens?.[d.token]?.address}).valid;
     }catch{return false;} // A partial draft still needs the original manual review.
   }
-  w.AgentPayment={eligible,scheduled,wallet,remaining,availability,review,open,clear,track,requestFee,status,allowance,inlineActive,dismissDocument,reveal};
+  function authorizeSchedule(ctx,anchor){
+    if(!ctx.current())return;
+    draft=ctx;ctx.session=w.AuthManager?.getSessionToken?.();
+    return open('chat','',{kind:'single',anchor,draft:ctx});
+  }
+  w.AgentPayment={authorizeSchedule,placeAfter,eligible,scheduled,wallet,remaining,availability,review,open,clear,track,requestFee,status,allowance,inlineActive,dismissDocument,reveal};
   function identity(){
     const entry=contexts.get(byId('aut-permissions'));
     const active=entry||draft;
